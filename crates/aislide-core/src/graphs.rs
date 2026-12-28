@@ -1373,35 +1373,23 @@ pub(crate) fn copied_name(root: &str, copy: &str, id: &str) -> Option<String> {
 }
 
 /// What there is to say where an update has numbered the nodes, the edges or the groups of a diagram anew: a label has another ID by now, and the one that it had is that
-/// of another entry. What somebody has set, said or linked under an ID stays there. A label that several entries have tells nothing.
+/// of another entry (`ids::moved`). What somebody has set, said or linked under an ID stays there.
 pub(crate) fn renumbered<'a>(before: &'a GraphSpec, after: &'a GraphSpec) -> Option<String> {
-    let entries = |spec: &'a GraphSpec| -> [Vec<(&'a str, &'a str)>; 3] {
-        [spec.nodes.iter().map(|node| (node.label.trim(), node.id.as_str())).collect(), spec.edges.iter().map(|edge| (edge.label.trim(), edge.id.as_str())).collect(),
-            spec.groups.iter().map(|group| (group.label.trim(), group.id.as_str())).collect()]
+    let entries = |spec: &'a GraphSpec| -> [Vec<crate::ids::Named<'a>>; 3] {
+        [spec.nodes.iter().map(|node| (node.id.as_str(), node.label.as_str())).collect(), spec.edges.iter().map(|edge| (edge.id.as_str(), edge.label.as_str())).collect(),
+            spec.groups.iter().map(|group| (group.id.as_str(), group.label.as_str())).collect()]
     };
-    let labels = |entries: &[(&'a str, &'a str)]| {
-        let mut found: BTreeMap<&'a str, Option<&'a str>> = BTreeMap::new();
-        for (label, id) in entries.iter().filter(|(label, _)| !label.is_empty()) { found.entry(*label).and_modify(|only| *only = None).or_insert(Some(*id)); }
-        found
-    };
-    let mut moved = Vec::new();
-    for (was, now) in entries(before).into_iter().zip(entries(after)) {
-        let next = labels(&now);
-        moved.extend(labels(&was).into_iter().filter_map(|(label, id)| {
-            let (id, other) = (id?, (*next.get(label)?)?);
-            (id != other && now.iter().any(|(_, entry)| *entry == id)).then(|| format!("'{label}' was {id} and is {other}"))
-        }));
-    }
-    if moved.is_empty() { return None; }
-    let more = moved.len().saturating_sub(8);
-    moved.truncate(8);
-    Some(format!("Labels have the IDs of other entries: {}{}. An ID stands for one node, edge or group: comments, descriptions and links stay with the ID and are on another entry now. Keep the ID of each entry and give a new entry an ID of its own",
-        moved.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }))
+    let moved = entries(before).into_iter().zip(entries(after)).flat_map(|(was, now)| crate::ids::moved(&was, &now)).collect();
+    crate::ids::moved_message(moved, "node, edge or group", "give a new entry an ID of its own")
 }
 
-/// The icons that the diagram of the part `id` draws as pictures, each with the name of its picture.
+/// The icons that the diagram or the rows of the part `id` draw as pictures, each with the name of its picture. A row of a definition without IDs has none that is known.
 pub(crate) fn diagram_icons<'a>(id: &str, spec: &'a crate::parts::PartSpec) -> Vec<(String, &'a GraphIcon)> {
-    let crate::parts::PartData::Diagram { graph } = &spec.data else { return Vec::new(); };
+    let graph = match &spec.data {
+        crate::parts::PartData::Diagram { graph } => graph,
+        crate::parts::PartData::IconRows { rows, .. } => return rows.iter().filter(|row| !row.id.is_empty()).filter_map(|row| Some((format!("{id}.{}.icon", row.id), row.icon.as_ref()?))).collect(),
+        _ => return Vec::new(),
+    };
     let prefix = name_prefix(id);
     graph.nodes.iter().filter_map(|node| node.icon.as_ref().map(|icon| (format!("{prefix}-ni-{}", node.id), icon)))
         .chain(graph.groups.iter().filter_map(|group| group.icon.as_ref().map(|icon| (format!("{prefix}-gi-{}", group.id), icon)))).collect()

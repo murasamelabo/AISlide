@@ -77,7 +77,7 @@ Without a preset the seven layouts `cover`, `metrics`, `table`, `columns`, `stat
 
 A document that was made from a report keeps it. `update_report` (`compile_report` with `deck_id` over MCP, `session.updateReport(report)`, "Report data" in Studio) makes the slides anew from the whole changed report. Everything edited on the slides since is replaced, so use it before the fine work, and the usual edits after it. It is one step that can be undone, unless what it replaces takes more than the 4 MiB of an undo history, as several photos that were put on the slides by hand can. The page size, the embedded fonts, the masters for notes and handouts, and a date, a footer or numbers that are switched on for the deck stay. What the new slides leave out or change is named in `issues`, which Studio lists in the same dialog.
 
-Each section, item and metric has an `id`, unique in the whole report: `s<n>` for a section, `i<n>` for an item or a metric, from one counter. `compile` gives them and answers the report with them, and the document keeps that report. In a new report you may give a name of your own, a small letter and up to 39 small letters, digits and hyphens, such as `costs`; the forms `s<n>`, `i<n>` and `slide-<n>` are refused there. The strings in `body` have none.
+Each section, item and metric has an `id`, unique in the whole report: `s<n>` for a section, `i<n>` for an item or a metric, from one counter. The entries of a `part` that draws icon rows, an agenda, open steps, steps on a rail or milestones count as items here and in all that follows. `compile` gives them and answers the report with them, and the document keeps that report. In a new report you may give a name of your own, a small letter and up to 15 small letters, digits and hyphens, such as `costs`; the forms `s<n>`, `i<n>` and `slide-<n>` and the word `to` are refused there. The strings in `body` have none.
 
 To change the report, get it back (`get_document` with `binary:"omit"`, `session.document.report`), change it, and send it whole with its ids:
 
@@ -93,6 +93,8 @@ To change the report, get it back (`get_document` with `binary:"omit"`, `session
 ```
 
 If one rule is broken, nothing changes, and the error names the ids with their titles: `IDS_MISSING` for those that are neither in the report nor in `remove`, `ID_REPEATED` for one that is there twice, `ID_UNKNOWN` for one that the report never had, and `ID_RETIRED` for one that was removed, which only an undo brings back. A report that has no ids yet, such as that of an older saved session, gets them with the update, and the same ones each time that this is refused: put those that `IDS_MISSING` lists into the report, in Studio in the text of "Report data".
+
+Where a slide draws its items as a list, the entries there have the ids of the items, and those of an agenda that takes the titles of the chapters have the ids of the sections. What is said or set on an entry stays with it in other words, at another place and beside other entries; a link to a source file only while its value is still there. A step there that comes from a string in `body` is known by its heading: with another heading it is another step, and what is lost with it is named. `REPORT_ENTRY_IDS_MOVED` names labels that have the id of another entry by now, as after counting all of them anew.
 
 Comments and settings go with the section of their slide: to the slide that its id has now, in whatever layout and under whatever title. With a section that is removed they are gone, also when another one says the same.
 

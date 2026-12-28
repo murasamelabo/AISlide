@@ -153,7 +153,7 @@ fn in_chart(old: &ReportChart, new: &ReportChart) -> [Vec<Option<usize>>; 2] {
 
 /// The ID that an element of the slide `old` has on the slide `new`: a design puts the number of the slide into it.
 pub(crate) fn renumbered(id: &str, old: usize, new: usize) -> String {
-    id.strip_prefix(&format!("s{}-", old + 1)).map_or_else(|| id.to_owned(), |rest| format!("s{}-{rest}", new + 1))
+    crate::report::designed_name(old, id).map_or_else(|| id.to_owned(), |rest| format!("s{}-{rest}", new + 1))
 }
 
 /// The place on the slide of each metric of its section, by its label and, of several with the same one, by its value.

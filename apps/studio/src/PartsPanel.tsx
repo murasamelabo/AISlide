@@ -3,6 +3,7 @@ import { Check, Code2, List, Plus, RotateCcw, Search, Trash2 } from 'lucide-reac
 import { core } from './api'
 import { Content } from './SlideSurface'
 import { cssColor } from './design'
+import { entriesOf } from './report-notes'
 import type { Element, PartCatalog, PartInstance, PartLook, PartPreset, PartSpec, Theme } from './types'
 import './parts.css'
 
@@ -22,9 +23,17 @@ function TextField({ value, label, onChange }: { value: string | null; label: st
     : <input aria-label={label} type="text" value={text} maxLength={240} onChange={(event) => change(event.target.value)} />}</label>
 }
 
-function Fields({ value, label, onChange }: { value: FieldValue; label: string; onChange: (value: FieldValue) => void }) {
-  if (Array.isArray(value)) return <div className="part-array"><div className="part-array-heading"><h4>{label}</h4><button type="button" className="tool" aria-label={`Add ${label}`} title={`Add ${label}`} disabled={!value.length || value.length >= 12} onClick={() => onChange([...value, structuredClone(value[0])])}><Plus size={16} /></button></div><div className={value.every((item) => typeof item !== 'object') ? 'part-values' : 'part-records'}>{value.map((item, index) => <div className="part-record" key={index}><Fields value={item} label={`${label} ${index + 1}`} onChange={(next) => onChange(value.map((old, position) => position === index ? next : old))} /><button type="button" className="tool" aria-label={`Remove ${label} ${index + 1}`} title={`Remove ${label} ${index + 1}`} disabled={value.length <= 1} onClick={() => onChange(value.filter((_, position) => position !== index))}><Trash2 size={14} /></button></div>)}</div></div>
-  if (value !== null && typeof value === 'object') return <div className="part-fields">{Object.entries(value).filter(([key]) => key !== 'kind').map(([key, item]) => <Fields key={key} value={item} label={label === 'Data' ? key.replaceAll('_', ' ') : `${label} ${key.replaceAll('_', ' ')}`} onChange={(next) => onChange({ ...value, [key]: next })} />)}</div>
+/** What a new entry starts with. In a list whose entries are `known` by IDs it has none, for the core gives it one of its own. */
+function copyOf(entry: FieldValue, known?: boolean): FieldValue {
+  const copy = structuredClone(entry)
+  if (known && copy !== null && typeof copy === 'object' && !Array.isArray(copy)) delete copy.id
+  return copy
+}
+
+/** The fields of a value. An entry that is `known` by its ID keeps it without a field, so what is set on the slide stays with the entry. */
+function Fields({ value, label, known, onChange }: { value: FieldValue; label: string; known?: boolean; onChange: (value: FieldValue) => void }) {
+  if (Array.isArray(value)) return <div className="part-array"><div className="part-array-heading"><h4>{label}</h4><button type="button" className="tool" aria-label={`Add ${label}`} title={`Add ${label}`} disabled={!value.length || value.length >= 12} onClick={() => onChange([...value, copyOf(value[0], known)])}><Plus size={16} /></button></div><div className={value.every((item) => typeof item !== 'object') ? 'part-values' : 'part-records'}>{value.map((item, index) => <div className="part-record" key={index}><Fields value={item} label={`${label} ${index + 1}`} known={known} onChange={(next) => onChange(value.map((old, position) => position === index ? next : old))} /><button type="button" className="tool" aria-label={`Remove ${label} ${index + 1}`} title={`Remove ${label} ${index + 1}`} disabled={value.length <= 1} onClick={() => onChange(value.filter((_, position) => position !== index))}><Trash2 size={14} /></button></div>)}</div></div>
+  if (value !== null && typeof value === 'object') return <div className="part-fields">{Object.entries(value).filter(([key]) => key !== 'kind' && !(known && key === 'id')).map(([key, item]) => <Fields key={key} value={item} known={key === entriesOf(value)} label={label === 'Data' ? key.replaceAll('_', ' ') : `${label} ${key.replaceAll('_', ' ')}`} onChange={(next) => onChange({ ...value, [key]: next })} />)}</div>
   if (typeof value === 'boolean') return <label className="checkbox"><input type="checkbox" checked={value} onChange={(event) => onChange(event.target.checked)} />{label}</label>
   if (typeof value === 'string' || value === null && !/ value$/.test(label)) return <TextField value={value} label={label} onChange={onChange} />
   return <label className="field">{label}<input aria-label={label} type="number" step="any" value={value ?? ''} onChange={(event) => onChange(event.target.value === '' ? null : event.currentTarget.valueAsNumber)} /></label>

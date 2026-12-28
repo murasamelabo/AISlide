@@ -378,7 +378,8 @@ pub fn create_with_parts(id: String, mut deck: Deck, parts: Vec<crate::parts::st
     crate::chart_style::complete_deck(&mut deck);
     if let Some(report) = &mut report {
         crate::report_pictures::name(report, &deck)?;
-        crate::ids::Ids::default().fill(report, Some(&deck))?;
+        // The parts are those of the report and have its numbers.
+        crate::ids::Ids::default().fill(report, Some(&deck), &[])?;
     }
     let mut document = Document { capacity_profile, version: 1, id, revision: 0, hash: String::new(), ids: Default::default(), deck, sources, bindings, references: None, parts, report, guided_record: None, origin: None };
     seal(&mut document)?; Ok(document)
@@ -396,8 +397,8 @@ pub struct ReportUpdate {
 }
 
 /// Makes the slides of a document anew from a changed report, in the design that the document has by now or in that of another preset.
-/// Everything that was edited on the slides since is replaced, in one step that can be undone. Each section, item and metric is known by its ID: the changed
-/// report has it, or `remove` names it. The links to the cells of source files go with their values (`report_sources`), and comments and settings with what they
+/// Everything that was edited on the slides since is replaced, in one step that can be undone. Each section, item, metric and entry of a part is known by its ID: the
+/// changed report has it, or `remove` names it. The links to the cells of source files go with their values (`report_sources`), and comments and settings with what they
 /// are about (`report_reviews`).
 pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, remove: &[String], design_preset: Option<&str>, successors: bool) -> Result<ReportUpdate> {
     let verified = verify(document)?;
@@ -412,11 +413,12 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     }
     // The report of a session that was saved without IDs gets the same ones each time, so a caller can send those that a refusal names.
     let mut before = before.clone();
-    document.ids.fill(&mut before, Some(&document.deck))?;
+    document.ids.fill(&mut before, Some(&document.deck), &document.parts)?;
     crate::ids::check_update(&before, &report, remove, &document.ids)?;
-    document.ids.without_report(Some(&before)).fill(&mut report, Some(&document.deck))?;
+    document.ids.without_report(Some(&before)).fill(&mut report, Some(&document.deck), &document.parts)?;
     crate::report_pictures::restore(&mut report, document)?;
     let mut compiled = crate::report::compile_like(&report, &document.deck, design_preset)?;
+    compiled.issues.extend(crate::ids::moved_in_report(&before, &report).map(|message| crate::model::Issue { severity: "warning".into(), code: "REPORT_ENTRY_IDS_MOVED".into(), message }));
     crate::report_pictures::name(&mut report, &compiled.deck)?;
     let made = crate::report_cards::made(document, successors);
     let [before, after] = [crate::report_pictures::by_name(&before)?, crate::report_pictures::by_name(&report)?];
@@ -432,7 +434,7 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     let mut transaction = transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations })?;
     // The report of an older session has not had its IDs in the document yet.
     let updated = &mut transaction.document;
-    updated.ids.follow(crate::ids::of_report(&before), (&updated.deck, updated.report.as_ref()));
+    updated.ids.follow(crate::ids::of_report(&before), (&updated.deck, updated.report.as_ref(), &updated.parts));
     // The history of a session outlives the caller who gets the successors, for the session can be recovered.
     if let Some(receipt) = &mut transaction.receipt {
         receipt.remade = Some(Remade { names: successors.as_ref().map(|names| backwards(names.iter().filter_map(|(id, now)| Some((id, now.as_ref()?))))) });
@@ -615,7 +617,7 @@ fn authored(document: &Document) -> impl Iterator<Item = &String> {
 }
 
 /// Whether the slides of a document are those that its report, or this one in its place, makes.
-fn made_from(document: &Document, report: &ReportInput) -> bool {
+pub(crate) fn made_from(document: &Document, report: &ReportInput) -> bool {
     authored(document).cloned().eq((0..report.sections.len()).map(crate::report::slide_id))
 }
 
@@ -634,7 +636,7 @@ fn adopt_report(document: &Document, next: &mut Document) -> Result<()> {
     let Some(report) = &mut next.report else { return Ok(()); };
     let before = document.report.as_ref();
     if let Some(before) = before { if serde_json::to_value(&before.sections)? == serde_json::to_value(&report.sections)? { return Ok(()); } }
-    document.ids.adopt(report, before, &next.deck)
+    document.ids.adopt(report, before, &next.deck, &next.parts)
 }
 
 /// Applies the operations, lets `settle` complete the edited document, checks and seals it. An undo settles nothing: the receipt of the edit before it only
@@ -674,7 +676,9 @@ fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce
     crate::guided::sync_slide_titles(&document.deck, &mut updated.deck);
     settle(document, &mut updated)?;
     crate::references::refresh(&mut updated)?;
-    updated.ids.follow(authored(document).chain(document.report.iter().flat_map(crate::ids::of_report)), (&updated.deck, updated.report.as_ref()));
+    let drawn = crate::ids::of_parts(&document.parts);
+    let before = authored(document).chain(document.report.iter().flat_map(crate::ids::of_report)).chain(&drawn);
+    updated.ids.follow(before, (&updated.deck, updated.report.as_ref(), &updated.parts));
     seal_with_previous(&mut updated, Some(&document.deck))?;
     if updated.hash == document.hash { return Ok(TransactionResult { document: document.clone(), receipt: None, changes: Vec::new(), diagnostics: None, render_warnings: Vec::new(), removed: Vec::new(), dropped_review: Vec::new(), text_replace: None }); }
     updated.revision = document.revision.checked_add(1).filter(|revision| *revision <= MAX_REVISION).ok_or_else(|| Error::Limit("document revision exhausted".into()))?;

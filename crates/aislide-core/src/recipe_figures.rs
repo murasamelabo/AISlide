@@ -101,7 +101,7 @@ fn concepts(variant: &str, peers: &[IconCard]) -> Result<Figure> {
                 for (given, field) in [(!peer.caption.is_empty(), "caption"), (!peer.points.is_empty(), "points"), (!peer.tag.is_empty(), "tag")] {
                     absent(given, format_args!("peers/{index}/{field}"), variant, "use icon-cards for several attributes")?;
                 }
-                Ok(IconRow { label: peer.label.clone(), detail: peer.detail.clone(), detail_emphasis: Vec::new(), icon: peer.icon.clone(), accent: peer.accent.clone() })
+                Ok(IconRow { label: peer.label.clone(), detail: peer.detail.clone(), detail_emphasis: Vec::new(), icon: peer.icon.clone(), accent: peer.accent.clone(), id: String::new() })
             }).collect::<Result<_>>()?;
             // A few short peers leave each row the height for larger text.
             let body_size = (peers.len() <= 4 && peers.iter().all(|peer| peer.detail.chars().count() <= 80)).then_some(18.0);

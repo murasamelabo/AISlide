@@ -566,7 +566,7 @@ fn discs(names: &[&str]) -> Value {
 }
 
 /// What a diagram is drawn with, in this order.
-fn drawing(document: &Value) -> Vec<&Value> { elements(document).into_iter().filter(|element| id(element).starts_with("s1-primary-")).collect() }
+fn drawing(document: &Value) -> Vec<&Value> { elements(document).into_iter().filter(|element| id(element).starts_with("s1-primary-") || id(element).starts_with("s1-primary.")).collect() }
 
 /// The bars and the discs in the row of a name have no words, and the numbers there are the same in every row. All of them go with the name.
 #[test]
@@ -691,7 +691,9 @@ fn an_entry_that_somebody_has_added_to_a_diagram_is_known_where_the_report_gets_
     let [first, second, third, ..] = NAMES;
     for (what, slide) in [("items", agenda as Slide), ("events", timeline), ("bars", bars), ("discs", discs)] {
         let (before, more) = (slide(&NAMES[..2]), slide(&NAMES[..3]));
-        let (document, spec) = (made(&before, Some("trust")), made(&more, Some("trust"))["parts"][0]["spec"].clone());
+        let (document, mut spec) = (made(&before, Some("trust")), made(&more, Some("trust"))["parts"][0]["spec"].clone());
+        // The new entry of a list has no ID yet. The others have those of this deck, which are the same in both.
+        for list in ["items", "events"] { if let Some(added) = spec["data"].get_mut(list).and_then(|entries| entries.get_mut(2)) { added.as_object_mut().unwrap().remove("id"); } }
         let added = edited(&document, json!({"op": "update_part", "id": document["parts"][0]["element_id"], "spec": spec}));
         for (case, after, third_now) in [("the report has it, too", more, third), ("the report has another title only", with(before, json!({"title": "What is next"})), "")] {
             follow(&format!("{what}: {case}"), &added, &changed(&added, &after, None), &[[first, first], [second, second], [third, third_now]]);
@@ -1219,4 +1221,35 @@ fn the_cells_of_a_row_stay_where_its_name_changes_and_a_column_has_the_old_one()
         let document = made(&before, Some("trust"));
         expect(case, &document, &changed(&document, &after, None), &cells);
     }
+}
+
+/// A copy of a diagram, also one behind it, has the same entries. Each element of the report stays its own one, in other words as well, and none of the copy takes its place.
+#[test]
+fn a_copy_takes_nothing_from_the_entries_of_the_report() {
+    let document = made(&agenda(&NAMES[..3]), Some("trust"));
+    let root = document["parts"][0]["element_id"].clone();
+    let copied = edited(&document, json!({"op": "edit_elements", "operations": [{"op": "duplicate", "id": root, "new_id": "copy"}, {"op": "order", "id": "copy", "index": 0}]}));
+    let mut spec = document["parts"][0]["spec"].clone();
+    spec["data"]["items"][1]["label"] = json!("Rights");
+    let corrected = edited(&copied, json!({"op": "update_part", "id": root, "spec": spec}));
+    let output = changed(&corrected, &with(agenda(&NAMES[..3]), json!({"source": "The teams"})), None);
+    goes("a copy behind the agenda", &corrected, &output);
+    let successors = output["successors"]["slide-1"]["elements"].as_object().unwrap();
+    let within = format!("{}.", root.as_str().unwrap());
+    let own: Vec<&str> = elements(&document).into_iter().map(id).filter(|name| name.starts_with(&within)).collect();
+    assert!(own.len() > 6, "{own:?}");
+    for name in own { assert_eq!(successors[name], *name); }
+    assert!(!successors.keys().any(|name| name.starts_with("copy")), "{successors:?}");
+}
+
+/// A text that somebody has written on the slide is none that the report has made, whatever it is called and even if it says the same as one that is gone.
+#[test]
+fn a_text_that_is_named_like_the_title_of_a_list_is_nobodys_successor() {
+    let sales = |title: &str| json!({"title": title, "layout": "statement", "body": ["They grow"]});
+    let document = made(&sales("Sales"), Some("trust"));
+    let statement = elements(&document).into_iter().find(|element| told(element) == "They grow").map(|element| id(element).to_owned()).unwrap();
+    let fewer = edited(&document, json!({"op": "edit_elements", "operations": [{"op": "remove", "id": statement}]}));
+    let own = drawn(&fewer, "note.title", json!({"type": "text", "text": "They grow", "font_size": 20, "color": "1F2937", "bold": false}));
+    let output = changed(&own, &sales("Our sales"), None);
+    assert!(goes("a text by hand", &own, &output).contains(&["They grow".to_owned(), String::new()]), "{}", output["successors"]);
 }

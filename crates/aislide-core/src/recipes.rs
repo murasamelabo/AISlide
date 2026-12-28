@@ -323,7 +323,7 @@ pub fn prepare(deck: &Deck, input: &RecipeInput, variant: &str) -> Result<Prepar
                 }
                 "annotated-layers" => {
                     if input.component_profile.is_some() {
-                        let rows = layers.iter().map(|layer| crate::parts::IconRow { label: layer.label.clone(), detail: layer.role.clone(), detail_emphasis: Vec::new(), icon: None, accent: None }).collect();
+                        let rows = layers.iter().map(|layer| crate::parts::IconRow { label: layer.label.clone(), detail: layer.role.clone(), detail_emphasis: Vec::new(), icon: None, accent: None, id: String::new() }).collect();
                         slots.insert("primary".into(), part("list/icon-rows", PartData::IconRows { rows, boxed: false, body_size: Some(18.0), message: None }));
                         slots.insert("message".into(), CompositionBlock::Callout { text: format!("{layer_heading} -> {role_heading}\n{}", input.takeaway) });
                         ("layer-role-map", "focus/full", true)

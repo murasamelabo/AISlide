@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 pub(super) fn validate(data: &PartData) -> Result<()> {
     match data {
         PartData::Schedule { .. } => schedule::validate(data),
-        PartData::Milestones { events, spacing } => milestones::validate(events, *spacing),
+        PartData::Milestones { events, spacing } => { crate::ids::check_part(data)?; milestones::validate(events, *spacing) }
         PartData::Checks { .. } => checks::validate(data),
         PartData::Quadrant { .. } => quadrant::validate(data),
         PartData::Swot { .. } => swot::validate(data),

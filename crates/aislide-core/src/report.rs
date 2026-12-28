@@ -397,6 +397,16 @@ fn notes(report: &ReportInput, section: &Section) -> String {
 /// The ID of the slide that a section becomes.
 pub(crate) fn slide_id(index: usize) -> String { format!("slide-{}", index + 1) }
 
+/// What the design of a report calls an element of the slide `index`, such as `column-1` for `s2-column-1`. An element that somebody has drawn or copied there has no such name.
+pub(crate) fn designed_name(index: usize, id: &str) -> Option<&str> { designed(id).filter(|(slide, _)| *slide == index).map(|(_, own)| own) }
+
+/// The slide for which a report has named an element, and the name behind its number.
+pub(crate) fn designed(id: &str) -> Option<(usize, &str)> {
+    let (slide, own) = id.strip_prefix('s')?.split_once('-')?;
+    if slide.starts_with('0') || !slide.bytes().all(|byte| byte.is_ascii_digit()) { return None; }
+    Some((slide.parse::<usize>().ok()? - 1, own))
+}
+
 /// A slide of a report before anything is on it.
 pub(crate) fn slide(report: &ReportInput, section: &Section, index: usize) -> Slide {
     Slide { id: slide_id(index), title: section.title.clone(), background: "FFFFFF".into(), elements: Vec::new(), notes: notes(report, section), notes_paragraphs: Vec::new(), layout_id: None, inherit_background: false, hide_master_graphics: false, native_source_id: None, review: None }
@@ -408,9 +418,10 @@ pub(crate) fn font_parity_issue() -> Issue {
 
 /// Compiles a report that belongs to no document yet, and gives it its IDs.
 pub fn compile_new(mut report: ReportInput, options: &CompileOptions) -> Result<NewReport> {
-    let compiled = compile_report_with(&report, options)?;
+    crate::report_pictures::require(&report)?;
     crate::ids::check_names(&report)?;
-    crate::ids::Ids::default().fill(&mut report, Some(&compiled.deck))?;
+    crate::ids::Ids::default().fill(&mut report, None, &[])?;
+    let compiled = compile_report_with(&report, options)?;
     crate::report_pictures::name(&mut report, &compiled.deck)?;
     Ok(NewReport { compiled, report })
 }
@@ -420,7 +431,7 @@ pub fn compile_report_with(report: &ReportInput, options: &CompileOptions) -> Re
     crate::report_pictures::require(report)?;
     match options.design_preset.as_deref() {
         None => compile_report(report),
-        Some(preset) => crate::report_design::compile(report, preset),
+        Some(preset) => crate::report_design::compile(&*crate::ids::filled(report)?, preset),
     }
 }
 

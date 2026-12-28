@@ -13,6 +13,7 @@ use crate::{
     rich_text::{RichParagraph, Spacing},
     Error, Result,
 };
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 type Slots = BTreeMap<String, CompositionBlock>;
@@ -93,10 +94,17 @@ fn heading(entry: &str) -> Option<(&str, &str)> {
     (!label.is_empty() && !detail.is_empty()).then_some((label, detail))
 }
 
-/// The strings of a body as items, where there are several and all of them have a heading.
+/// The strings of a body as items, where there are several and all of them have a heading. A string has no ID, so its heading gives the item one: with the same heading it is
+/// the same one, wherever it stands and whatever is said below.
 fn named(body: &[String]) -> Option<Vec<ReportItem>> {
     if body.len() < 2 { return None; }
-    body.iter().map(|entry| heading(entry).map(|(label, detail)| ReportItem { label: label.into(), detail: detail.into(), ..Default::default() })).collect()
+    let mut known: BTreeMap<String, usize> = BTreeMap::new();
+    body.iter().map(|entry| heading(entry).map(|(label, detail)| {
+        let id = format!("w{}", &format!("{:x}", Sha256::digest(label))[..8]);
+        let count = known.entry(id.clone()).or_default();
+        *count += 1;
+        ReportItem { id: if *count > 1 { format!("{id}-{count}") } else { id }, label: label.into(), detail: detail.into(), ..Default::default() }
+    })).collect()
 }
 
 /// The strings of a body with their headings, if all of them have one, on lines of their own.
@@ -132,14 +140,14 @@ fn part(preset: &str, data: PartData) -> CompositionBlock {
 /// Rows with an icon, a name and an explanation. `None` where the diagram takes less text than the items have.
 fn icon_rows(items: &[ReportItem]) -> Option<Candidate> {
     if !(2..=6).contains(&items.len()) || items.iter().any(|item| item.label.trim().chars().count() > 60 || item.detail.trim().chars().count() > 200) { return None; }
-    let rows = items.iter().map(|item| IconRow { label: item.label.trim().into(), detail: item.detail.trim().into(), detail_emphasis: Vec::new(), icon: item.icon.clone(), accent: None }).collect();
+    let rows = items.iter().map(|item| IconRow { label: item.label.trim().into(), detail: item.detail.trim().into(), detail_emphasis: Vec::new(), icon: item.icon.clone(), accent: None, id: item.id.clone() }).collect();
     Some(Candidate::new("focus/full", None, vec![slot("primary", part("list/icon-rows", PartData::IconRows { rows, boxed: false, body_size: None, message: None }))]))
 }
 
 /// Steps below one another on a rail, which takes the longest explanations in small text. `None` where they are longer than the diagram allows.
 fn rail(items: &[ReportItem]) -> Option<Candidate> {
     if !(2..=5).contains(&items.len()) || items.iter().any(|item| item.label.trim().chars().count() > 48 || item.detail.trim().chars().count() > 160) { return None; }
-    let steps = items.iter().map(|item| EditorialStep { label: item.label.trim().into(), detail: item.detail.trim().into() }).collect();
+    let steps = items.iter().map(|item| EditorialStep { label: item.label.trim().into(), detail: item.detail.trim().into(), id: item.id.clone() }).collect();
     Some(Candidate::new("focus/full", None, vec![slot("primary", part("vertical-flow/rail", PartData::RailSteps { steps, accent: None, body_size: None }))]))
 }
 
@@ -193,7 +201,7 @@ impl Setting<'_> {
             }
             Layout::Agenda => {
                 let chapters = if items.is_empty() { self.chapters(&path)? } else {
-                    items.iter().map(|item| AgendaItem { label: item.label.trim().into(), detail: item.detail.trim().into(), meta: item.date.trim().into() }).collect()
+                    items.iter().map(|item| AgendaItem { label: item.label.trim().into(), detail: item.detail.trim().into(), meta: item.date.trim().into(), id: item.id.clone() }).collect()
                 };
                 let agenda = part("list/agenda", PartData::Agenda { items: chapters, accent: None, body_size: None });
                 if spoken { vec![Candidate::new("focus/full-band", None, vec![slot("primary", agenda), slot("message", CompositionBlock::Callout { text: body.join("\n") })])] }
@@ -310,7 +318,7 @@ impl Setting<'_> {
                 vec![Candidate::new("sequence/steps-h", Some(body.len()), numbered("step", &steps)), Candidate::new("sequence/steps-v", Some(body.len()), numbered("step", &rows))]
             }
             Layout::Timeline => {
-                let events = items.iter().enumerate().map(|(index, item)| MilestoneEvent { date: item.date.trim().into(), label: item.label.trim().into(), detail: item.detail.trim().into(), emphasis: section.highlight == Some(index) }).collect();
+                let events = items.iter().enumerate().map(|(index, item)| MilestoneEvent { date: item.date.trim().into(), label: item.label.trim().into(), detail: item.detail.trim().into(), emphasis: section.highlight == Some(index), id: item.id.clone() }).collect();
                 let line = part("flow/milestones", PartData::Milestones { events, spacing: Default::default() });
                 vec![Candidate::new("focus/full", None, vec![slot("primary", line)]).banded(body)]
             }
@@ -352,10 +360,10 @@ impl Setting<'_> {
 
     /// The chapters of the report, from its section slides.
     fn chapters(&self, path: &str) -> Result<Vec<AgendaItem>> {
-        let titles: Vec<String> = self.report.sections.iter().filter(|section| section.layout == Layout::Section).map(|section| section.title.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+        let titles: Vec<(&String, String)> = self.report.sections.iter().filter(|section| section.layout == Layout::Section).map(|section| (&section.id, section.title.split_whitespace().collect::<Vec<_>>().join(" "))).collect();
         if !(2..=7).contains(&titles.len()) { return Err(Error::Invalid(format!("{path}.items: an agenda lists 2-7 items, or takes the titles of the section slides, of which this report has {}", titles.len()))); }
-        if let Some(title) = titles.iter().find(|title| title.chars().count() > 60) { return Err(Error::Invalid(format!("{path}.items: the title \"{title}\" is too long for an agenda; list the chapters with labels of at most 60 characters"))); }
-        Ok(titles.into_iter().map(|label| AgendaItem { label, detail: String::new(), meta: String::new() }).collect())
+        if let Some(title) = titles.iter().map(|(_, title)| title).find(|title| title.chars().count() > 60) { return Err(Error::Invalid(format!("{path}.items: the title \"{title}\" is too long for an agenda; list the chapters with labels of at most 60 characters"))); }
+        Ok(titles.into_iter().map(|(id, label)| AgendaItem { label, detail: String::new(), meta: String::new(), id: id.clone() }).collect())
     }
 
     fn metrics(&self, section: &Section, path: &str) -> Result<Vec<Candidate>> {
@@ -604,4 +612,20 @@ fn arrange(report: &ReportInput, mut deck: Deck, tokens: &DesignTokens, reason: 
     crate::chart_style::complete_deck(&mut deck);
     validate_deck(&deck)?;
     Ok(CompiledReport { deck, issues, parts })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_of_the_body_is_known_by_its_heading() {
+        let ids = |body: &[&str]| named(&body.iter().map(|entry| (*entry).to_owned()).collect::<Vec<_>>()).unwrap().into_iter().map(|item| item.id).collect::<Vec<String>>();
+        let was = ids(&["Measure: a week", "Try: one team", "Decide: in May"]);
+        assert!(was.iter().all(|id| id.len() == 9 && id.starts_with('w') && crate::ids::check_id(id)), "{was:?}");
+        // Another explanation, another place and another step change nothing, and another heading is another step.
+        assert_eq!(ids(&["Try\nthree teams", "Ask: everybody", "Measure: a month"])[..], [was[1].clone(), ids(&["Ask: nobody", "Decide: now"])[0].clone(), was[0].clone()]);
+        // The second one with the same heading has the number of its place among them.
+        assert_eq!(ids(&["Try: one team", "Try: all teams"]), [was[1].clone(), format!("{}-2", was[1])]);
+    }
 }

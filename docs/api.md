@@ -871,7 +871,8 @@ optional cover-cropped `image` and `icon`), `list/agenda` (`agenda`, 2-7
 items) and `list-enumeration/screenshot-callouts` (`screenshot_callouts`, one
 required `image` and 1-6 `callouts` whose `x`/`y` are 0-1 fractions of the
 source image; badges stay on the contained picture and the numbered legend uses
-one measured pitch). These parts
+one measured pitch). The rows and the agenda items have an
+[`id`](#ids-of-the-entries-of-a-list). These parts
 render at the `PartSpec.layout` frame size instead of scaling a 1152x512 canvas;
 fonts are fixed (headings 18px, `body_size` 14-22, default 16; captions, tags
 and pills 12-13px). Card and step heights shrink to measured content, row
@@ -973,7 +974,7 @@ with many stays readable.
 | Preset | Data |
 | --- | --- |
 | `gantt-chart/schedule` | `schedule`: 1-10 `tasks:{label,start,end,group?,status?,progress?,owner?}`, 0-6 `milestones:{label,date,task?}`, optional `start`, `end`, `scale` (`week`, `month`, `quarter`), `today`, `legend`, `words` |
-| `flow/milestones` | `milestones`: 2-8 `events:{date,label,detail?,emphasis?}` in the order of their dates, `spacing` `equal` or `proportional` |
+| `flow/milestones` | `milestones`: 2-8 `events:{id?,date,label,detail?,emphasis?}` in the order of their dates, `spacing` `equal` or `proportional` |
 | `matrix/checks` | `checks`: 2-5 `columns:{label,highlight?}`, 2-8 `rows:{label,cells}` with one cell per column, optional `corner_label`, `legend`, `note`, `words` |
 | `matrix/quadrant` | `quadrant`: `x_axis` and `y_axis:{label,low?,high?}`, 1-8 `items:{label,x,y,detail?,emphasis?}`, optional four `quadrants` and `highlight` |
 | `matrix/swot` | `swot`: exactly four `panels:{heading?,points,emphasis?}` with 1-4 points each, optional two `columns` and two `rows` |
@@ -1074,7 +1075,7 @@ Six non-card presets share the native-frame and fixed-font validation path:
 
 | Preset | Data |
 | --- | --- |
-| `flow/open-steps` | `open_steps`: 2-5 `steps:{label,detail?}`, optional `accent`; one horizontal milestone axis |
+| `flow/open-steps` | `open_steps`: 2-5 `steps:{id?,label,detail?}`, optional `accent`; one horizontal milestone axis |
 | `vertical-flow/rail` | `rail_steps`: the same step fields, 2-5 items; one vertical rail with explanations on the right |
 | `flow/roadmap` | `roadmap`: 2-4 `phases:{period,label,detail?,points?,outcome?}`, optional `accent`; at most four short points per phase |
 | `list-horizontal/icon-columns` | `icon_columns`: 2-4 `items:{label,detail?,icon?,accent?}` grouped by whitespace |
@@ -1234,8 +1235,9 @@ mutations. Later accepted edits and Undo/Redo clear the snapshot.
 
 The elements of a `diagram/custom` part are named `{part}.graph-{role}-{id}` after its nodes, edges and groups, and keep their names while
 the words, sizes or places change ([Accessibility Of Managed Parts](authoring/README.md#accessibility-of-managed-parts)). An update that
-gives a label the ID of another node, edge or group says so in `render_warnings` (`GRAPH_IDS_RENUMBERED`). The children of other parts have a
-digest of the definition in their names, which changes with it.
+gives a label the ID of another node, edge or group says so in `render_warnings` (`GRAPH_IDS_RENUMBERED`). The elements of the
+[lists whose entries have IDs](#ids-of-the-entries-of-a-list) are named `{part}.{entry}.{role}`. The children of other parts have a digest of
+the definition in their names, which changes with it.
 
 `Frame` is `{x,y,width,height}`: finite nonnegative coordinates, positive
 dimensions, each bounded by 4096 scene pixels, with final page/group bounds
@@ -1882,7 +1884,7 @@ environment when needed, because the official SDK uses an environment allowlist.
 | Operation | Request fields besides op | Result |
 | --- | --- | --- |
 | `new_document` | `id`, `deck`, optional `sources`, `bindings`, `report`, `parts` | Canonical document with revision 0 and content hash. `parts` are the diagrams of the deck as `compile` returns them; without them the diagrams stay groups of shapes. `report` is the one that `compile` returns; ids that it lacks are given |
-| `update_report` | `document`, `expected_revision`, `report`, optional `remove`, `design_preset` and `successors` | Updated document, inverse receipt, changed JSON paths and the `issues` of `compile`; with `successors:true` also `successors`, by the ID of each former slide `{slide_id,elements}`, the slide that is about the same now and the IDs of its elements by their former ones without those that are gone, or null. The slides of a document that was made from a report are made anew in its present design or in that of another preset. The report has the `id` of each section, item and metric that stays, `remove` lists those that go, and an entry without `id` is new; an id in neither of the two is refused with `IDS_MISSING`, and nothing changes; edits on slides are replaced, and the `bindings` to cells of `sources`, comments and settings such as descriptions go with what they are about ([changing the report later](authoring/report-sections.md#changing-the-report-later)) |
+| `update_report` | `document`, `expected_revision`, `report`, optional `remove`, `design_preset` and `successors` | Updated document, inverse receipt, changed JSON paths and the `issues` of `compile`; with `successors:true` also `successors`, by the ID of each former slide `{slide_id,elements}`, the slide that is about the same now and the IDs of its elements by their former ones without those that are gone, or null. The slides of a document that was made from a report are made anew in its present design or in that of another preset. The report has the `id` of each section, item, metric and entry of a `part` that stays, `remove` lists those that go, and an entry without `id` is new; an id in neither of the two is refused with `IDS_MISSING`, and nothing changes; edits on slides are replaced, and the `bindings` to cells of `sources`, comments and settings such as descriptions go with what they are about ([changing the report later](authoring/report-sections.md#changing-the-report-later)) |
 | `transaction` | `document`, `transaction: {expected_revision, expected_hash, operations}` | Updated document, inverse receipt, changed JSON paths |
 | `undo_transaction` | `document`, `expected_revision`, `receipt` | Updated document and a receipt usable for redo. Where `update_report` made the slides anew between the two contents, both receipts have `remade`; with `successors:true` it has `names`, by the ID of each slide in the content that the receipt takes back `{slide_id,elements}`, the slide and the elements that they are in the one that it leads to, without those that are not there |
 | `export_project` | `document` | `base64`, `filename`, `checkpoint`, `checkpoint_filename`, layout evidence |
@@ -1955,7 +1957,7 @@ A slide that is inserted or copied without an `id` gets a new one, `s<number>`, 
 
 What is said about a slide elsewhere, such as a review comment, names it by its ID. So the ID of a removed slide goes to no other slide of the document: an edit that gives it to one is refused with `SLIDE_ID_RETIRED`, whether it is a slide operation, also after the removal in the same call, or a transaction that adds the slide or replaces the deck. Only an undo or a redo brings the slide back, with its ID. The slides of an import that was undone count as removed.
 
-The same holds for the ids of the sections, items and metrics of a report.
+The same holds for the ids of the sections, items and metrics of a report, and for the numbers of [the entries of a list](#ids-of-the-entries-of-a-list). Slides, report and parts count together, so a slide cannot have the number of an entry that is gone either.
 
 `document.ids` has these IDs, `{last,retired?}`. `last` is the highest number of a removed one with an ID like `s12` or `i12`, and all these IDs up to it are refused, also those that no slide had. `retired` lists the others. It keeps the 1,024 newest, so only a name older than these can come again. The field is absent while nothing has been removed. It stands beside the revision: the hash of the document does not cover it, and an undo does not take it back. It is saved with the document in a PPTX, a project file and a session; a clean copy, a template and a document made from a template start without it. A slide that another program has added to a saved PPTX does not get the ID of a removed one either.
 
@@ -2411,6 +2413,26 @@ unchanged. Focus/KPI magnitude formatting remains separate.
 
 `text_up_to` is the body size of the slide in pixels. The part is drawn with its text up to that size where it has room for it ([How A Content Slide Is Set](#how-a-content-slide-is-set)), by `compose_slide` and by every later `update_part`. It is stored and read like `text_finish`. `add_part` and `insert_part` give it to a new part with a `spec.layout`: the `type_scale.body` of [`design_tokens`](#design-tokens), so that a part in a large frame is as easy to read as the text beside it. They do so for no part with boxes, which choose their size for the frame, and for no diagram, whose nodes have the sizes that you give them. A part without the field, such as one that an earlier version made or one without a `layout`, has the text sizes of its preset in every update.
 
+#### IDs of the Entries of a List
+
+The entries of `icon_rows` (`rows`), `agenda` (`items`), `open_steps` and `rail_steps` (`steps`) and `milestones` (`events`) have an `id` of at most
+16 characters. `add_part` gives `i<number>` to each entry without a name of its own, above every number that the document has or had, so the
+ID of an entry that is gone goes to no other one. A name has a small letter first and then small letters, digits and hyphens; `to` and
+`slide-<number>` are refused (`ID_INVALID`), and so is an ID that is there twice (`ID_REPEATED`).
+
+To update a list, send its entries back with their IDs. `update_part`, `apply_operations` and the other edits of a part then do this:
+
+- An entry with an `id` is the one of before, whatever it says and wherever it stands. An `id` that the part does not have is refused (`ID_UNKNOWN`).
+- An entry without `id` is the one that said exactly the same, if there is one, and else a new one. Where new ones come and others go, the
+  answer names both in `render_warnings` (`PART_ENTRIES_NEW`).
+- `PART_ENTRY_IDS_MOVED` names labels that have the ID of another entry by now, as after counting all of them anew. Comments, descriptions and links
+  stay with the ID.
+- In a list that a report has made, an entry of the report is not replaced by another one, nor the list by a part of another kind: that is refused
+  with `IDS_MISSING`. Give the entry back with its `id`, or [change the report](authoring/report-sections.md#changing-the-report-later). A copy of the
+  list and a part of your own on the slide are not in the report and can be changed as any other part.
+
+A copy of a part keeps the IDs of its entries under its own name. `create_part`, which belongs to no document, counts entries without an ID from `i1`.
+
 #### Parts With Boxes
 
 The catalog marks with `boxes:true` the presets whose entries stand in boxes: `before-after`, `cycle`, `set`, `list-set`, `list-horizontal` and `list-enumeration` in the variants `balanced`, `focus` and `labeled`, `cross/balanced`, `cross/focus`, `layer/balanced`, `layer/labeled`, `list/focus`, `list/labeled`, `list-horizontal/kpi-cards`, `list-horizontal/icon-cards` and `contrast/panels`. It also marks `matrix/labeled`, a native table that looks like the tables of `compose_slide` in every design. The boxes of the others look like the cards of the deck (`card` of [`design_tokens`](#design-tokens)). They are drawn in the size of their frame, so nothing in them is stretched, with the largest text that fits and is no larger than the text of the slide. A box ends where its words end, and what a tall frame has left stays free. In a frame that is too small for that text, `add_part`, `insert_part`, `update_part` and `create_part` draw the whole part smaller, but never smaller than a drawing of 1152 x 512 px scaled into the frame, and preflight names text that has become hard to read. `compose_slide` and guided creation refuse the part instead, because the text sizes of their slides are those of the design. Key figure cards and icon cards have fixed sizes and are refused in both cases; on a page larger than 1280 x 720 they grow with the page. `balanced` and `focus` of `list-horizontal` and `list-enumeration` and `list/focus` have thin lines between their entries in every design.
@@ -2822,7 +2844,7 @@ Catalog SDK methods are `client.architectureIcons(options?)` and `client.archite
 
 MCP `compile_report` compiles a supplied `ReportInput` deterministically and
 answers the `slide_ids` to go on with, and in `sections` the ids of the report in its order,
-each `{id,items?,metrics?}`. To change the deck, get the report back with `get_document`
+each `{id,items?,metrics?,part?}`, where `part` has those of the entries of a list. To change the deck, get the report back with `get_document`
 and `binary:"omit"`, change it, and send it with its ids, `deck_id` and `expected_revision`;
 what goes is named in `remove`
 ([changing the report later](authoring/report-sections.md#changing-the-report-later)). It is the only tool with `destructiveHint:true`:

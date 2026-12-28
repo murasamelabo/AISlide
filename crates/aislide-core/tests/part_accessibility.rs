@@ -244,7 +244,7 @@ fn issue80_the_definition_can_declare_an_icon_decorative_and_that_is_applied_on_
 }
 
 #[test]
-fn issue80_parts_that_do_not_name_their_children_drop_what_is_gone_and_declare_decoration_in_the_definition() {
+fn issue80_a_list_keeps_what_is_set_on_an_entry_with_its_id_drops_the_rest_and_declares_decoration_in_the_definition() {
     let rows = |label: &str, decorative: bool| part_rows(label, decorative);
     let document = apply(&new_document(), json!([add("rows", rows("First", true))]));
     let mut pictures = Vec::new();
@@ -254,14 +254,22 @@ fn issue80_parts_that_do_not_name_their_children_drop_what_is_gone_and_declare_d
     for id in &ids { assert_eq!(review(&document)[id], json!({"decorative":true}), "{}", review(&document)); }
     assert!(findings(&document, "image_alt_missing").is_empty());
 
-    // A setting made by hand on such a child cannot be matched, but updating the part no longer fails because of it, and the
-    // definition's own declaration is drawn again for the new pictures.
+    assert_eq!(ids, ["rows.i1.icon", "rows.i2.icon"]);
+
+    // With its ID an entry is the same one in other words, and what was set by hand on its icon stays.
     let document = apply(&document, json!([set(&ids[0], json!({"title":"By hand"}))]));
+    let mut kept = rows("Changed", true);
+    kept["data"]["rows"][0]["id"] = json!("i1");
+    let updated = apply(&document, json!([update("rows", kept)]));
+    assert_eq!((&review(&updated)[&ids[0]], &review(&updated)[&ids[1]]), (&json!({"title":"By hand","decorative":true}), &json!({"decorative":true})));
+
+    // Without it an entry with other words is a new one. The setting is gone with the former entry, updating the part does not fail because of it, and the
+    // definition's own declaration is drawn for the new picture.
     let updated = apply(&document, json!([update("rows", rows("Changed", true))]));
     let mut pictures = Vec::new();
     collect(&updated["deck"]["slides"][0]["elements"], "picture", &mut pictures);
     let new_ids: Vec<_> = pictures.iter().map(|picture| id_of(picture)).collect();
-    assert!(new_ids.iter().all(|id| !ids.contains(id)));
+    assert_eq!(new_ids, ["rows.i3.icon", "rows.i2.icon"]);
     assert_eq!(review(&updated).as_object().unwrap().len(), 2, "{}", review(&updated));
     for id in &new_ids { assert_eq!(review(&updated)[id], json!({"decorative":true})); }
 }
