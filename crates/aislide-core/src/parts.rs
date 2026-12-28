@@ -22,7 +22,7 @@ mod fit;
 mod look;
 pub(crate) mod lines;
 mod marks;
-pub(crate) use boxes::{beside_text, native as boxed, sizes_itself};
+pub(crate) use boxes::{beside_text, sizes_itself};
 pub(crate) use look::with_look;
 pub use look::{PartLook, PartSurface};
 pub(crate) use marks::border;
@@ -593,10 +593,10 @@ pub fn create_with_theme(id: &str, spec: &PartSpec, theme: &crate::design::Theme
     Ok(element)
 }
 
-/// Ends the lines in the texts of a new diagram where a reader pauses, once they have their sizes. Presets with boxes of their own and charts choose
+/// Ends the lines in the texts of a diagram where a reader pauses, once they have their sizes. Presets with boxes of their own and charts choose
 /// their frames for that, and a composed slide does it for every part.
 pub(crate) fn end_lines(element: &mut Element, spec: &PartSpec, theme: &crate::design::Theme) -> Result<()> {
-    if diagrams::centered::now() && diagrams::centered::applies(spec) { enlarge::end_lines(element, theme, 1.0)?; }
+    if diagrams::centered::applies(spec) { enlarge::end_lines(element, theme, 1.0)?; }
     Ok(())
 }
 
@@ -620,7 +620,7 @@ pub(crate) fn create_located(id: &str, spec: &PartSpec, theme: &crate::design::T
             None => briefing::create(id, spec, theme),
         };
     }
-    if boxes::native(spec) { return boxes::create(id, spec, theme); }
+    if boxes::sizes_itself(spec) { return boxes::create(id, spec, theme); }
     if let PartData::Diagram { graph } = &spec.data {
         if category != "diagram" { return Err(Error::Invalid("graph data requires diagram/custom".into()).into()); }
         return graph_part(id, spec, graph, theme, true);
@@ -635,10 +635,6 @@ pub(crate) fn create_located(id: &str, spec: &PartSpec, theme: &crate::design::T
     drawing.text(&spec.subtitle, [16.0, 44.0, 1120.0, 26.0], 16.0, "@dk2", false, TextAlign::Left);
     if catalog::CATEGORIES.iter().take(10).any(|entry| entry.0 == category) { charts::render(&mut drawing, category, variant, &spec.data, spec.layout.as_ref())?; }
     else { diagrams::render(&mut drawing, category, variant, &spec.data, theme)?; }
-    let fixed_sizes: std::collections::BTreeMap<_, _> = drawing.elements.iter().filter_map(|element| match element {
-        Element::Text { id, text, font_size, .. } if category == "contrast" && variant == 3 && !text.is_empty() => Some((id.clone(), (*font_size, drawing.place_of(id).map(str::to_owned), drawing.pointer_of(id).map(str::to_owned)))),
-        _ => None,
-    }).collect();
     let locations = drawing.locations();
     if spec.layout.is_none() { if let Some(misfit) = crate::layout::fit_part_text(&mut drawing.elements,theme)? { return Err(misfit_failure(&spec.preset, &misfit, &locations)); } }
     let mut result = Element::Group { visual: None, id: id.into(), x: 64.0, y: 144.0, width: 1152.0, height: 512.0, view_width: 1152.0, view_height: 512.0, children: drawing.elements };
@@ -656,18 +652,7 @@ pub(crate) fn create_located(id: &str, spec: &PartSpec, theme: &crate::design::T
         let overflows = layout_overflows(&result, theme)?;
         if !overflows.is_empty() { return Err(PartFailure::Overflow(part_overflow_details(&spec.preset, overflows, &locations))); }
     }
-    if let Element::Group { children, .. } = &mut result { if fixed_sizes.is_empty() { crate::layout::keep_words_whole(children, theme)?; } }
-    let mut shrunk = Vec::new();
-    for element in crate::model::element_list(std::slice::from_ref(&result)) {
-        if let Element::Text { id, font_size, .. } = element {
-            if let Some((expected, place, pointer)) = fixed_sizes.get(id) {
-                if *font_size < *expected {
-                    shrunk.push(fixed_size_overflow(*expected, *font_size, place.as_deref().unwrap_or(id), pointer.as_deref()));
-                }
-            }
-        }
-    }
-    if !shrunk.is_empty() { return Err(PartFailure::Overflow(shrunk)); }
+    if let Element::Group { children, .. } = &mut result { crate::layout::keep_words_whole(children, theme)?; }
     Ok((result, locations))
 }
 
@@ -1120,7 +1105,6 @@ impl Drawing {
     pub fn name_next_at(&mut self, place: String, pointer: String) { let id = self.id(); self.name_at(id, place, pointer); }
     /// Name a specific measured sub-element ID (such as a table cell `{table}[row,col]`).
     pub fn name_at(&mut self, id: String, place: String, pointer: String) { self.places.insert(id.clone(), place); self.pointers.insert(id, pointer); }
-    pub fn place_of(&self, id: &str) -> Option<&str> { self.places.get(id).map(String::as_str) }
     pub fn pointer_of(&self, id: &str) -> Option<&str> { self.pointers.get(id).map(String::as_str) }
     /// Every text named so far, by element ID.
     pub fn locations(&self) -> TextLocations {
@@ -1177,13 +1161,7 @@ mod tests {
 
     #[test]
     fn titleless_venn_layout_preserves_body_content_for_all_variants() {
-        use sha2::{Digest, Sha256};
-        let fingerprint = |element: &Element| format!("{:x}", Sha256::digest(serde_json::to_vec(&serde_json::to_value(element).unwrap()).unwrap()));
-        for (variant, expected_default, expected_visible) in [
-            ("balanced", "d75e70f5a945d7b4a8cea42060789663ceff760ced1b5e3fe95720b159cfa80c", "b81ec53ac088970ee9e9db9e224e1347b7a451676991f1c37698238e3647789f"),
-            ("focus", "f3306940ce484b971e1b741d476643634cdb3d6a82e0471c7b02d052411fe6f7", "7c876f58ed924df909737c0d55628297ea15eee439b22e3e4384c92a2f7fd3ee"),
-            ("labeled", "6d027d1ee9e09482b1732e1437edf9c2d9db155f50b2d749a5a05baa6f4a8f22", "62622c972e0a67136556639839b7878196a5027fb2f3696da30b5fa965c8359b"),
-        ] {
+        for variant in ["balanced", "focus", "labeled"] {
             let spec = PartSpec {
                 version: 1, preset: format!("venn/{variant}"), title: "Synthetic title".into(), subtitle: "Synthetic subtitle".into(),
                 data: PartData::Items {
@@ -1193,31 +1171,21 @@ mod tests {
                 },
                 layout: None,
             };
-            // A part of an earlier version is drawn as that version drew it. New ones have their words elsewhere.
-            for look in [look::PartLook::EDGE_LINE, look::PartLook::default()] {
-                let drawn = |spec: &PartSpec| with_look(look, || create("venn", spec).unwrap());
-                let original = drawn(&spec);
-                let mut visible = spec.clone();
-                visible.layout = Some(PartLayout { x: 40.0, y: 160.0, width: 1152.0, height: 512.0, show_title: true, fit: PartFit::Stretch });
-                if look == look::PartLook::EDGE_LINE {
-                    assert_eq!(fingerprint(&original), expected_default, "{variant}: default compatibility");
-                    assert_eq!(fingerprint(&drawn(&visible)), expected_visible, "{variant}: title-visible compatibility");
-                }
-                let Element::Group { children: original_children, .. } = &original else { panic!("expected a group") };
-                let mut positioned = spec.clone();
-                positioned.layout = Some(PartLayout { x: 40.0, y: 160.0, width: 1152.0, height: 424.0, show_title: false, fit: PartFit::Stretch });
-                let Element::Group { x, y, width, height, children, .. } = drawn(&positioned) else { panic!("expected a group") };
-                assert_eq!([x, y, width, height], [40.0, 160.0, 1152.0, 424.0]);
-                assert_eq!(children.len(), original_children.len() - 2);
-                if variant == "focus" {
-                    assert_eq!(children[0].bounds().2, 0.0);
-                    assert!((children[0].bounds().4 - 296.0 * 424.0 / 432.0).abs() < 0.000001);
-                }
-                for (child, before) in children.iter().zip(&original_children[2..]) {
-                    let (_, left, top, width, height) = child.bounds();
-                    assert!(left >= 0.0 && top >= 0.0 && left + width <= 1152.0 && top + height <= 424.001, "{variant}: {:?}", child.bounds());
-                    if let (Element::Text { text, .. }, Element::Text { text: original_text, .. }) = (child, before) { assert_eq!(text, original_text); }
-                }
+            let original = create("venn", &spec).unwrap();
+            let Element::Group { children: original_children, .. } = &original else { panic!("expected a group") };
+            let mut positioned = spec.clone();
+            positioned.layout = Some(PartLayout { x: 40.0, y: 160.0, width: 1152.0, height: 424.0, show_title: false, fit: PartFit::Stretch });
+            let Element::Group { x, y, width, height, children, .. } = create("venn", &positioned).unwrap() else { panic!("expected a group") };
+            assert_eq!([x, y, width, height], [40.0, 160.0, 1152.0, 424.0]);
+            assert_eq!(children.len(), original_children.len() - 2);
+            if variant == "focus" {
+                assert_eq!(children[0].bounds().2, 0.0);
+                assert!((children[0].bounds().4 - 296.0 * 424.0 / 432.0).abs() < 0.000001);
+            }
+            for (child, before) in children.iter().zip(&original_children[2..]) {
+                let (_, left, top, width, height) = child.bounds();
+                assert!(left >= 0.0 && top >= 0.0 && left + width <= 1152.0 && top + height <= 424.001, "{variant}: {:?}", child.bounds());
+                if let (Element::Text { text, .. }, Element::Text { text: original_text, .. }) = (child, before) { assert_eq!(text, original_text); }
             }
         }
     }

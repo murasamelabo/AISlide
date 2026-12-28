@@ -50,7 +50,7 @@ pub(crate) fn create(id: &str, spec: &PartSpec, theme: &Theme, limit: Option<f64
     }
     let (usual, locations) = drawn?;
     // A chart takes the size of its text from its frame already.
-    if one_size(&spec.data) && !boxes::native(spec) && !element_list(std::slice::from_ref(&usual)).iter().any(|element| matches!(element, Element::Chart { .. })) {
+    if one_size(&spec.data) && !boxes::sizes_itself(spec) && !element_list(std::slice::from_ref(&usual)).iter().any(|element| matches!(element, Element::Chart { .. })) {
         let texts = texts(&usual);
         if let Some(size) = main_size(&texts) {
             let title = locations.iter().find(|(_, location)| location.pointer == "/title").and_then(|(id, _)| texts.iter().find(|text| text.id == id)).map_or(0.0, |text| text.size);
@@ -79,12 +79,11 @@ fn one_size(data: &PartData) -> bool {
     match data {
         PartData::IconCards { body_size, .. } | PartData::IconRows { body_size, .. } | PartData::ShiftRows { body_size, .. } | PartData::StepCards { body_size, .. }
         | PartData::RailSteps { body_size, .. } | PartData::FactColumns { body_size, .. } | PartData::Agenda { body_size, .. } | PartData::ScreenshotCallouts { body_size, .. } => body_size.is_none(),
-        PartData::ComparisonPanels { panels, .. } => panels.iter().all(|panel| panel.body_size.is_none()),
         PartData::Diagram { graph } => !crate::graphs::chosen_sizes(graph),
         PartData::OpenSteps { .. } | PartData::Roadmap { .. } | PartData::IconColumns { .. } | PartData::ImageColumns { .. } | PartData::KpiCards { .. } | PartData::BulletGraphs { .. }
         | PartData::Variance { .. } | PartData::HarveyMatrix { .. } | PartData::Heatmap { .. } | PartData::Raci { .. } | PartData::RiskMatrix { .. } | PartData::Fishbone { .. }
         | PartData::Swimlane { .. } | PartData::Sequence { .. } | PartData::Sankey { .. } | PartData::Journey { .. } | PartData::Architecture { .. } | PartData::Items { .. }
-        | PartData::Tree { .. } | PartData::Network { .. } | PartData::Matrix { .. } | PartData::Groups { .. } | PartData::Timeline { .. } | PartData::Map { .. } => true,
+        | PartData::Tree { .. } | PartData::Network { .. } | PartData::Matrix { .. } | PartData::Timeline { .. } | PartData::Map { .. } => true,
         _ => false,
     }
 }

@@ -539,7 +539,7 @@ pub(crate) fn finish_part(element:&mut Element,element_id:&str,spec:&PartSpec,fi
         TextFinish::Preset=>{}
         TextFinish::EventTalk=>{
             // Boxes that are laid out for this size (`finish_hint`) have it in every text.
-            let least=if crate::parts::boxed(spec) {0.0} else {40.0};
+            let least=if crate::parts::sizes_itself(spec) {0.0} else {40.0};
             let mut encoded=serde_json::to_value(&*element)?;
             if let Some(children)=encoded["children"].as_array_mut() {for child in children {if child["type"]=="text" && child["y"].as_f64().is_some_and(|value|value>70.0) && child["height"].as_f64().is_some_and(|value|value>=least) {child["font_size"]=json!(child["font_size"].as_f64().unwrap_or(22.0).max(22.0));}}}
             *element=serde_json::from_value(encoded)?;
@@ -559,7 +559,7 @@ pub(crate) fn finish_part(element:&mut Element,element_id:&str,spec:&PartSpec,fi
 pub(crate) fn finish_hint(finish:&TextFinish,spec:&PartSpec,width:f64,height:f64)->Option<crate::parts::TextHint> {
     let (floor,line_spacing,paragraph_spacing)=match finish {
         TextFinish::Authored(settings)=>(settings.body_floor,settings.line_spacing,settings.paragraph_spacing),
-        _ if !crate::parts::boxed(spec)=>return None,
+        _ if !crate::parts::sizes_itself(spec)=>return None,
         TextFinish::EventTalk=>(22.0,115_000,0),
         TextFinish::Preset=>(12.0,115_000,0),
     };

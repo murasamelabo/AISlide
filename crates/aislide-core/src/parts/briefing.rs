@@ -1,4 +1,4 @@
-﻿use super::{count, fit::Fit, look::{current, PartSurface}, Drawing, PartData, PartFailure, PartOverflow, PartSpec};
+﻿use super::{count, fit::Fit, look::current, Drawing, PartData, PartFailure, PartOverflow, PartSpec};
 use crate::{design::Theme, graphs::GraphIcon, model::{Bullet, Crop, Element, TextAlign, TextFormat, TextPadding, VerticalAlign, valid_color, valid_text}, rich_text::{RichParagraph, RichRun, RunStyle, Spacing}, visual::{ShapeAdjustment, VisualStyle}, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -122,7 +122,6 @@ pub(super) const PRESETS: &[Preset] = &[
 ];
 
 pub(super) const GAP: f64 = 16.0;
-const PAD: f64 = 20.0;
 const LABEL: f64 = 18.0;
 pub(super) const BODY: f64 = 16.0;
 /// Allowed `body_size` (px) of the briefing presets; comparison panels use `PANEL_BODY_SIZE_MIN`/`PANEL_BODY_SIZE_MAX`.
@@ -481,10 +480,7 @@ fn render(drawing: &mut Drawing, data: &PartData, body: [f64; 4], theme: &Theme,
     let content = [left, top, width, height - band_height.map_or(0.0, |value| value + GAP)];
     if content[3] < 96.0 { return Err(too_small("the message band and body")); }
     let drawn = match data {
-        PartData::IconCards { cards, columns, numbered, body_size, .. } => match current() {
-            look if look.surface == PartSurface::EdgeLine => icon_cards(drawing, cards, *columns, *numbered, body_size.unwrap_or(BODY), content, theme, shrink)?,
-            look => super::cards::icons(drawing, cards, *columns, *numbered, body_size.unwrap_or(BODY), content, &Fit::new(theme), shrink, look)?,
-        },
+        PartData::IconCards { cards, columns, numbered, body_size, .. } => super::cards::icons(drawing, cards, *columns, *numbered, body_size.unwrap_or(BODY), content, &Fit::new(theme), shrink, current())?,
         PartData::IconRows { rows, boxed, body_size, .. } => icon_rows(drawing, rows, *boxed, body_size.unwrap_or(BODY), content, theme)?,
         PartData::ShiftRows { from_label, to_label, rows, accent, body_size, .. } => shift_rows(drawing, [from_label, to_label], rows, accent.as_deref().unwrap_or("@accent1"), body_size.unwrap_or(BODY), content, theme)?,
         PartData::StepCards { steps, step_label, accent, body_size, .. } => step_cards(drawing, steps, if step_label.is_empty() { "STEP" } else { step_label }, accent.as_deref().unwrap_or("@accent1"), body_size.unwrap_or(BODY), content, theme, shrink)?,
@@ -692,50 +688,6 @@ fn message_band(drawing: &mut Drawing, band: &PartMessage, frame: [f64; 4], radi
     // Fitting the part to a slide takes a little of the space above and below the words, and a rounded band needs all of its 8 px.
     let inset = if radius > 0.0 { 9.0 } else { 8.0 };
     text(drawing, [x + 24.0, top + inset, width - 48.0, band_height - 2.0 * inset], Rich::default().add(&band.text, 17.0, color, true, 200).add(&band.detail, SMALL, detail, false, 0).finish(), TextAlign::Left, VerticalAlign::Middle);
-}
-
-/// The icon cards of earlier versions, with a line in the accent color on top of each.
-fn icon_cards(drawing: &mut Drawing, cards: &[IconCard], columns: Option<usize>, numbered: bool, size: f64, frame: [f64; 4], theme: &Theme, shrink: f64) -> Result<Drawn> {
-    let [left, top, width, height] = frame;
-    let columns = columns.unwrap_or(if cards.len() <= 4 { cards.len() } else { 3 });
-    let rows = cards.len().div_ceil(columns);
-    let card_width = (width - GAP * (columns - 1) as f64) / columns as f64;
-    let natural = (height - GAP * (rows - 1) as f64) / rows as f64;
-    if card_width < 180.0 || natural < 120.0 { return Err(too_small("icon cards")); }
-    let card_height = (natural - shrink).max(120.0);
-    let border = mix("@dk2", theme, 0.80);
-    let number_color = mix("@dk2", theme, 0.45);
-    let has_icon = cards.iter().any(|card| card.icon.is_some());
-    let mut flexible = Vec::new();
-    for (index, card) in cards.iter().enumerate() {
-        let x = left + (index % columns) as f64 * (card_width + GAP);
-        let y = top + (index / columns) as f64 * (card_height + GAP);
-        let accent = card.accent.as_deref().unwrap_or("@accent1");
-        let tint = mix(accent, theme, 0.88);
-        shape(drawing, Fill { preset: "rect", fill: "@lt1", stroke: &border, stroke_width: 1.0, radius: None }, [x, y, card_width, card_height], None);
-        shape(drawing, Fill::solid("rect", accent), [x, y, card_width, 4.0], None);
-        let mut cursor = y + 22.0;
-        if let Some(value) = &card.icon { badge(drawing, value, [x + PAD, cursor], 44.0, &tint)?; }
-        if numbered {
-            let num = label_on(drawing, "@lt1", &format!("{:02}", index + 1), LABEL, &number_color, true);
-            text(drawing, [x + card_width - PAD - 64.0, cursor + 6.0, 64.0, 30.0], num, TextAlign::Right, VerticalAlign::Top);
-        }
-        if has_icon { cursor += 58.0; } else if numbered { cursor += 40.0; }
-        let mut bottom = y + card_height - PAD;
-        if !card.tag.is_empty() {
-            bottom -= 30.0;
-            let tag = label_on(drawing, &tint, &card.tag, SMALL, accent, true);
-            shape(drawing, Fill::solid("roundRect", &tint).rounded(50000), [x + PAD, bottom, card_width - PAD * 2.0, 30.0], Some((tag, TextAlign::Center, [10.0, 2.0, 10.0, 2.0])));
-            bottom -= 12.0;
-        }
-        if bottom - cursor < 40.0 { return Err(too_small("icon card texts")); }
-        let mut content = Rich::default();
-        content.add(&card.label, LABEL, "@dk1", true, 600).add(&card.caption, SMALL, "@dk2", false, 800).add(&card.detail, size, "@dk1", false, 800);
-        for point in &card.points { content.bullet(point, size, "@dk1", 700); }
-        drawing.name_next_at(format!("item {} (cards[{index}])", index + 1), format!("/data/cards/{index}"));
-        flexible.extend(text(drawing, [x + PAD, cursor, card_width - PAD * 2.0, bottom - cursor], content.finish(), TextAlign::Left, VerticalAlign::Top));
-    }
-    Ok(Drawn { bottom: top + rows as f64 * card_height + GAP * (rows - 1) as f64, flexible })
 }
 
 fn icon_rows(drawing: &mut Drawing, rows: &[IconRow], boxed: bool, size: f64, frame: [f64; 4], theme: &Theme) -> Result<Drawn> {

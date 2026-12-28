@@ -1,6 +1,6 @@
 ﻿//! What another theme does to the managed parts of a deck. Most colors of a part name a slot of the theme, and such a color follows it. The others
 //! were worked out when the part was drawn: a pale tint of the accent color, words that can be read on it, the color of a good value.
-use super::{charts::{broken, keeping}, enlarge, state::{self, render_hash, PartInstance}, with_look, with_text_hint, PartLook};
+use super::{enlarge, state::{self, render_hash, PartInstance}, with_look, with_text_hint};
 use crate::{design::{resolve_color, slide_theme, Theme, ThemeFonts, COLOR_KEYS}, document::{Document, ImportedOrigin}, model::{Deck, Element}, Result};
 use serde_json::Value;
 
@@ -98,8 +98,8 @@ fn drawn(part: &PartInstance, shown: &Element, theme: &Theme) -> Option<Value> {
         (Some(rules), Element::Group { view_width, view_height, .. }) => crate::guided::finish_hint(rules, &part.spec, view_width / across, view_height / down),
         _ => None,
     };
-    let look = PartLook::kept(&part.spec, part.look, PartLook::default());
-    let (mut element, _) = with_look(look, || with_text_hint(hint, || keeping(broken(&part.spec), || enlarge::create(&part.element_id, &part.spec, theme, part.text_up_to)))).ok()?;
+    let look = part.look.unwrap_or_default();
+    let (mut element, _) = with_look(look, || with_text_hint(hint, || enlarge::create(&part.element_id, &part.spec, theme, part.text_up_to))).ok()?;
     crate::composition_table::without_ink(&mut element);
     serde_json::to_value(element).ok()
 }

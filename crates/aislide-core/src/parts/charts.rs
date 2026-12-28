@@ -2,7 +2,6 @@
 //! of the finished slide (`Body`) and brought onto the part canvas at the end.
 use super::{accent, briefing::too_small, display, text_hint, Drawing, PartData, PartFit, PartLayout};
 use crate::{chart_style::{self, shown, Look, Setting}, design::Theme, layout::Measurement, model::{chart_format::{ChartAxis, ChartStyle, DataLabels, LegendPosition, Trendline, TrendlineKind}, ChartKind, ChartOptions, ChartSeries, Element, TextAlign, TextFormat}, Error, Result};
-use std::{cell::RefCell, collections::BTreeSet};
 
 const CANVAS: [f64; 2] = [1152.0, 512.0];
 /// The body of a part starts here; `layout.show_title:false` removes what lies above.
@@ -29,23 +28,9 @@ fn labels(spec: &super::PartSpec) -> Vec<(String, &str)> {
         .chain(series.iter().enumerate().map(|(index, entry)| (format!("series[{index}].name"), entry.name.as_str()))).chain(axes).collect()
 }
 
-thread_local! { static BROKEN: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) }; }
-
-struct Restore(BTreeSet<String>);
-impl Drop for Restore { fn drop(&mut self) { BROKEN.with(|labels| labels.replace(std::mem::take(&mut self.0))); } }
-
-/// The labels with a line break in a part that is drawn anew. An earlier version took them, so they may stay as they are.
-pub(super) fn broken(spec: &super::PartSpec) -> BTreeSet<String> { labels(spec).into_iter().filter(|(_, label)| label.contains(['\n', '\r'])).map(|(_, label)| label.to_owned()).collect() }
-
-/// Draws a part that may keep the labels `kept` although they have a line break.
-pub(super) fn keeping<T>(kept: BTreeSet<String>, draw: impl FnOnce() -> T) -> T {
-    let _restore = Restore(BROKEN.with(|labels| labels.replace(kept)));
-    draw()
-}
-
 /// The first label of a chart part that has a line break: its JSON Pointer in the part, and the message that refuses it.
 pub(crate) fn label_break(spec: &super::PartSpec) -> Option<(String, String)> {
-    labels(spec).into_iter().filter(|(_, label)| !BROKEN.with_borrow(|kept| kept.contains(*label))).find_map(|(place, label)| match crate::model::chart_format::require_one_line(&spec.preset, [(place.clone(), label)]) {
+    labels(spec).into_iter().find_map(|(place, label)| match crate::model::chart_format::require_one_line(&spec.preset, [(place.clone(), label)]) {
         Err(Error::Invalid(message)) => Some((format!("/data/{}", place.replace('[', "/").replace("].", "/").replace(']', "")), message)),
         _ => None,
     })

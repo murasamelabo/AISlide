@@ -1,5 +1,5 @@
-﻿use super::briefing::{field, label, label_on, message, mix, shape, text, too_small, Drawn, Fill, Rich, BODY, GAP, SMALL};
-use super::{display, fit::Fit, look::{current, PartSurface}, signals::Signals, Drawing, PartData, PartMessage};
+﻿use super::briefing::{field, label, label_on, message, mix, shape, text, too_small, Drawn, Fill, Rich, BODY, SMALL};
+use super::{display, fit::Fit, look::current, signals::Signals, Drawing, PartData, PartMessage};
 use crate::{chart_style::{places, shown}, design::Theme, model::{chart_format::{AxisOptions, ChartAxis, ChartOptions}, ChartKind, ChartSeries, Element, TextAlign, VerticalAlign}, vector::{PathCommand, VectorPath}, visual::VisualStyle, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -237,10 +237,7 @@ pub(super) fn message_of(data: &PartData) -> Option<&PartMessage> {
 
 pub(super) fn render(drawing: &mut Drawing, data: &PartData, frame: [f64; 4], theme: &Theme) -> Result<Drawn> {
     match data {
-        PartData::KpiCards { cards, columns, .. } => match current() {
-            look if look.surface == PartSurface::EdgeLine => kpi_cards(drawing, cards, *columns, frame, theme),
-            look => super::cards::kpi(drawing, cards, columns.unwrap_or_else(|| kpi_columns(cards.len())), frame, &Fit::new(theme), look),
-        },
+        PartData::KpiCards { cards, columns, .. } => super::cards::kpi(drawing, cards, columns.unwrap_or_else(|| kpi_columns(cards.len())), frame, &Fit::new(theme), current()),
         PartData::BulletGraphs { rows, .. } => bullet_graphs(drawing, rows, frame, theme),
         PartData::Variance { rows, unit, plan_label, actual_label, variance_label, total_label, lower_is_better, .. } =>
             variance(drawing, rows, [or(plan_label, "Plan"), or(actual_label, "Actual"), or(variance_label, "Variance")], unit, total_label, *lower_is_better, frame, theme),
@@ -283,35 +280,6 @@ pub(super) fn path_polygon(drawing: &mut Drawing, frame: [f64; 4], commands: Vec
     let id = drawing.id();
     let visual = VisualStyle { path: Some(VectorPath { commands }), opacity, ..Default::default() };
     drawing.elements.push(Element::Polygon { visual: Some(visual), id, x, y, width, height, points, fill: fill.into(), stroke: fill.into(), stroke_width: 0.0 });
-}
-
-/// The key figures of earlier versions, with a line in the color of their status at the left of each.
-fn kpi_cards(drawing: &mut Drawing, cards: &[KpiCard], columns: Option<usize>, frame: [f64; 4], theme: &Theme) -> Result<Drawn> {
-    let [left, top, width, height] = frame;
-    let columns = columns.unwrap_or_else(|| kpi_columns(cards.len()));
-    let rows = cards.len().div_ceil(columns);
-    let card_width = (width - GAP * (columns - 1) as f64) / columns as f64;
-    let card_height = ((height - GAP * (rows - 1) as f64) / rows as f64).min(KPI_HEIGHT);
-    if card_width < 180.0 || card_height < 128.0 { return Err(too_small("kpi cards")); }
-    let panel = mix("@dk2", theme, 0.93);
-    for (index, card) in cards.iter().enumerate() {
-        let x = left + (index % columns) as f64 * (card_width + GAP);
-        let y = top + (index / columns) as f64 * (card_height + GAP);
-        let accent = card.accent.as_deref().unwrap_or(match card.status { KpiStatus::Good => "@accent1", KpiStatus::Bad => KPI_BAD_ACCENT, KpiStatus::Neutral => "@dk2" });
-        shape(drawing, Fill::solid("rect", &panel), [x, y, card_width, card_height], None);
-        shape(drawing, Fill::solid("rect", accent), [x, y, 6.0, card_height], None);
-        let unit = if card.unit.is_empty() { String::new() } else { format!(" {}", card.unit) };
-        let value_size = ((card_width - 52.0 - estimate(&unit, 18.0)) / estimate(&card.value, 1.0).max(0.6)).clamp(24.0, 44.0).floor();
-        let emphasis = if card.status == KpiStatus::Neutral && card.accent.is_none() { "@dk2".to_string() } else { darken(accent, theme, 0.2) };
-        let mut content = Rich::default();
-        content.add_on(drawing, &panel, &card.label, 15.0, "@dk2", true, 300)
-            .runs_on(drawing, &panel, &[(card.value.as_str(), value_size, "@dk1", true), (unit.as_str(), 18.0, "@dk2", false)], 200)
-            .add_on(drawing, &panel, &card.delta, 16.0, &emphasis, true, 100)
-            .add_on(drawing, &panel, &card.comparison, SMALL, "@dk2", false, 0);
-        drawing.name_next_at(format!("item {} (cards[{index}])", index + 1), format!("/data/cards/{index}"));
-        text(drawing, [x + 26.0, y + 12.0, card_width - 44.0, card_height - 24.0], content.finish(), TextAlign::Left, VerticalAlign::Middle);
-    }
-    Ok(Drawn { bottom: top + rows as f64 * card_height + GAP * (rows - 1) as f64, flexible: Vec::new() })
 }
 
 fn tick(drawing: &mut Drawing, value: f64, center: f64, span: [f64; 2], y: f64, last: &mut f64) {

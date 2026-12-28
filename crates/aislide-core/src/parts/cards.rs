@@ -1,7 +1,4 @@
 ﻿//! The presets that are cards themselves: key figures, and entries with an icon. They look like the cards of the design (`PartLook`).
-//!
-//! A frame that held the cards of an earlier version holds these too: gaps and limits are the same, and the padding is no wider. A part that an
-//! earlier version drew keeps the drawing in `business` and `briefing`.
 use super::{boxes::{divide, gaps, ground, panel}, briefing::{icon, label, label_on, mix, shape, text, too_small, Drawn, Fill, IconCard, Rich, GAP, SMALL}, business::{darken, KpiCard, KpiStatus, KPI_BAD_ACCENT, KPI_HEIGHT}, fit::Fit, look::{PartLook, PartSurface}, marks::disc, signals::{good, neutral}, Drawing};
 use crate::{design::Theme, graphs::GraphIcon, model::{Element, TextAlign, VerticalAlign}, rich_text::RichParagraph, visual::VisualStyle, Result};
 
@@ -28,7 +25,7 @@ const TINT: f64 = 0.14;
 struct Grid { columns: usize, gap: [f64; 2], width: f64, height: f64 }
 
 impl Grid {
-    /// `least` is the smallest card that the preset takes, with the space that earlier versions left between cards.
+    /// `least` is the smallest card that the preset takes, with the usual space between cards.
     fn new(count: usize, columns: usize, frame: [f64; 4], fit: &Fit, look: PartLook, least: [f64; 2], what: &str) -> Result<Self> {
         let rows = count.div_ceil(columns);
         let size = |gap: [f64; 2]| [(frame[2] - gap[0] * (columns - 1) as f64) / columns as f64, (frame[3] - gap[1] * (rows - 1) as f64) / rows as f64];

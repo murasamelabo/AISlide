@@ -1,13 +1,9 @@
 ﻿//! Diagrams in which a word stands at the middle of the height of its box, a name next to what explains it, and in which no box stays empty
-//! because nobody gave an explanation.
-//!
-//! They replace the drawings of the same presets in `diagrams`. A part that an earlier version made has no look (`PartLook`) and keeps its
-//! drawing there.
+//! because nobody gave an explanation. Trees and networks have their lines and boxes from `diagrams` and only their words from here.
 use super::{accent, count, display, filled_arrow, node_positions, Drawing, PartData, PartItem};
-use crate::{design::Theme, model::{Element, TextAlign::{self, Center, Left, Right}, TextFormat, VerticalAlign::{self, Bottom, Middle, Top}}, parts::{look::{current, PartSurface}, PartSpec, PartTask}, Error, Result};
+use crate::{design::Theme, model::{Element, TextAlign::{self, Center, Left, Right}, TextFormat, VerticalAlign::{self, Bottom, Middle, Top}}, parts::{PartSpec, PartTask}, Error, Result};
 
-/// Whether a new part with this preset is drawn otherwise than one that an earlier version made: here, or in `diagrams` with other places for
-/// its words.
+/// Whether the words of this preset stand in the middle of their boxes.
 pub(crate) fn applies(spec: &PartSpec) -> bool {
     let Some((category, variant)) = spec.preset.split_once('/') else { return false };
     let Some(variant) = ["balanced", "focus", "labeled"].iter().position(|known| *known == variant) else { return false };
@@ -19,12 +15,9 @@ pub(crate) fn applies(spec: &PartSpec) -> bool {
     }
 }
 
-/// Whether the part that is drawn is a new one.
-pub(crate) fn now() -> bool { current().surface != PartSurface::EdgeLine }
-
-/// Draws a new part, where its preset has a drawing here.
+/// Draws a part whose preset has a drawing here.
 pub(super) fn render(drawing: &mut Drawing, category: &str, variant: usize, data: &PartData, theme: &Theme) -> Option<Result<()>> {
-    if !now() || variant > 2 { return None; }
+    if variant > 2 { return None; }
     Some(match (category, data) {
         ("matrix" | "contrast", _) if variant < 2 => cells(drawing, variant, data),
         ("gantt-chart", PartData::Timeline { periods, tasks }) if variant < 2 => bars(drawing, periods, tasks, variant, theme),

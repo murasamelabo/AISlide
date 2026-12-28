@@ -584,8 +584,8 @@ fn interactive_lab_frame_findings(report: &mut PreflightReport, document: &Docum
 
 fn part_aspect_findings(report: &mut PreflightReport, document: &Document, page: usize, slide: &str, objects: &[Object<'_>]) -> Result<()> {
 	for part in document.parts.iter().filter(|part| part.slide_id == slide) {
-		// A part without a recorded look was drawn on the canvas of its preset and stretched to its frame.
-		let look = crate::parts::PartLook::kept(&part.spec, part.look, Default::default());
+		// A part that looks alike in every design has no recorded look.
+		let look = part.look.unwrap_or_default();
 		let Some((distortion, profile)) = crate::parts::with_look(look, || crate::parts::aspect::excessive_distortion(&part.spec))? else { continue };
 		let evidence: Vec<&Object<'_>> = objects.iter().filter(|object| object.id == part.element_id).collect();
 		push_finding(report, page, slide, &evidence, "PART_ASPECT_DISTORTED", "warning", "geometry",

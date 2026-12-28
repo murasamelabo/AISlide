@@ -112,7 +112,7 @@ pub fn catalog() -> Value {
         if super::boxes::draws(&spec) { entry["boxes"] = json!(true); }
         // They have colors for good and bad values.
         if super::signals::shown(&spec.data) { entry["signals"] = json!(true); }
-        // Their words stand higher in a part that an earlier version made.
+        // Their words stand in the middle of their boxes.
         if super::diagrams::centered::applies(&spec) { entry["centered"] = json!(true); }
     }
     json!({"version":1,"presets":presets,"related":related(),"schema":schemars::schema_for!(PartSpec),"style":"Theme-linked minimal modern","default_bounds":{"x":64,"y":144,"width":1152,"height":512}})

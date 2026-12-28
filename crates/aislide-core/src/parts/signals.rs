@@ -1,6 +1,6 @@
 ﻿//! The colors that say how a value is doing. The accent colors of a design say nothing about that by their place: in some designs the first one
 //! is a red, and in most the second one is a green.
-use super::{business::KPI_BAD_ACCENT, look::{current, PartSurface}, PartData};
+use super::{business::KPI_BAD_ACCENT, PartData};
 use crate::{chart_style::lightness, design::{hue, resolve_color, Theme}};
 
 const ACCENTS: [&str; 6] = ["@accent1", "@accent2", "@accent3", "@accent4", "@accent5", "@accent6"];
@@ -26,9 +26,6 @@ pub(super) struct Signals { pub(super) good: &'static str, pub(super) caution: &
 pub(super) fn shown(data: &PartData) -> bool {
     matches!(data, PartData::KpiCards { .. } | PartData::BulletGraphs { .. } | PartData::Variance { .. } | PartData::Heatmap { .. } | PartData::RiskMatrix { .. } | PartData::Journey { .. })
 }
-
-/// Whether the part that is being drawn is one of an earlier version, which had the first two accent colors for good and bad. It keeps them.
-fn earlier() -> bool { current().surface == PartSurface::EdgeLine }
 
 /// The hue of a color in degrees, and none for a gray.
 fn tone(color: &str, theme: &Theme) -> Option<f64> { hue(&resolve_color(color, Some(theme))).filter(|(_, strength)| *strength >= GRAY).map(|(hue, _)| hue) }
@@ -67,7 +64,6 @@ fn cool(theme: &Theme) -> &'static str { ACCENTS.into_iter().find(|color| tone(c
 
 impl Signals {
     pub(super) fn of(theme: &Theme) -> Self {
-        if earlier() { return Self { good: "@accent1", caution: "@accent4", bad: "@accent2", neutral: "@dk2" }; }
         Self { good: good(theme), caution: caution(theme), bad: KPI_BAD_ACCENT, neutral: neutral(theme) }
     }
 
@@ -76,7 +72,6 @@ impl Signals {
     /// an orange as well, the better side has a cool one, because nothing else in the cells says on which side of the midpoint they are.
     pub(super) fn around(theme: &Theme) -> [&'static str; 2] {
         let signals = Self::of(theme);
-        if earlier() { return [signals.good, signals.bad]; }
         let alike = tone(signals.good, theme).zip(tone(signals.caution, theme)).is_some_and(|(one, other)| between(one, other) < ALIKE);
         [if alike { cool(theme) } else { signals.good }, signals.caution]
     }

@@ -5,8 +5,6 @@
 //! between neighbors, or a name on the accent color above or beside a pale area. None has a line along one of its edges. A drawing fills the
 //! frame of the part itself, takes the largest text that fits it, and makes a box about as high as its words need. Texts that belong together
 //! in neighboring boxes begin on one line. The table looks like the tables of content slides (`composition_table`), in every design.
-//!
-//! A part that an earlier version drew keeps the drawing in `diagrams`.
 use super::{briefing::{heading, label, mix, shape, Fill}, count, display, finite, fit::{even, largest, share, Fit, Need}, look::{current, PartLook, PartSurface}, marks::{border, disc}, Drawing, PartData, PartFailure, PartItem, PartSpec, TextLocations};
 use crate::{composition_blocks::{area, hairline}, composition_table, design::Theme, table_format::{CellPadding, TableFormat}, model::{validate_elements, Element, TextAlign, VerticalAlign}, Error, Result};
 use std::{cell::Cell, collections::BTreeSet, f64::consts::PI};
@@ -34,7 +32,7 @@ const EASY: f64 = 16.0;
 /// The narrowest column of the usual arrangement of a figure, and of one that is tried because the frame is low or narrow.
 const COLUMN: f64 = 132.0;
 const NARROW: f64 = 84.0;
-/// The canvas on which earlier versions drew every part, for a frame of any size.
+/// The size of a part without a frame of its own, with which the size of any other frame is compared.
 const CANVAS: [f64; 2] = [1152.0, 512.0];
 
 /// Category and variant of a preset that this module draws.
@@ -56,7 +54,7 @@ fn preset(spec: &PartSpec) -> Option<(&str, usize)> {
 /// Whether the boxes of this part look like the cards of the design: the diagrams of this module, and the presets that are cards themselves.
 pub(super) fn draws(spec: &PartSpec) -> bool { preset(spec).is_some() || matches!(spec.data, PartData::KpiCards { .. } | PartData::IconCards { .. }) }
 
-/// Whether the part has boxes that choose the size of their text from the room they have, in every look but that of earlier versions.
+/// Whether this module draws the part. Its boxes choose the size of their text from the room they have.
 pub(crate) fn sizes_itself(spec: &PartSpec) -> bool { preset(spec).is_some() }
 
 thread_local! { static TEXT: Cell<Option<f64>> = const { Cell::new(None) }; }
@@ -69,9 +67,6 @@ pub(crate) fn beside_text<T>(size: Option<f64>, render: impl FnOnce() -> T) -> T
     let _restore = RestoreText(TEXT.with(|current| current.replace(size)));
     render()
 }
-
-/// Whether this module draws the part in the look that is announced (`look::with_look`).
-pub(crate) fn native(spec: &PartSpec) -> bool { preset(spec).is_some() && current().surface != PartSurface::EdgeLine }
 
 /// The frame of a part, and whether its title stands in it.
 fn framed(spec: &PartSpec) -> ([f64; 4], bool) {
@@ -86,7 +81,7 @@ fn unit([_, _, width, height]: [f64; 4], text: Option<f64>) -> f64 {
 /// A part of cards on such a page, for a frame of the usual size, which is then as large as its own (`placed`). On a composed slide its text
 /// grows with that of the slide (`enlarge`). The corners of its boxes are as round as those of the cards on the page.
 pub(super) fn on_large_page(spec: &PartSpec) -> Option<(PartSpec, PartLook)> {
-    if preset(spec).is_some() || !draws(spec) || current().surface == PartSurface::EdgeLine || TEXT.with(Cell::get).is_some() || super::text_hint().is_some() { return None; }
+    if preset(spec).is_some() || !draws(spec) || TEXT.with(Cell::get).is_some() || super::text_hint().is_some() { return None; }
     let unit = unit(framed(spec).0, None);
     let mut smaller = spec.clone();
     let layout = smaller.layout.as_mut().filter(|_| unit > 1.0)?;
