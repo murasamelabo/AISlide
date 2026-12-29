@@ -216,7 +216,8 @@ and `interactive/*` still requires it. `add_part`, `create_part`, `insert_part`,
 `update_part`, `add_graph` with a `layout` and `update_graph` apply the same rule
 to `layout.show_title` (default true): a blank `spec.title` with a visible band
 is rejected, so set `layout.show_title:false` when the slide already has a title
-(a graph with `GraphSpec.show_title:false` has no band). A part without a
+(a graph with `GraphSpec.show_title:false` has no band). A `diagram/custom` part
+with a blank title takes the one in `data.graph`. A part without a
 `layout` keeps its legacy placement and its band, and is not checked. Preflight
 reports older saved parts that have a layout as `PART_TITLE_BAND_EMPTY`.
 

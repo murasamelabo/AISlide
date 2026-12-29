@@ -320,3 +320,51 @@ fn a_part_without_a_layout_keeps_its_legacy_band_and_is_outside_the_rule_and_the
     unplaced["layout"] = json!({"x":36,"y":90,"width":888,"height":405});
     assert!(insert(&small, "p", &unplaced).unwrap_err().contains(MESSAGE), "a layout of the author's still needs one");
 }
+
+/// The data of a diagram has a title and a subtitle, and a part that is given none takes them, wherever it comes in. Two that say different things are refused.
+#[test]
+fn a_part_takes_the_titles_that_its_data_has() {
+    let base = document();
+    let example = execute_request(json!({"op":"part_catalog"})).unwrap()["related"][0]["example"].clone();
+    let titles = |spec: &Value| [spec["title"].clone(), spec["subtitle"].clone()];
+    let given = |title: Option<&str>, subtitle: Option<&str>| {
+        let mut spec = example.clone();
+        let fields = spec.as_object_mut().unwrap();
+        fields.insert("title".into(), json!(title.unwrap_or_default()));
+        fields.remove("subtitle");
+        if let Some(subtitle) = subtitle { fields.insert("subtitle".into(), json!(subtitle)); }
+        spec
+    };
+    let placed = |spec: &Value| { let mut spec = spec.clone(); spec["layout"] = frame(None); spec };
+    let added = insert(&base, "p", &placed(&example)).unwrap()["document"].clone();
+    let enter = |spec: &Value| -> Vec<(&str, Result<Value, String>)> {
+        let update = json!({"op":"update_part","document":added,"expected_revision":added["revision"],"slide_id":"slide-1","id":"p","spec":placed(spec)});
+        let slots = json!({"op":"compose_slide","slide_id":"slide-1","id":"c","spec":{"title":"Slide title","pattern":{"id":"focus/full"},"slots":{"primary":{"kind":"part","spec":spec}}}});
+        vec![
+            ("create_part", call(json!({"op":"create_part","id":"p","spec":placed(spec)}))), ("part_aspect", call(json!({"op":"part_aspect","spec":spec}))),
+            ("insert_part", insert(&base, "p", &placed(spec))), ("without a layout", insert(&base, "p", spec)),
+            ("add_part", batch(&base, json!({"op":"add_part","slide_id":"slide-1","id":"p","spec":placed(spec)}))), ("update_part", call(update)),
+            ("compose_slide", compose(&base, spec.clone(), None)), ("compose_slide with slots", batch(&base, slots)),
+        ]
+    };
+    let written = enter(&example);
+    for blank in BLANKS {
+        for spec in [given(Some(blank), None), given(Some(blank), Some(blank)), given(example["title"].as_str(), None)] {
+            for ((entry, taken), (_, written)) in enter(&spec).into_iter().zip(&written) {
+                let taken = taken.unwrap_or_else(|error| panic!("{entry}, title {blank:?}: {error}"));
+                assert_eq!(&taken, written.as_ref().unwrap(), "{entry}, title {blank:?}: as if the titles were written in both");
+                if let Some(part) = taken["document"]["parts"].get(0) { assert_eq!(titles(&part["spec"]), titles(&example), "{entry}"); }
+            }
+        }
+    }
+    // A blank text is none, whichever of the two has it.
+    let mut spaces = given(Some(""), None);
+    spaces["data"]["graph"]["title"] = json!("  ");
+    call(json!({"op":"create_part","id":"p","spec":spaces})).unwrap();
+    for spec in [given(Some("Another title"), None), given(Some(""), Some("Another subtitle"))] {
+        for (entry, result) in enter(&spec) {
+            let error = result.expect_err(entry);
+            assert!(error.contains("graph titles must match part metadata") && error.contains("Another"), "{entry}: {error}");
+        }
+    }
+}

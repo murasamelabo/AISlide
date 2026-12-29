@@ -14,7 +14,7 @@ use crate::{
     parts::{clearance::overlap, state::PartInstance},
     report::{designed, CompiledReport, Section},
     report_names::{self, kindred, Names, Side},
-    report_reviews::{made_at_first, slide_of},
+    report_reviews::{made_at_first, slide_of, start},
     report_sources::lines_now,
     report_update::{begins, counts, find, placeless, same, says, speaks, Edit, Former},
     restage::{close, fits, frame},
@@ -239,7 +239,12 @@ impl Join<'_> {
         self.rearranged || mostly_moved(&frames) && frames.iter().any(|[was, own]| !close(size(*was), size(*own)))
     }
 
-    fn is_same(&self, was: &Element, now: &Element) -> bool { if matches!(was, Element::Group { .. }) { self.names.is_same(was, &self.names.now, now) } else { same(was, now) } }
+    /// Whether the changed report has the same for an element. The titles in the data of a part are part of what the report says. Any other title comes from the section.
+    fn is_same(&self, was: &Element, now: &Element) -> bool {
+        if !matches!(was, Element::Group { .. }) { return same(was, now); }
+        let [_, made, compiled] = self.records(was, now);
+        self.names.is_same(was, &self.names.now, now) && made.zip(compiled).is_none_or(|(made, compiled)| made.spec.data.titles().is_none() || report_names::titled_alike(&made.spec, &compiled.spec))
+    }
 
     /// Whether the changed report says about the item of an element, or about an element without one, what it said before.
     fn says_as_before(&self, was: &Element) -> bool {
@@ -257,6 +262,13 @@ impl Join<'_> {
     fn records(&self, was: &Element, now: &Element) -> [Option<&PartInstance>; 3] {
         let [own, made, compiled] = self.parts;
         [(own, was), (made, was), (compiled, now)].map(|(parts, element)| parts.iter().find(|part| part.slide_id == self.own.id && part.element_id == id(element)))
+    }
+
+    /// How the title begins, or else the subtitle, that somebody has given a part, or taken from it. No text of the slide has to show it.
+    fn retitled([own, made, _]: [Option<&PartInstance>; 3]) -> Option<String> {
+        let (own, made) = own.zip(made).map(|(own, made)| (&own.spec, &made.spec)).filter(|(own, made)| own.preset == made.preset)?;
+        let (own, made) = [(&own.title, &made.title), (&own.subtitle, &made.subtitle)].into_iter().find(|(own, made)| own.trim() != made.trim())?;
+        Some(start(if own.trim().is_empty() { made } else { own }))
     }
 
     /// Settles one element that the former report has made. `loose`: no place and no look on the slide says anything.
@@ -288,9 +300,10 @@ impl Join<'_> {
         let shifted = top.is_some_and(|own| !close(frame(own), frame(was)));
         let stands = !loose && self.stands(was, now);
         let records = self.records(was, now);
+        let (retitled, redrawn) = (Self::retitled(records), records[1].is_some_and(|made| records[0].is_none_or(|own| own.edited() || own.spec.preset == made.spec.preset && !report_names::alike(&own.spec, &made.spec))));
         // What nobody can put into the new element piece by piece: it stays as a whole, or not at all.
         let whole = match (own, was) {
-            (_, Element::Group { .. }) => !said || pieces.len() != 1 || top.is_none() || records[1].is_some_and(|made| records[0].is_none_or(|own| own.edited() || own.spec.preset == made.spec.preset && !report_names::alike(&own.spec, &made.spec))),
+            (_, Element::Group { .. }) => !said || pieces.len() != 1 || top.is_none() || redrawn || retitled.is_some(),
             (Some(own), _) if !kindred(own, was) => true,
             (Some(Element::Table { rows, .. }), Element::Table { rows: had, .. }) => rows.len() != had.len() || rows.iter().zip(had).any(|(row, had)| row.len() != had.len()),
             (Some(Element::Chart { kind, categories, series, .. }), Element::Chart { kind: other, categories: names, series: had, .. }) => kind != other || categories.len() != names.len() || series.len() != had.len(),
@@ -303,7 +316,7 @@ impl Join<'_> {
             (_, Element::Group { .. }) => !whole && records[1].is_some(),
             _ => false,
         };
-        let drawn_alike = || !self.redesigned && !loose && !recolored && (!shifted || stands) && drawing(was) == drawing(now);
+        let drawn_alike = || content && !self.redesigned && !loose && !recolored && (!shifted || stands) && drawing(was) == drawing(now);
         let renamed = id(was) != id(now);
         if !pieces.is_empty() && (drawn_alike() || whole && content && !(renamed && matches!(was, Element::Group { .. }))) {
             // Another picture on a slide that opens, divides or closes the deck goes along to the place that the report has for one now.
@@ -315,13 +328,18 @@ impl Join<'_> {
                 own
             }).collect();
             own_ones.extend(places[at].iter().map(|own| id(own).to_owned()));
-            if (whole || !said) && !mine.iter().any(|own| counts(&self.own.id, own)) { let (what, begin) = by_hand(&mine, was); merged.kept.push(self.edit(now, what, begin)); }
+            if (whole || !said) && !mine.iter().any(|own| counts(&self.own.id, own)) {
+                let (what, begin) = retitled.filter(|_| said && !redrawn).map_or_else(|| by_hand(&mine, was), |title| ("content", title));
+                merged.kept.push(self.edit(now, what, begin));
+            }
             return;
         }
         let mut lost_look = !loose && shifted && !stands;
         if whole {
             let arrived = || records[0].zip(records[2]).is_some_and(|(own, now)| !own.stale && report_names::alike(&own.spec, &now.spec));
-            lost_look = said && !pieces.is_empty() && !arrived();
+            lost_look = said && !pieces.is_empty() && (redrawn || lost_look || retitled.is_none()) && !arrived();
+            let gone = |_: &String| !pieces.is_empty() && !records[0].zip(records[2]).is_some_and(|(own, now)| report_names::titled_alike(&own.spec, &now.spec));
+            merged.lost.extend(retitled.filter(gone).map(|title| self.edit(was, "content", title)));
         } else if let Some(own) = own {
             let mut next = now.clone();
             let (styled, mut placed) = (top.is_some() && !loose, shifted && stands);

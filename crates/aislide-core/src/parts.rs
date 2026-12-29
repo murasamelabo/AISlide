@@ -61,8 +61,10 @@ pub use swot::SwotPanel;
 pub const PANEL_BODY_SIZE_MIN: f64 = 16.0;
 pub const PANEL_BODY_SIZE_MAX: f64 = 28.0;
 
+// With `remote` the derived code is two functions of the type, which its implementations below call.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, remote = "Self")]
+#[schemars(rename = "PartSpec")]
 pub struct PartSpec {
     #[schemars(range(min = 1, max = 1))] pub version: u32,
     pub preset: String,
@@ -70,6 +72,30 @@ pub struct PartSpec {
     #[serde(default)] #[schemars(length(max = 120))] pub subtitle: String,
     pub data: PartData,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub layout: Option<PartLayout>,
+}
+
+impl Serialize for PartSpec {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> { Self::serialize(self, serializer) }
+}
+
+impl<'de> Deserialize<'de> for PartSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> { Self::deserialize(deserializer).map(Self::titled) }
+}
+
+impl PartSpec {
+    /// The part that a preset makes of data, with the titles that the data has.
+    pub(crate) fn of(preset: &str, data: PartData) -> Self {
+        Self { version: 1, preset: preset.into(), title: String::new(), subtitle: String::new(), data, layout: None }.titled()
+    }
+
+    /// Takes the title and the subtitle from the data where the part has none. Two that say different things are refused by `validate_spec`.
+    fn titled(mut self) -> Self {
+        let Some(own) = self.data.titles().map(|own| own.map(str::to_owned)) else { return self };
+        for (title, own) in [&mut self.title, &mut self.subtitle].into_iter().zip(own) {
+            if title.trim().is_empty() { *title = own; }
+        }
+        self
+    }
 }
 
 /// `x + width` and `y + height` also stay within 4096.
@@ -446,9 +472,18 @@ fn validate_data(data: &PartData) -> Result<()> {
     Ok(())
 }
 
+impl PartData {
+    /// The title and the subtitle that the data has beside those of its part. Only a diagram has them.
+    pub(crate) fn titles(&self) -> Option<[&str; 2]> {
+        match self { PartData::Diagram { graph } => Some([&graph.title, &graph.subtitle]), _ => None }
+    }
+}
+
 pub(super) fn validate_spec(spec: &PartSpec) -> Result<(&str, usize)> {
-    for (name, text, limit) in [("title", &spec.title, 80), ("subtitle", &spec.subtitle, 120)] {
-        valid_text(text, limit).map_err(|error| crate::model::reword(error, |message| format!("part {name}: {message}")))?;
+    for (at, (name, text, limit)) in [("title", &spec.title, 80), ("subtitle", &spec.subtitle, 120)].into_iter().enumerate() {
+        // A section has no field for the title of its part, so a text that the data has is named there.
+        let place = if spec.data.titles().is_some_and(|own| own[at] == text) { format!("data.graph.{name}, which is the part {name}") } else { format!("part {name}") };
+        valid_text(text, limit).map_err(|error| crate::model::reword(error, |message| format!("{place}: {message}")))?;
     }
     if let Some(layout) = &spec.layout { layout.validate()?; }
     if spec.version != 1 { return Err(Error::Invalid("part version".into())); }
@@ -475,7 +510,7 @@ pub(super) fn validate_spec(spec: &PartSpec) -> Result<(&str, usize)> {
     }
     if spec.preset == "diagram/custom" {
         let PartData::Diagram { graph } = &spec.data else { return Err(Error::Invalid("diagram requires graph data".into())); };
-        for (field, part, own) in [("title", &spec.title, &graph.title), ("subtitle", &spec.subtitle, &graph.subtitle)] {
+        for ((field, part), own) in [("title", &spec.title), ("subtitle", &spec.subtitle)].into_iter().zip(spec.data.titles().into_iter().flatten()) {
             if part != own { return Err(Error::Invalid(format!("graph titles must match part metadata: the {field} of the part is \"{part}\" and that of data.graph is \"{own}\"; write the same text in both"))); }
         }
         crate::graphs::validate(graph)?;

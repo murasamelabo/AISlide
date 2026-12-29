@@ -113,6 +113,39 @@ test('one call of compile_report makes a slide of every layout, with icons by na
   });
 });
 
+test('an example of part_catalog whose data has a title stands in a section as it is, and in the other tools without the title of the part', { timeout: 120000 }, async () => {
+  await realServer(async ({ call, refused, directory }) => {
+    const catalog = await call('part_catalog', { detail: 'full' });
+    const hasTitle = (value) => value !== null && typeof value === 'object' && (typeof value.title === 'string' && value.title !== '' || Object.values(value).some(hasTitle));
+    const examples = [...catalog.presets, ...catalog.related].map(({ example }) => example).filter(({ data }) => hasTitle(data));
+    assert.deepEqual(examples.map(({ preset }) => preset), ['diagram/custom']);
+    const named = ({ parts }) => parts.map(({ spec, stale }) => [spec.title, spec.subtitle, stale]);
+    for (const design_preset of ['trust', 'pop']) {
+      const sections = examples.map(({ preset, data }, index) => ({ title: `How it works ${index + 1}`, layout: 'diagram', part: { preset, data } }));
+      const { deck_id, issues } = await call('compile_report', { report: { ...head, sections }, design_preset });
+      assert.deepEqual(issues.filter(({ code }) => code === 'SECTION_FIELD_UNUSED').map(({ severity, message }) => [severity, ...message.split(' ').filter((word) => word.startsWith('report.'))]), [['info', 'report.sections[0].part.data.graph.title', 'report.sections[0].part.data.graph.subtitle']]);
+      const titles = examples.map(({ title, subtitle }) => [title, subtitle, false]);
+      const made = await call('get_document', { deck_id });
+      assert.deepEqual(named(made), titles);
+      const texts = all(made.deck.slides[0].elements).map(({ text }) => text);
+      assert.deepEqual(['How it works 1', examples[0].title].map((title) => texts.includes(title)), [true, false]);
+      await call('export_pptx', { deck_id, filename: `${design_preset}.pptx` });
+      const opened = await call('open_pptx', { base64: (await readFile(join(directory, `${design_preset}.pptx`))).toString('base64') });
+      assert.deepEqual(named(await call('get_document', { deck_id: opened.deck_id })), titles);
+    }
+    for (const { preset, title, subtitle, data } of examples) {
+      const spec = { version: 1, preset, title: '', data };
+      await call('create_part', { id: 'alone', spec });
+      const { deck_id } = await call('create_presentation', { title: 'Synthetic' });
+      const { revision, hash } = await call('get_document', { deck_id });
+      const operations = [{ op: 'compose_slide', slide_id: 'slide-1', id: 'made', spec: { title: 'How it works', pattern: { id: 'focus/full' }, slots: { primary: { kind: 'part', spec } } } }, { op: 'add_part', slide_id: 'slide-1', id: 'added', spec }];
+      await call('apply_operations', { deck_id, expected_revision: revision, expected_hash: hash, operations });
+      assert.deepEqual(named(await call('get_document', { deck_id })), [[title, subtitle, false], [title, subtitle, false]]);
+      assert.match(await refused('create_part', { id: 'alone', spec: { ...spec, title: 'Another title' } }), /graph titles must match part metadata: the title of the part is "Another title"/);
+    }
+  });
+});
+
 test('compile_report says that it can take edits away for good, for clients that ask before such a call', { timeout: 120000 }, async () => {
   await realServer(async ({ tools }) => {
     const listed = await tools();
