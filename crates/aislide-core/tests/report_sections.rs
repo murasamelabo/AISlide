@@ -1,6 +1,6 @@
 ﻿//! Report sections that a design preset has room for: items, dates, highlights, diagrams, pictures, dividers and the ways out where a text is too
 //! long for the first way to set it.
-use aislide_core::report::{compile_report_with, CompileOptions, ReportInput};
+use aislide_core::{report::{compile_report_with, ReportInput}, setup::Setup};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use report_ids::execute_request;
 use serde_json::{json, Value};
@@ -38,7 +38,7 @@ fn report(sections: Value) -> ReportInput {
 }
 
 fn compile(sections: Value, preset: &str) -> Result<Value, String> {
-    compile_report_with(&report(sections), &CompileOptions { design_preset: Some(preset.into()) }).map(|compiled| serde_json::to_value(&compiled).unwrap()).map_err(|error| error.to_string())
+    compile_report_with(&report(sections), &Setup { design_preset: Some(preset.into()), ..Default::default() }).map(|compiled| serde_json::to_value(&compiled).unwrap()).map_err(|error| error.to_string())
 }
 
 fn compiled(sections: Value, preset: &str) -> Value { compile(sections, preset).unwrap_or_else(|error| panic!("{preset}: {error}")) }
@@ -1890,7 +1890,7 @@ fn the_notes_do_not_name_a_file_that_no_value_is_from() {
 fn notes_that_come_back_name_a_source_of_two_lines_once() {
     for source in ["Survey of March", "Survey of March\n412 answers", "Survey of March  \n412 answers\n\n"] {
         let given = |notes: &str| json!({"title": "Costs", "subtitle": "Spring", "period": "2026", "source": source, "sections": [{"title": "Costs", "layout": "statement", "body": ["We pay by month."], "notes": notes}]});
-        let notes = |report: Value| compile_report_with(&serde_json::from_value(report).unwrap(), &CompileOptions { design_preset: None }).unwrap().deck.slides[0].notes.clone();
+        let notes = |report: Value| compile_report_with(&serde_json::from_value(report).unwrap(), &Setup { design_preset: None, ..Default::default() }).unwrap().deck.slides[0].notes.clone();
         let first = notes(given("Say it slowly."));
         assert_eq!((first.as_str(), notes(given(&first)).trim_end()), (format!("Say it slowly.\n\nSource: {source}").as_str(), first.trim_end()));
         // One line of the source alone is not the source.
@@ -1923,7 +1923,7 @@ fn the_links_of_a_metric_go_with_its_label() {
     };
     for (index, preset) in std::iter::once(None).chain(PRESETS.map(Some)).enumerate() {
         let input = report(sections(&CITIES));
-        let made = serde_json::to_value(compile_report_with(&input, &CompileOptions { design_preset: preset.map(str::to_owned) }).unwrap()).unwrap();
+        let made = serde_json::to_value(compile_report_with(&input, &Setup { design_preset: preset.map(str::to_owned), ..Default::default() }).unwrap()).unwrap();
         let bindings: Vec<Value> = (0..4).flat_map(|row| [0, 1].map(|column| link(&json!({"deck": made["deck"]}), row, column))).collect();
         let document = run(json!({"op":"new_document","id":"cities","deck":made["deck"],"sources":[source],"bindings":bindings,"report":input}));
         let update = |document: &Value, metrics: &[[&str; 2]], other: Option<&str>| {
@@ -3292,7 +3292,7 @@ fn the_foot_names_a_source_once() {
     // Without a source of its own a slide has the title of the report there, which may have two lines on the cover.
     let mut input = report(json!([{"title": "Conclusion", "layout": "statement", "body": ["Yes"]}]));
     input.title = "Search at work\nPlan for 2027".into();
-    let output = serde_json::to_value(compile_report_with(&input, &CompileOptions { design_preset: Some("trust".into()) }).unwrap()).unwrap();
+    let output = serde_json::to_value(compile_report_with(&input, &Setup { design_preset: Some("trust".into()), ..Default::default() }).unwrap()).unwrap();
     assert_eq!(element(&output["deck"]["slides"][0], "s1-footer")["text"], "Search at work Plan for 2027");
 }
 
@@ -3301,7 +3301,7 @@ fn the_foot_names_a_source_once() {
 fn a_long_line_at_the_foot_keeps_its_language_in_another_design() {
     let mut input = report(json!([{"title": "Reasons", "layout": "columns", "items": items(2, "One short sentence says why.")}]));
     input.title = "アクセスより担当者の承認を見直す満足度より監査から売上から担当の品質から決める、部門が復旧する、資料に記録する、契約より".into();
-    let composed = |preset: &str| compile_report_with(&input, &CompileOptions { design_preset: Some(preset.into()) }).map(|output| serde_json::to_value(output).unwrap()["deck"].clone()).map_err(|error| error.to_string());
+    let composed = |preset: &str| compile_report_with(&input, &Setup { design_preset: Some(preset.into()), ..Default::default() }).map(|output| serde_json::to_value(output).unwrap()["deck"].clone()).map_err(|error| error.to_string());
     let foot = |deck: &Value| { let line = element(&deck["slides"][0], "s1-footer"); json!([line["font_size"], line["format"]["paragraphs"]]) };
     let start = composed("trust").unwrap();
     let run = &foot(&start)[1][0]["runs"][0]["style"];

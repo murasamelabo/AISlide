@@ -53,6 +53,7 @@ pub mod data_report;
 pub mod document;
 pub mod recovery;
 pub mod editing;
+pub mod setup;
 pub mod authoring_ops;
 pub mod authoring_batch;
 pub mod composition;

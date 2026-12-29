@@ -1,4 +1,4 @@
-﻿use crate::{data_report::SourceBinding, model::{Deck, element_list, valid_text}, report::{Arrangement, ReportInput}, report_reviews::made, report_update::{self, Edit, SlideChanges}, sources::{SourceDocument, validate_source}, Error, Result};
+﻿use crate::{data_report::SourceBinding, model::{Deck, element_list, valid_text}, report::{Arrangement, ReportInput}, report_reviews::made, report_update::{self, Edit, SlideChanges}, setup::Setup, sources::{SourceDocument, validate_source}, Error, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use json_patch::Patch;
 use serde::{Deserialize, Serialize};
@@ -228,6 +228,12 @@ pub(crate) fn check_origin(origin: Option<&ImportedOrigin>) -> Result<()> {
     Err(Error::Unsupported("ORIGIN_FROM_EARLIER_VERSION: an earlier version of AISlide made this document from its .pptx in a way that this version does not know. Instead, open that .pptx with open_presentation (MCP: open_pptx)".into()))
 }
 
+/// Checks the ID of a document, also before something that takes long is made for it.
+pub(crate) fn check_id(id: &str) -> Result<()> {
+    if id.is_empty() || valid_text(id, 80).is_err() { return Err(Error::Invalid("the id of a presentation is 1 to 80 characters that a file can have".into())); }
+    Ok(())
+}
+
 /// Checks a document and returns the hash of its content. `parts` and `bindings` stand for the lists of the document (its own are not
 /// read): their `stale` marks are set here and enter the hash. `verify` passes copies of the two lists, so that it can check a document
 /// that it only borrows without copying the deck, the pictures and the original package.
@@ -235,8 +241,8 @@ fn seal_content(document: &Document, parts: &mut [crate::parts::state::PartInsta
     #[cfg(test)]
     SEALS.with(|count| count.set(count.get() + 1));
     check_origin(document.origin.as_ref())?;
-    valid_text(&document.id, 80)?;
-    if document.version != 1 || document.id.is_empty() || document.revision > MAX_REVISION || document.sources.len() > 8 || bindings.len() > 4096 { return Err(Error::Invalid("document version, identity, revision or resource count is invalid".into())); }
+    check_id(&document.id)?;
+    if document.version != 1 || document.revision > MAX_REVISION || document.sources.len() > 8 || bindings.len() > 4096 { return Err(Error::Invalid("document version, revision or resource count is invalid".into())); }
     document.ids.check()?;
     let allow_existing_over = document.origin.is_some();
     match admission {
@@ -382,11 +388,11 @@ pub struct ReportUpdate {
     pub adopted: Vec<String>,
 }
 
-/// Changes the report of a document, also of an opened one, and makes the slides of the sections anew that say something else by now, in the design that the document has or in that of another
-/// preset, which makes all of them anew. The other slides stay as they are, with everything that was edited on them, and so do those that somebody has added (`report_update`). What was
+/// Changes the report of a document, also of an opened one, and makes the slides of the sections anew that say something else by now, in the design that the document has. Another
+/// preset, theme or font makes all of them anew. The other slides stay as they are, with everything that was edited on them, and so do those that somebody has added (`report_update`). What was
 /// edited on a slide that is made anew stays where the report says the same as before (`report_merge`), and the rest is replaced, in one step that can be undone. Each section, item, metric and entry
 /// of a part is known by its ID: the changed report has it, or it is surely the same without it (`ids::recognize`), or `remove` names it. The links to the cells of source files go with their values (`report_sources`), and comments and settings with what they are about (`report_reviews`).
-pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, remove: &[String], design_preset: Option<&str>) -> Result<ReportUpdate> {
+pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, remove: &[String], setup: &Setup) -> Result<ReportUpdate> {
     let _keeping = crate::origin_cache::keeping();
     let verified = verify(document)?;
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
@@ -402,20 +408,22 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     crate::ids::check_update(before, &report, remove, &document.ids)?;
     document.ids.without_report(Some(before)).fill(&mut report, Some(&document.deck), &document.parts)?;
     crate::report_pictures::restore(&mut report, document)?;
-    let mut compiled = crate::report::compile_like(&report, &document.deck, design_preset, Arrangement::Own)?;
+    let (shell, setup) = setup.shell_like(&document.deck)?;
+    let mut compiled = crate::report::compile_like(&report, &document.deck, shell, Arrangement::Own)?;
     compiled.issues.extend(crate::ids::moved_in_report(before, &report).map(|message| crate::model::Issue { severity: "warning".into(), code: "REPORT_ENTRY_IDS_MOVED".into(), message }));
     let made = made(document, Arrangement::Designed);
     let made = made.as_ref();
     let [before, after] = [crate::report_pictures::by_name(before)?, crate::report_pictures::by_name(&report)?];
-    let former = report_update::former(document, [&before, &after], &report, made, &compiled, design_preset)?;
+    let former = report_update::former(document, [&before, &after], &report, made, &compiled, &setup)?;
     let order = report_update::order(document, &former, after.sections.len());
     let slides = report_update::changes(document, &after, &former, &order);
     let places: Vec<usize> = order.iter().enumerate().filter(|(_, stand)| matches!(stand, report_update::Stand::Section(_))).map(|(place, _)| place).collect();
-    let redesigned = !report_update::has_design(document, design_preset);
     let drawn = compiled.parts.clone();
-    let mut merged = crate::report_merge::merge(document, [&before.sections, &after.sections], &former, made, &mut compiled, redesigned);
+    let (dressed, crowded) = if setup.says_nothing() { (None, Vec::new()) } else { let (deck, warnings) = setup.redress(document)?; (Some(deck), warnings) };
+    let mut merged = crate::report_merge::merge(document, [&before.sections, &after.sections], &former, made, &mut compiled, dressed.as_ref());
     let mut overwritten = report_update::overwritten(&former, made, &compiled, &merged, &document.sources);
     report_update::warn(&before, &former, made, &overwritten, &merged, &mut compiled.issues);
+    report_update::warn_dressed(document, &former, &merged, crowded, &mut compiled.issues);
     for edits in [&mut overwritten, &mut merged.kept] { edits.truncate(report_update::MOST); }
     report_update::keep_notes(document, &before, &former, made, &mut compiled);
     crate::report_reviews::carry(document, made, &before.sections, &after.sections, &mut compiled, &former, &places);
@@ -424,7 +432,7 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     for next in former.iter().filter(|former| !former.stays).filter_map(|former| former.next) { crate::guided::describe_again(&mut compiled.deck.slides[next], &drawn, None); }
     let bindings = crate::report_sources::carry(document, made, &before, &after, &mut compiled, &former)?;
     crate::parts::state::replace_native(document, &mut compiled)?;
-    let (deck, parts) = report_update::assemble(document, &mut compiled, &former, &order, before.title != after.title, design_preset)?;
+    let (deck, parts) = report_update::assemble(document, &compiled, &former, &order, before.title != after.title, dressed)?;
     drop((before, after));
     let fixed = deck.slides.iter().filter(|slide| slides.remade.iter().chain(&slides.added).any(|id| *id == slide.id) && !crate::report::designed(slide));
     compiled.issues.extend(crate::report::misfits(&report, &deck, fixed));

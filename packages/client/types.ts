@@ -123,7 +123,9 @@ export type Theme = { name: string; colors: Record<string, string>; fonts: Theme
 export type ThemeFontSlot = { state: 'specified' | 'empty' | 'absent'; font: string; installed: boolean | null }
 export type ThemeFontCollection = { latin: ThemeFontSlot; east_asian: ThemeFontSlot; complex_script: ThemeFontSlot; script_fonts?: Record<string, string> }
 export type ThemeFontReport = { name: string; major: ThemeFontCollection; minor: ThemeFontCollection; notes: string[]; scope?: string; master_id?: string; theme_part?: string }
-export type PresentationSetup = { design_preset?: 'public' | 'minimal' | 'stylish' | 'pop' | 'dynamic' | 'trust' | 'luxury'; theme?: Theme; font_family?: string }
+export type DesignPresetId = 'public' | 'minimal' | 'stylish' | 'pop' | 'dynamic' | 'trust' | 'luxury'
+/** What a new presentation begins with: a design, then a theme in the place of its own one, then a font in the place of all fonts of the theme. */
+export type Setup = { design_preset?: DesignPresetId; theme?: Theme; font_family?: string }
 export type CompositionStyle = { title_size?: number; body_size?: number; footer_size?: number; padding?: number; card_fill?: string; accent?: string }
 export type CompositionBlock =
   /** `icon` needs a pattern. */
@@ -170,7 +172,6 @@ export type DesignTokens = {
   /** The design theme (`scope: 'default'`) and each master's own theme, with the typeface slots a template leaves empty. */
   theme_fonts: ThemeFontReport[]
 }
-export type CompileOptions = { design_preset?: PresentationSetup['design_preset'] }
 export type Master = { id: string; name: string; background: string; elements: Element[]; theme?: Theme | null }
 export type AuxiliaryMaster = { name: string; background: string; theme: Theme; elements: Element[] }
 export type AuxiliaryDesign = { width: number; height: number; notes_master?: AuxiliaryMaster | null; handout_master?: AuxiliaryMaster | null }
@@ -184,7 +185,7 @@ export type MasterSourceInspection = { kind: MasterSourceInput['kind']; source_s
 export type MasterImportInput = MasterSourceInput & { source_sha256: string; mode: 'masters' | 'slides'; ids: string[]; prefix: string; name: string }
 export type MasterImportPreview = { base_revision: number; base_hash: string; source_sha256: string; candidate_hash: string; design: Design; master_ids: string[]; layout_ids: string[]; preview_slides: Slide[]; warnings: string[]; office_visual_parity: false }
 export type DesignRegion = { layout_id: string; name: string; x: number; y: number; width: number; height: number }
-export type DesignPreset = { id: string; name: string; design: Design; rules: { margin: number; gutter: number; heading_size: number; body_size: number; regions: DesignRegion[] } }
+export type DesignPreset = { id: string; name: string; /** On the one that a new presentation gets for which none is named, if there is one. */ default?: true; design: Design; rules: { margin: number; gutter: number; heading_size: number; body_size: number; regions: DesignRegion[] } }
 export type ObjectKind = 'text' | 'shape' | 'table' | 'chart' | 'line' | 'arrow'
 export type ObjectCatalog = { shapes: { id: string; name: string; adjustments?: Partial<Record<ShapeAdjustment['name'], number>> }[]; charts: ChartKind[]; chart_capabilities: ChartCapability[]; table: { max_rows: number; max_columns: number } }
 export type TableDimensions = { unit: 'relative' | 'absolute'; values: number[] }
@@ -315,7 +316,8 @@ export type Issue = { code: string; severity: string; message: string }
 export type Compiled = { deck: Deck; issues: Issue[]; /** The definitions of the diagrams, for `createDocument`. */ parts?: PartInstance[]; /** What `compile` answers with: the report with the IDs of its sections, items, metrics and entries of parts, for `createDocument`. */ report?: Report }
 export type Exported = { base64: string; filename: string; /** What there is to say about the file, such as `REPORT_IN_FILE`: it has the report that its slides were made from. */ warnings?: string[] }
 export type ProviderStatus = { configured: boolean; endpoint: string | null; model: string | null; remote: boolean; timeout_seconds: number; message: string }
-export type GeneratedReport = { report: Report; compiled: Compiled; provenance: { mode: 'model'; model: string; remote: boolean; source_sha256: string; elapsed_ms: number; verified: false; attempts: number } }
+export type GenerationInput = Setup & { prompt: string; source_text?: string; slide_count: number; allow_remote?: boolean; max_repairs?: 0 | 1; outline?: { title: string; layout: FixedLayout }[]; /** Without it the text is in the language of the brief. */ language?: 'ja' | 'en' }
+export type GenerationProvenance = { mode: 'model'; model: string; remote: boolean; source_sha256: string; elapsed_ms: number; verified: false; attempts: number }
 export type Inspection = { slides: { part: string; texts: { shape_id: string; run_index: number; text: string }[] }[]; warnings: string[] }
 export type SourceFormat = 'csv' | 'json' | 'xlsx' | 'markdown' | 'text' | 'pdf' | 'png' | 'jpeg'
 export type Scalar = string | number | boolean | null

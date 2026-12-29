@@ -1,6 +1,6 @@
 ﻿//! Report compilation with a design preset. Each section becomes a layout-pattern composition in the design tokens of the preset: the ways to
 //! set it are tried in a fixed order, and the first whose slots fit and whose text fits at token sizes is kept. Covers are composed like the
-//! pattern `structure/cover`. Without a preset, `report::compile_report` is unchanged.
+//! pattern `structure/cover`.
 use crate::{
     composition::{CardItem, CompositionBlock, ImageFit, PatternChoice},
     composition_pattern::{build_with, lines, overflow, place, run, Built, Chrome},
@@ -675,11 +675,6 @@ fn connected(graph: &ReportGraph) -> GraphLayoutInput {
         version: 1, title: String::new(), subtitle: String::new(), show_title: false, columns: graph.columns, direction: graph.direction,
         nodes: graph.nodes.clone(), edges: graph.edges.clone(), groups: graph.groups.clone(),
     }
-}
-
-pub(crate) fn compile(report: &ReportInput, preset: &str) -> Result<CompiledReport> {
-    let design = crate::design_presets::preset(preset)?.design;
-    compile_in(report, Deck { version: 1, title: String::new(), width: 1280, height: 720, slides: Vec::new(), design: Some(design), embedded_fonts: Vec::new(), auxiliary_design: None }, false)
 }
 
 /// Compiles onto the pages of a deck without slides that has a design, for example that of a preset with the colors of a company. `plain` as in `report::Arrangement`.

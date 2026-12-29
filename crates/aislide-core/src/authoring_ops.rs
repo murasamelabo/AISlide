@@ -395,9 +395,7 @@ pub fn import_template_with_warnings(id: String, kind: TemplateKind, bytes: Vec<
         (TemplateKind::Thmx, None) => {
             let mut warnings = Vec::new();
             let theme = crate::templates::open_thmx(bytes, &mut warnings)?;
-            let mut deck = crate::editing::create(id.clone(), theme.name.clone())?.deck;
-            deck.design.as_mut().ok_or_else(|| Error::Invalid("blank design missing".into()))?.theme = theme;
-            Ok((document::create(id, deck, Vec::new(), Vec::new(), None)?, warnings))
+            Ok((crate::setup::themed(id, theme)?, warnings))
         }
     }
 }

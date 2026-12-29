@@ -42,7 +42,7 @@ pub(crate) fn drawn(document: &Document, report: &ReportInput, arrangement: Arra
     };
     let others = if fixed.is_empty() { None } else { at_fixed_places() };
     if !some_designed { return others; }
-    let Ok(mut compiled) = compile_like(report, &document.deck, None, arrangement) else { return others; };
+    let Ok(mut compiled) = compile_like(report, &document.deck, crate::report::shell(&document.deck), arrangement) else { return others; };
     compiled.deck.slides.retain(|slide| !fixed.contains(slide.id.as_str()));
     compiled.parts.retain(|part| !fixed.contains(part.slide_id.as_str()));
     if let Some(others) = others { compiled.deck.slides.extend(others.deck.slides); }

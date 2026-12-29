@@ -190,6 +190,14 @@ export class AislideClient {
     const document = await this.request({ op: 'create_presentation', id, title, ...(options?.setup ? { setup: options.setup } : {}) }, options);
     return new DocumentSession(this.#transport, document, this.#options(options));
   }
+  // A report as a new session, with what else the core says about it.
+  async #reported(request, options) {
+    const { document, ...answer } = await this.request(request, options);
+    return { session: new DocumentSession(this.#transport, document, this.#options(options)), ...answer };
+  }
+  createReport(id, report, { setup, ...options } = {}) { return this.#reported({ op: 'compile', id, report, ...(setup && { options: setup }) }, options); }
+  createDataReport(id, source, mapping, { setup, ...options } = {}) { return this.#reported({ op: 'data_report', id, source, mapping, ...(setup && { options: setup }) }, options); }
+  generateReport(id, input, options) { return this.#reported({ op: 'generate', id, input }, options); }
   async openPresentation(id, base64, options) {
     const result = await this.request({ op: 'open_presentation', id, base64 }, options);
     return { session: new DocumentSession(this.#transport, result.document, this.#options(options)), warnings: result.warnings, format: result.format };
@@ -479,10 +487,10 @@ export class DocumentSession {
   embedFont(input, options) { return this.#author('embed_font', input, options); }
   setFontUsage(sha256, licenseAcknowledged, options) { return this.#author('set_font_usage', { sha256, license_acknowledged: licenseAcknowledged }, options); }
   resizeCanvas(input, options) { return this.#author('resize_canvas', input, options); }
-  updateReport(report, { designPreset, remove, ...options } = {}) {
+  updateReport(report, { designPreset, theme, fontFamily, remove, ...options } = {}) {
     return this.#run(async () => {
       this.#expectRevision(options);
-      const result = await this.#request({ op: 'update_report', document: this.#document, expected_revision: this.revision, report, ...(remove === undefined ? {} : { remove }), ...(designPreset === undefined ? {} : { design_preset: designPreset }) }, { signal: options.signal });
+      const result = await this.#request({ op: 'update_report', document: this.#document, expected_revision: this.revision, report, ...(remove === undefined ? {} : { remove }), ...(designPreset === undefined ? {} : { design_preset: designPreset }), ...(theme && { theme }), ...(fontFamily === undefined ? {} : { font_family: fontFamily }) }, { signal: options.signal });
       return { document: this.#accept(result, options), issues: said(result, 'issues'), slides: said(result, 'slides'), overwritten: said(result, 'overwritten') ?? [], keptEdits: said(result, 'kept_edits') ?? [], adopted: said(result, 'adopted') ?? [] };
     }, options);
   }
@@ -615,11 +623,12 @@ export class DocumentSession {
       return this.#commit([{ op: 'add', path: `/deck/slides/${index}/elements/-`, value: element }], options);
     }, options);
   }
-  replaceDeck(deck, { sources, bindings, report, ...options } = {}) {
+  replaceDeck(deck, { sources, bindings, report, parts, ...options } = {}) {
     const operations = [{ op: 'replace', path: '/deck', value: deck }];
     if (sources !== undefined) operations.push({ op: 'replace', path: '/sources', value: sources });
     if (bindings !== undefined) operations.push({ op: 'replace', path: '/bindings', value: bindings });
     if (report !== undefined) operations.push({ op: 'add', path: '/report', value: report });
+    if (parts !== undefined) operations.push({ op: 'add', path: '/parts', value: parts });
     return this.transact(operations, options);
   }
   async #restore(from, to, options = {}) {

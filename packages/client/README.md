@@ -20,14 +20,10 @@ const source = await client.ingest({
   name: 'provided.csv', format: 'csv',
   base64: Buffer.from('Quarter,Value\nQ1,10\nQ2,12\n').toString('base64'),
 });
-const result = await client.dataReport(source, {
+const { session } = await client.createDataReport(crypto.randomUUID(), source, {
   title: 'Provided values', period: 'Synthetic example', table_index: 0,
   category_column: 0, value_columns: [1], row_start: 0, row_count: 2,
   chart_kind: 'column',
-});
-const session = await client.createDocument({
-  id: crypto.randomUUID(), deck: result.compiled.deck, report: result.report,
-  sources: [source], bindings: result.bindings,
 });
 await session.transact([
   { op: 'replace', path: '/deck/slides/0/background', value: 'EDF3F0' },
@@ -404,17 +400,16 @@ const report = {
     { title: 'One portal replaces three ways to ask', layout: 'columns', items: [{ label: 'One form', detail: 'It asks only for what the approver needs.' }, { label: 'One queue', detail: 'Everybody sees the state of a request.' }] },
   ],
 };
-const compiled = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
-const outline = await client.createDocument({ id: 'plan', deck: compiled.deck, report: compiled.report, parts: compiled.parts });
+const { session: outline } = await client.createReport('plan', report, { setup: { design_preset: 'trust' } });
 const changed = outline.document.report;
 const [first] = changed.sections[1].items.splice(0, 1);
 changed.sections[1].items.push({ label: 'One owner', detail: 'The service desk answers for the time it takes.' });
 const { issues, slides, overwritten, keptEdits } = await outline.updateReport(changed, { expectedRevision: outline.revision, remove: [first.id] });
 ```
 
-`compile` answers with the report in which each section, item and metric has an `id`: `s<n>` or `i<n>`, or the name that you gave it (lower-case letters, digits and hyphens). Change the report that the session keeps and send it with these IDs: they tell which slide, comment and link belongs to which section, whatever it says and wherever it stands. An entry without `id` gets that of the former one which it [surely is](../../docs/authoring/report-sections.md#changing-the-report-later), as in the outline that you compiled, and is new elsewhere; `adopted` lists these IDs. What goes is named in `remove`. Where an ID is in none of this, nothing is changed and the error lists it with its title.
+`createReport`, `createDataReport` and `generateReport` answer with a session and the `issues` of the compiler, and take the same `setup` as `createPresentation`, except the preset `none` (`generateReport` has its fields in its `input`). The session keeps the report, in which each section, item and metric has an `id`: `s<n>` or `i<n>`, or the name that you gave it (lower-case letters, digits and hyphens). Change the report that the session keeps and send it with these IDs: they tell which slide, comment and link belongs to which section, whatever it says and wherever it stands. An entry without `id` gets that of the former one which it [surely is](../../docs/authoring/report-sections.md#changing-the-report-later), as in the outline that you compiled, and is new elsewhere; `adopted` lists these IDs. What goes is named in `remove`. Where an ID is in none of this, nothing is changed and the error lists it with its title.
 
-A slide whose section says the same stays as it is, with everything that was edited on it, and so does a slide that somebody has added. `slides` has the IDs of those that were `kept`, `remade`, `added` and `removed`, and of the `own` ones. What was edited on a slide that is made anew stays where the report says the same there as before, and is replaced elsewhere, in one step that `undo` takes back: `keptEdits` and `overwritten` list the words, tables, charts, pictures and more, each `{ slide_id, element_id?, what, was }`. In a report from `dataReport` a value stays linked to its cell as long as the changed report has it; `issues` tells how many links are gone. Each slide has the ID of its section, wherever it stands. An element that shows an item has the ID of that in its own, such as `s4-i7.card`, so it keeps it while the item comes to another place or gets other words. In another arrangement the item can have other elements, such as `s4-i7.label` and `s4-i7.detail` for that card. The ID of a removed slide or item is not given again, and `undo` brings it back. `parts` keeps the diagrams of the report editable as diagrams. The [layouts and their fields](../../docs/authoring/report-sections.md) are the same as in MCP; icons and pictures are given as data.
+Another `designPreset`, `theme` or `fontFamily` in the options makes all slides of the report anew. Otherwise a slide whose section says the same stays as it is, with everything that was edited on it, and so does a slide that somebody has added. `slides` has the IDs of those that were `kept`, `remade`, `added` and `removed`, and of the `own` ones. What was edited on a slide that is made anew stays where the report says the same there as before, and is replaced elsewhere, in one step that `undo` takes back: `keptEdits` and `overwritten` list the words, tables, charts, pictures and more, each `{ slide_id, element_id?, what, was }`. In a report from `createDataReport` a value stays linked to its cell as long as the changed report has it; `issues` tells how many links are gone. Each slide has the ID of its section, wherever it stands. An element that shows an item has the ID of that in its own, such as `s4-i7.card`, so it keeps it while the item comes to another place or gets other words. In another arrangement the item can have other elements, such as `s4-i7.label` and `s4-i7.detail` for that card. The ID of a removed slide or item is not given again, and `undo` brings it back. `parts` keeps the diagrams of the report editable as diagrams. The [layouts and their fields](../../docs/authoring/report-sections.md) are the same as in MCP; icons and pictures are given as data.
 
 A [preset photo](../../docs/api.md#preset-photos) is given by its name in the place of the bytes, in every picture of a request. `presetPhotos` returns what each shows, its mood and tone, where words can stand, its author and its license:
 

@@ -38,11 +38,14 @@ type Frame = [f64; 4];
 /// The smallest size at which a title or a statement still looks like one.
 const SMALLEST_HEADLINE: f64 = 24.0;
 
+/// The code of a warning about a text that does not fit.
+const OVERFLOW: &str = "PRESET_TEXT_OVERFLOW";
+
 /// The ID of the compositions from which the texts are taken. It is not on any slide.
 const SCENE: &str = "scene";
 
-/// The most warnings that a client takes with an answer.
-const WARNINGS: usize = 256;
+/// The most warnings that an answer has, for a client takes no more.
+pub(crate) const WARNINGS: usize = 256;
 
 /// A text of these slides by what it is there. A quotation is a headline as a statement is, and whoever is named below it is its source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -125,7 +128,7 @@ pub(crate) fn redesign(deck: Deck, origin: Option<&ImportedOrigin>, parts: &[Par
         if let (Some(texts), Some(groups)) = (texts, groups) {
             let found = overflowing_texts(&texts, &deck, &warnings)?;
             warnings.extend(found);
-            let without_room = |page_index, element_id, message| RenderWarning { code: "PRESET_TEXT_OVERFLOW".into(), page_index, element_id, element_ids: Vec::new(), scope: None, message };
+            let without_room = |page_index, element_id, message| RenderWarning { code: OVERFLOW.into(), page_index, element_id, element_ids: Vec::new(), scope: None, message };
             warnings.extend(crate::composition_table::overflowing(&tables, &deck).into_iter().map(|(page, id, cells)| without_room(page, id,
                 format!("In the new design the text of the cells {} (row, column) does not fit; shorten it, or give the table or their columns more room", cells.join(" ")))));
             let found = match crate::parts::themes::overflowing(&groups, &mut deck, parts, origin) { Err(Error::Unsupported(_)) => Vec::new(), found => found? };
@@ -133,7 +136,6 @@ pub(crate) fn redesign(deck: Deck, origin: Option<&ImportedOrigin>, parts: &[Par
                 format!("In the new design a text in this group does not fit: '{words}'; shorten it or give it more room"))));
         }
         warnings.sort_by_key(|warning| warning.page_index);
-        warnings.truncate(WARNINGS);
         Ok((deck, warnings))
     };
     let Some(origin) = origin else { return change(deck); };
@@ -169,7 +171,6 @@ pub(crate) fn redesign(deck: Deck, origin: Option<&ImportedOrigin>, parts: &[Par
         warnings.push(RenderWarning { code: "PRESET_TEXT_KEPT".into(), page_index, element_id: id, element_ids: Vec::new(), scope: None, message: format!("PowerPoint gave {what} formatting that AISlide cannot write anew, so it keeps the look and the place that it had; change it in PowerPoint") });
     }
     warnings.sort_by_key(|warning| warning.page_index);
-    warnings.truncate(WARNINGS);
     Ok((deck, warnings))
 }
 
@@ -192,11 +193,11 @@ fn fixed(element: &Element) -> bool {
     matches!(element, Element::Text { text, format, .. } | Element::Shape { text, format, .. } if !text.trim().is_empty() && format.autofit.is_none()) && !crate::fields::has_fields(element)
 }
 
-/// Names the texts that had room in `before` and have none in `after`, but for those that the warnings name already. Another typeface does that, and so
+/// Names the texts that had room in `before` and have none in `after`, but for those of which the warnings say so already. Another typeface does that, and so
 /// does a layout with a smaller frame.
 fn overflowing_texts(before: &Deck, after: &Deck, named: &[RenderWarning]) -> Result<Vec<RenderWarning>> {
     let (mut found, usual) = (Vec::new(), Theme::default());
-    let told: BTreeSet<(usize, &str)> = named.iter().map(|warning| (warning.page_index, warning.element_id.as_str())).collect();
+    let told: BTreeSet<(usize, &str)> = named.iter().filter(|warning| warning.code == OVERFLOW).map(|warning| (warning.page_index, warning.element_id.as_str())).collect();
     for (page, (previous, slide)) in before.slides.iter().zip(&after.slides).enumerate() {
         let themes = [(previous, before), (slide, after)].map(|(slide, deck)| slide_theme(slide, deck.design.as_ref()).unwrap_or(&usual));
         let same = same_fonts(themes);
@@ -224,7 +225,7 @@ fn overflowing_texts(before: &Deck, after: &Deck, named: &[RenderWarning]) -> Re
 fn cramped(page_index: usize, id: &str, size: f64, reduced: Option<(f64, f64)>) -> RenderWarning {
     let shown = |size: f64| (size * 100.0).round() / 100.0;
     let (code, message) = match reduced.map(|(from, to)| (shown(from), shown(to))) {
-        None => ("PRESET_TEXT_OVERFLOW", format!("The text does not fit its frame in the new design at {}px; shorten it or give it more room", shown(size))),
+        None => (OVERFLOW, format!("The text does not fit its frame in the new design at {}px; shorten it or give it more room", shown(size))),
         Some((from, to)) => ("PRESET_TEXT_REDUCED", format!("The new design has no room for this text at {from}px, so it is {to}px now; shorten it and set it at {from}px for the look of the design")),
     };
     RenderWarning { code: code.into(), page_index, element_id: id.into(), element_ids: Vec::new(), scope: None, message }
@@ -262,7 +263,6 @@ pub(crate) fn restage(pages: &[Page], previous: &Design, deck: &mut Deck, by: f6
         }
     }
     deck.design = Some(design);
-    warnings.truncate(WARNINGS);
     Ok(warnings)
 }
 

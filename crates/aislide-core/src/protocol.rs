@@ -1,4 +1,4 @@
-﻿use crate::{model::{Deck, validate_deck}, package::Package, pptx::{export_pptx, inspect_pptx, patch_text}, report::{ReportInput, compile_new, sample_report}, Error, Result};
+﻿use crate::{model::{Deck, validate_deck}, package::Package, pptx::{export_pptx, inspect_pptx, patch_text}, report::{ReportInput, compile_new, sample_report}, setup::Setup, Error, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,10 +18,11 @@ enum Request {
     SetFontUsage { document: crate::document::Document, expected_revision: u64, sha256: String, license_acknowledged: bool },
     Sample {},
     ProviderStatus {},
-    Generate { input: GenerationInput },
+    Generate { #[serde(default)] id: Option<String>, input: GenerationInput },
     TextAssist { input: crate::text_assist::Input },
     ApplyTextAssist { document: crate::document::Document, expected_revision: u64, slide_id: String, id: String, expected_text: String, candidate: crate::text_assist::Candidate },
-    Compile { report: ReportInput, #[serde(default)] options: crate::report::CompileOptions },
+    /// With an `id` this, `data_report` and `generate` answer with the document instead of what `new_document` makes it from.
+    Compile { #[serde(default)] id: Option<String>, report: ReportInput, #[serde(default)] options: Setup },
     CreatePicture { id: String, base64: String, mime_type: String, alt: String, #[serde(default)] page: Option<crate::layout_patterns::Canvas> },
     InspectRaster { base64: String, mime_type: String },
     /// The photos that a picture can be given by name (see `photos`).
@@ -81,10 +82,10 @@ enum Request {
     SetDesignField { deck: Deck, field: crate::fields::DesignField },
     DesignCapabilities {},
     AssignLayout { deck: Deck, slide_id: String, layout_id: String, #[serde(default)] preserve_freeform: bool },
-    DataReport { source: crate::sources::SourceDocument, mapping: crate::data_report::DataMapping },
+    DataReport { #[serde(default)] id: Option<String>, source: crate::sources::SourceDocument, mapping: crate::data_report::DataMapping, #[serde(default)] options: Setup },
     NewDocument { id: String, deck: Deck, #[serde(default)] sources: Vec<crate::sources::SourceDocument>, #[serde(default)] bindings: Vec<crate::data_report::SourceBinding>, #[serde(default)] report: Option<ReportInput>, #[serde(default)] parts: Vec<crate::parts::state::PartInstance> },
-    UpdateReport { document: crate::document::Document, expected_revision: u64, report: ReportInput, #[serde(default)] remove: Vec<String>, #[serde(default)] design_preset: Option<String> },
-    CreatePresentation { id: String, title: String, #[serde(default)] setup: crate::editing::PresentationSetup },
+    UpdateReport { document: crate::document::Document, expected_revision: u64, report: ReportInput, #[serde(default)] remove: Vec<String>, #[serde(default)] design_preset: Option<String>, #[serde(default)] theme: Option<crate::design::Theme>, #[serde(default)] font_family: Option<String> },
+    CreatePresentation { id: String, title: String, #[serde(default)] setup: Setup },
     EditSlides { document: crate::document::Document, expected_revision: u64, operations: Vec<crate::editing::SlideOperation> },
     EditElements { document: crate::document::Document, expected_revision: u64, slide_id: String, operations: Vec<crate::editing::ElementOperation> },
     ApplyOperations { document: crate::document::Document, expected_revision: u64, expected_hash: String, operations: Vec<crate::authoring_batch::Operation> },
@@ -174,7 +175,10 @@ pub async fn execute_request_async(value: Value, cancellation: CancellationToken
     let profile = capacity_profile(&value)?;
     let worker_token = cancellation.clone();
     let result = match parse_request(value, profile, Some(&cancellation))? {
-        Request::Generate { input } => Ok(serde_json::to_value(generate_configured_async(&input, cancellation.clone()).await?)?),
+        Request::Generate { id, input } => {
+            if let Some(id) = &id { crate::document::check_id(id)?; }
+            generated(generate_configured_async(&input, cancellation.clone()).await?, id, profile)
+        }
         Request::TextAssist { input } => Ok(serde_json::to_value(crate::text_assist::configured_async(&input, cancellation.clone()).await?)?),
         Request::SegmentImage { base64, mime_type } => tokio::task::spawn_blocking(move || {
             Ok(serde_json::to_value(crate::segmentation::segment(&base64, &mime_type, worker_token)?)?)
@@ -235,10 +239,16 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::SetFontUsage { document, expected_revision, sha256, license_acknowledged } => Ok(serde_json::to_value(crate::fonts::set_usage(&document, expected_revision, &sha256, license_acknowledged)?)?),
         Request::Sample {} => Ok(serde_json::to_value(sample_report())?),
         Request::ProviderStatus {} => Ok(serde_json::to_value(provider_status())?),
-        Request::Generate { input } => Ok(serde_json::to_value(generate_configured(&input)?)?),
+        Request::Generate { id, input } => {
+            if let Some(id) = &id { crate::document::check_id(id)?; }
+            generated(generate_configured(&input)?, id, profile)
+        }
         Request::TextAssist { input } => Ok(serde_json::to_value(crate::text_assist::configured(&input, CancellationToken::new())?)?),
         Request::ApplyTextAssist { document, expected_revision, slide_id, id, expected_text, candidate } => Ok(serde_json::to_value(crate::text_assist::apply(&document, expected_revision, &slide_id, &id, &expected_text, &candidate)?)?),
-        Request::Compile { report, options } => Ok(serde_json::to_value(compile_new(report, &options)?)?),
+        Request::Compile { id, report, options } => {
+            let made = compile_new(report, &options)?;
+            Ok(match id { Some(id) => serde_json::to_value(made.compiled.into_document(id, made.report, Vec::new(), Vec::new(), profile)?)?, None => serde_json::to_value(made)? })
+        }
         Request::CreatePicture { id, base64, mime_type, alt, page } => {
             let mut picture = crate::media::create_picture(&id, base64, &mime_type, &alt)?;
             crate::canvas::place_picture(&mut picture, page)?;
@@ -331,9 +341,12 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::SetDesignField { deck, field } => Ok(serde_json::to_value(crate::fields::set_design_field(deck, field)?)?),
         Request::DesignCapabilities {} => Ok(crate::fields::capabilities()),
         Request::AssignLayout { deck, slide_id, layout_id, preserve_freeform } => Ok(serde_json::to_value(crate::design::assign_layout_with_options(deck, &slide_id, &layout_id, preserve_freeform)?)?),
-        Request::DataReport { source, mapping } => Ok(serde_json::to_value(crate::data_report::data_report(&source, &mapping)?)?),
+        Request::DataReport { id, source, mapping, options } => {
+            let made = crate::data_report::data_report(&source, &mapping, &options)?;
+            Ok(match id { Some(id) => serde_json::to_value(made.compiled.into_document(id, made.report, vec![source], made.bindings, profile)?)?, None => serde_json::to_value(made)? })
+        }
         Request::NewDocument { id, deck, sources, bindings, report, parts } => Ok(serde_json::to_value(crate::document::create_with_parts(id, deck, parts, sources, bindings, report, profile)?)?),
-        Request::UpdateReport { document, expected_revision, report, remove, design_preset } => Ok(serde_json::to_value(crate::document::update_report(&document, expected_revision, report, &remove, design_preset.as_deref())?)?),
+        Request::UpdateReport { document, expected_revision, report, remove, design_preset, theme, font_family } => Ok(serde_json::to_value(crate::document::update_report(&document, expected_revision, report, &remove, &Setup { design_preset, theme, font_family })?)?),
         Request::CreatePresentation { id, title, setup } => Ok(serde_json::to_value(crate::editing::create_with_setup(id, title, &setup)?)?),
         Request::EditSlides { document, expected_revision, operations } => Ok(serde_json::to_value(crate::editing::slides(&document, expected_revision, &operations)?)?),
         Request::EditElements { document, expected_revision, slide_id, operations } => Ok(serde_json::to_value(crate::editing::elements(&document, expected_revision, &slide_id, &operations)?)?),
@@ -493,10 +506,19 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
     }
 }
 
+/// The draft of a model, or with an `id` its document.
+fn generated(draft: crate::generation::GenerationResult, id: Option<String>, profile: crate::limits::CapacityProfile) -> Result<Value> {
+    let Some(id) = id else { return Ok(serde_json::to_value(draft)?); };
+    let mut answer = serde_json::to_value(draft.compiled.into_document(id, draft.report, Vec::new(), Vec::new(), profile)?)?;
+    answer["provenance"] = serde_json::to_value(draft.provenance)?;
+    Ok(answer)
+}
+
 /// A deck with another design or theme, and with `told` also what the change has too little room for. `origin` and `parts` come with the deck of an opened
 /// presentation: see `restage::redesign`.
 fn redesigned(deck: Deck, origin: Option<crate::document::ImportedOrigin>, parts: Vec<crate::parts::state::PartInstance>, told: bool, cause: Cause, change: impl FnOnce(Deck) -> Result<(Deck, Vec<crate::export_static::RenderWarning>)>) -> Result<Value> {
-    let (deck, warnings) = crate::restage::redesign(deck, origin.as_ref(), &parts, told, cause, change)?;
+    let (deck, mut warnings) = crate::restage::redesign(deck, origin.as_ref(), &parts, told, cause, change)?;
+    warnings.truncate(crate::restage::WARNINGS);
     Ok(if told { json!({ "deck": deck, "warnings": warnings }) } else { serde_json::to_value(deck)? })
 }
 

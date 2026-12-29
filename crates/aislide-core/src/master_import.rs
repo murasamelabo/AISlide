@@ -297,7 +297,7 @@ fn transaction(document: document::Verified<'_>, revision: u64, hash: &str, deck
 fn previews(deck: &Deck, layouts: &[String]) -> Result<Vec<Slide>> {
     let mut slides = Vec::new();
     for id in layouts {
-        let mut preview = crate::editing::create("master-preview".into(), "Master preview".into())?.deck;
+        let mut preview = crate::editing::plain_deck("Master preview".into());
         preview.width = deck.width; preview.height = deck.height; preview.design = deck.design.clone();
         let slide_id = preview.slides[0].id.clone();
         let mut slide = crate::design::put_on_layout(preview, &slide_id, id, false, true)?.slides.remove(0);

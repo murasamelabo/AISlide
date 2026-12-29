@@ -1,10 +1,10 @@
-﻿use aislide_core::{design_tokens, editing::{create_with_setup, PresentationSetup}, execute_request};
+﻿use aislide_core::{design_tokens, editing::create_with_setup, execute_request, setup::Setup};
 use serde_json::json;
 
 const PRESETS: [&str; 7] = ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"];
 
 fn preset_deck(preset: &str) -> aislide_core::model::Deck {
-    create_with_setup("tokens".into(), "Synthetic tokens".into(), &PresentationSetup { design_preset: Some(preset.into()), ..Default::default() }).unwrap().deck
+    create_with_setup("tokens".into(), "Synthetic tokens".into(), &Setup { design_preset: Some(preset.into()), ..Default::default() }).unwrap().deck
 }
 
 fn inside(frame: aislide_core::layout_patterns::Frame, width: f64, height: f64) -> bool {

@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import { AislideClient, DocumentSession, contrastRatio, defaultThemeColors, encodeCoreRequest, encodeSizedCoreRequest, slideDesign } from '../packages/client/index.mjs';
 import { requestCore } from './core-client.mjs';
 import { guidedExamples } from './guided-demo.mjs';
+import { fixtureEnvironment, startProviderFixture } from './testing/provider-fixture.mjs';
 
 function recipeSdkFixture() {
   const document = { version: 1, id: 'recipe-sdk', revision: 2, hash: 'a'.repeat(64), sources: [], bindings: [], deck: {
@@ -586,6 +587,52 @@ test('semantic authoring SDK forwards initial setup and retains request controls
   assert.equal(Object.hasOwn(calls[1].request, 'setup'), false);
 });
 
+test('a new report comes from an outline, from cells of a source or from a model as a session with its definitions', async () => {
+  const client = new AislideClient(requestCore, { copyResults: false });
+  const setup = { design_preset: 'trust', theme: { ...(await client.designPresets()).find(({ id }) => id === 'pop').design.theme, name: 'Synthetic company' }, font_family: 'Yu Gothic' };
+  const looks = ({ document: { deck: { design } } }) => [design.masters[0].name, design.theme.name, design.theme.colors.accent1, design.theme.fonts.minor];
+  const expected = ['Trusted report', 'Synthetic company', setup.theme.colors.accent1, 'Yu Gothic'];
+  const steps = ['Collect', 'Sort', 'Choose'].map((label) => ({ label, detail: 'Synthetic step' }));
+  const report = { title: 'Synthetic plan', subtitle: '', period: '2026', source: 'Synthetic data', sections: [
+    { title: 'Synthetic plan', layout: 'cover' },
+    { title: 'The way', layout: 'diagram', part: { preset: 'vertical-flow/rail', data: { kind: 'rail_steps', steps } } },
+  ] };
+  const { session, issues, ...rest } = await client.createReport('outline-sdk', report, { setup, capacityProfile: 'standard' });
+  assert.deepEqual([looks(session), session.document.id, session.capacityProfile, issues.map(({ code }) => code), rest], [expected, 'outline-sdk', 'standard', ['FONT_PARITY_UNVERIFIED'], {}]);
+  assert.deepEqual([session.document.parts.map(({ spec, stale }) => [spec.preset, stale]), session.document.report.sections.map(({ id }) => id)], [[['vertical-flow/rail', false]], ['s1', 's2']]);
+  // In an open presentation the definitions go with the deck that takes the place of its own.
+  const other = await client.createPresentation('other-sdk');
+  const { deck, parts } = session.document;
+  assert.deepEqual((await other.replaceDeck(deck, { report: session.document.report, parts })).parts, parts);
+  await other.undo();
+  assert.equal(other.document.parts, undefined);
+  const { document: updated } = await session.updateReport(session.document.report, { fontFamily: 'Segoe UI', theme: setup.theme });
+  assert.equal(updated.deck.design.theme.fonts.minor, 'Segoe UI');
+  assert.equal((await client.createReport('plain-sdk', { ...report, sections: [{ title: 'One sentence', layout: 'statement', body: ['Synthetic.'] }] })).session.document.deck.slides.length, 1);
+
+  const source = await client.ingest({ format: 'csv', name: 'fixture.csv', base64: Buffer.from('Quarter,Value\nQ1,-2\nQ2,0\nQ3,12\n').toString('base64') });
+  const mapping = { title: 'Provided values', period: 'Fixture', table_index: 0, category_column: 0, value_columns: [1], row_start: 0, row_count: 3, chart_kind: 'column' };
+  const { session: data } = await client.createDataReport('data-sdk', source, mapping, { setup });
+  assert.deepEqual([looks(data), data.document.sources, data.document.bindings.length, data.document.bindings.filter(({ stale }) => stale)], [expected, [source], 24, []]);
+
+  const fixture = await startProviderFixture({ ...report, sections: [report.sections[0], { title: 'The way', layout: 'process', body: ['Collect', 'Sort', 'Choose'] }] });
+  const environment = fixtureEnvironment(fixture.endpoint);
+  const previous = Object.fromEntries(Object.keys(environment).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, environment);
+  try {
+    const generated = await client.generateReport('model-sdk', { prompt: 'Build a test report', slide_count: 2, ...setup });
+    assert.deepEqual([looks(generated.session), generated.session.document.id, generated.provenance.verified], [expected, 'model-sdk', false]);
+    assert.ok(generated.issues.some(({ code }) => code === 'AI_CONTENT_UNVERIFIED'));
+    assert.equal((await fixture.nextRequest()).input.layout_budget.design_preset, 'trust');
+    await assert.rejects(client.generateReport('model-sdk', { prompt: 'Build a test report', slide_count: 2, font_family: ' ' }), /font_family/);
+    for (const id of ['', 'x'.repeat(81)]) await assert.rejects(client.generateReport(id, { prompt: 'Build a test report', slide_count: 2 }), /the id of a presentation is 1 to 80 characters/);
+    assert.equal(fixture.receivedCount(), 1, 'a wrong setup or id is refused before the model is asked');
+  } finally {
+    for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await fixture.close();
+  }
+});
+
 test('lightweight SDK summary is paginated, detached and excludes source and image payloads', () => {
   const slides = Array.from({ length: 40 }, (_, index) => ({ id: `slide-${index}`, title: `Synthetic ${index}`, background: 'FFFFFF', notes: 'Private notes', elements: [
     { type: 'group', id: `group-${index}`, x: 10, y: 20, width: 600, height: 400, children: [
@@ -995,6 +1042,12 @@ test('feedback SDK types accept the new contracts and reject raw or mistyped ope
     session.detachPart('slide-1', { id: 'managed' }, { expectedHash: 123 });
     const graph: GraphSpec = { version: 1, title: 'Synthetic', show_title: false, nodes: [{ id: 'node', label: 'Heading', detail: 'Detail', detail_font_size: 12, text_align: 'right', heading_bold: false, x: 0, y: 0, height: 512 }] };
     const initial: Promise<DocumentSession> = client.createPresentation('setup', 'Synthetic', { setup: { design_preset: 'minimal', font_family: 'Noto Sans JP' } });
+    void client.createPresentation('empty', 'Synthetic', { setup: { design_preset: 'none' } });
+    const outline = { title: 'Synthetic', subtitle: '', period: '', source: 'Synthetic', sections: [] };
+    void client.createReport('outline', outline, { setup: { design_preset: 'pop' } }).then(({ session: made, issues }) => [made.revision, issues.length]);
+    void client.generateReport('model', { prompt: 'Synthetic', slide_count: 3, design_preset: 'pop', language: 'ja' }).then(({ provenance }) => provenance.model);
+    // @ts-expect-error a report has no plain design to ask for
+    void client.createReport('outline', outline, { setup: { design_preset: 'none' } });
     const positioned: Promise<GraphSpec> = client.layoutGraph({ version: 1, title: 'Synthetic', nodes: [{ id: 'node', label: 'Node' }], columns: 2 });
     const arranged: Promise<GraphSpec> = client.layoutGraph({ version: 1, title: 'Synthetic', direction: 'down', nodes: [{ id: 'node', label: 'Node', group: 'zone' }], groups: [{ id: 'zone', label: 'Zone' }] });
     const again: Promise<GraphSpec> = client.transformGraph(graph, [{ op: 'arrange', direction: 'right' }]);

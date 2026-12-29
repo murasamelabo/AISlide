@@ -2,10 +2,11 @@
 import { Check, FileUp, LoaderCircle, Paperclip } from 'lucide-react'
 import { AislideClient } from '../../../packages/client/index.mjs'
 import { core, fileBase64 } from './api'
-import type { ChartData, DataReport, SourceDocument, SourceFormat } from './types'
+import type { CapacityProfile, DocumentSession } from '../../../packages/client/index.mjs'
+import type { ChartData, SourceDocument, SourceFormat } from './types'
 
 const client = new AislideClient(core)
-export function SourcePanel({ sources, onApply, onAttach, onBusy }: { sources: SourceDocument[]; onApply: (result: DataReport, source: SourceDocument) => Promise<void>; onAttach: (source: SourceDocument) => Promise<void>; onBusy: (busy: boolean) => void }) {
+export function SourcePanel({ sources, capacityProfile, onApply, onAttach, onBusy }: { sources: SourceDocument[]; capacityProfile: CapacityProfile; onApply: (made: DocumentSession) => Promise<void>; onAttach: (source: SourceDocument) => Promise<void>; onBusy: (busy: boolean) => void }) {
   const [source, setSource] = useState<SourceDocument | null>(sources[0] ?? null)
   const [title, setTitle] = useState('Source-bound report')
   const [period, setPeriod] = useState('Provided dataset')
@@ -37,8 +38,8 @@ export function SourcePanel({ sources, onApply, onAttach, onBusy }: { sources: S
     event.preventDefault()
     if (!source || !table) return
     void perform(async (signal) => {
-      const result = await client.dataReport(source, { title, period, table_index: tableIndex, category_column: category, value_columns: values, row_start: rowStart - 1, row_count: rowCount, chart_kind: kind }, { signal })
-      if (!signal.aborted) await onApply(result, source)
+      const { session } = await client.createDataReport(crypto.randomUUID(), source, { title, period, table_index: tableIndex, category_column: category, value_columns: values, row_start: rowStart - 1, row_count: rowCount, chart_kind: kind }, { signal, capacityProfile })
+      if (!signal.aborted) await onApply(session)
     })
   }}>
     <div className="source-toolbar">

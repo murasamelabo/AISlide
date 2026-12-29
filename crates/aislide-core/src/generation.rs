@@ -1,4 +1,4 @@
-﻿use crate::{model::{Issue, valid_text}, report::{CompileOptions, CompiledReport, NewReport, ReportInput, compile_new}, Error, Result};
+﻿use crate::{model::{Issue, valid_text}, report::{CompiledReport, NewReport, ReportInput, compile_new}, setup::Setup, Error, Result};
 use reqwest::{Url, Client, header::{AUTHORIZATION, HeaderValue}, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -33,12 +33,20 @@ pub struct GenerationInput {
     pub max_repairs: u8,
     #[serde(default)]
     pub outline: Vec<OutlineSlide>,
-    /// Design preset used to compile the draft; `None` keeps the fixed report layout.
+    /// With the theme and the font, the `Setup` of the draft.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<crate::design::Theme>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
     /// Output language for slide text; `None` follows the brief.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<Language>,
+}
+
+impl GenerationInput {
+    fn setup(&self) -> Setup { Setup { design_preset: self.design_preset.clone(), theme: self.theme.clone(), font_family: self.font_family.clone() } }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -255,17 +263,16 @@ pub(crate) async fn local_structured_completion(config: &ProviderConfig, system:
     Ok((output, config.model.clone()))
 }
 
-/// Per-language title budgets of the selected design, so the model writes text that fits.
+/// Per-language title budgets of the design that the draft gets, so the model writes text that fits.
 fn layout_budget(input: &GenerationInput) -> Result<Option<serde_json::Value>> {
-    let Some(preset) = &input.design_preset else { return Ok(None) };
-    let design = crate::design_presets::preset(preset)?.design;
+    let deck = input.setup().shell()?;
+    let Some((preset, design)) = deck.design.as_ref().and_then(|design| Some((crate::design_presets::name_of(design)?, design))) else { return Ok(None) };
     // A cover title stands on the lower edge of its frame and may grow upwards.
     let cover = design.layouts.iter().find(|layout| layout.id == "preset-cover").and_then(|layout| layout.elements.iter().find_map(|element| match element {
         crate::model::Element::Text { y, width, height, font_size, format, .. } if format.placeholder.as_ref().is_some_and(|placeholder| placeholder.kind == crate::model::PlaceholderKind::Title) =>
             Some((*width * crate::balanced_lines::SLACK, *font_size, y + height - crate::preset_stages::foot(format) - crate::composition_stage::TITLE_TOP)),
         _ => None,
     }));
-    let deck = crate::model::Deck { version: 1, title: "budget".into(), width: 1280, height: 720, slides: Vec::new(), design: Some(design), embedded_fonts: Vec::new(), auxiliary_design: None };
     let tokens = crate::design_tokens::resolve(&deck)?;
     // A long title is set in the smallest of its sizes.
     let cover = cover.map(|(width, size, room)| { let least = crate::composition_stage::least_title(size, &tokens, false); (width, least, crate::composition_stage::title_lines(room, least) as u32) });
@@ -333,7 +340,7 @@ async fn request_report(config: &ProviderConfig, input: &GenerationInput, feedba
     let report: ReportInput = serde_json::from_str(&content).map_err(|_| Error::ModelOutput("model output is not valid ReportInput JSON; no fallback was applied".into()))?;
     if report.sections.len() != input.slide_count { return Err(Error::ModelOutput("model returned a different slide count".into())); }
     if report.sections.iter().zip(&input.outline).any(|(section, planned)| section.title != planned.title || section.layout != planned.layout) { return Err(Error::ModelOutput("model output does not match the approved outline titles and layouts".into())); }
-    let NewReport { mut compiled, report } = compile_new(report, &CompileOptions { design_preset: input.design_preset.clone() }).map_err(|error| Error::ModelOutput(format!("model output failed report or geometry validation: {error}; no fallback was applied")))?;
+    let NewReport { mut compiled, report } = compile_new(report, &input.setup()).map_err(|error| Error::ModelOutput(format!("model output failed report or geometry validation: {error}; no fallback was applied")))?;
     compiled.issues.push(Issue { severity: "warning".into(), code: "AI_CONTENT_UNVERIFIED".into(), message: "Model-generated content, numbers and citations require human verification. Source text is not independently fact-checked.".into() });
     for slide in &mut compiled.deck.slides { slide.notes.push_str("\n\nAI-generated draft. Claims, citations and layout require human verification."); }
     Ok(GenerationResult { report, compiled, provenance: Provenance { mode: "model".into(), model: config.model.clone(), remote: config.remote, source_sha256: format!("{:x}", Sha256::digest(input.source_text.as_bytes())), elapsed_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64, verified: false, attempts: 1 } })
@@ -351,7 +358,7 @@ fn validate_input(input: &GenerationInput) -> Result<()> {
     valid_text(&input.prompt, 8000)?;
     valid_text(&input.source_text, 24_000)?;
     if !(1..=32).contains(&input.slide_count) { return Err(Error::Invalid("generation slide count must be 1-32".into())); }
-    if let Some(preset) = &input.design_preset { crate::design_presets::preset(preset)?; }
+    input.setup().shell()?;
     Ok(())
 }
 

@@ -1,5 +1,5 @@
 ﻿//! The ID of a removed slide goes to no other slide, for comments and other notes name a slide by its ID.
-use aislide_core::{execute_request, package::Package, report::{compile_report_with, CompileOptions, ReportInput}};
+use aislide_core::{execute_request, package::Package, report::{compile_report_with, ReportInput}, setup::Setup};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 
@@ -179,7 +179,7 @@ fn a_report_gets_shorter_and_longer_again() {
         let sections: Vec<_> = (1..=count).map(|section| json!({"title":format!("Section {section}"),"layout":"columns","items":(1..=3).map(|item| json!({"label":format!("Point {item}"),"detail":"One short sentence."})).collect::<Vec<_>>()})).collect();
         serde_json::from_value(json!({"title":"Synthetic report","subtitle":"Example","period":"2026","source":"Synthetic data","sections":sections})).unwrap()
     };
-    let compiled = serde_json::to_value(compile_report_with(&report(3), &CompileOptions { design_preset: Some("trust".into()) }).unwrap()).unwrap();
+    let compiled = serde_json::to_value(compile_report_with(&report(3), &Setup { design_preset: Some("trust".into()), ..Default::default() }).unwrap()).unwrap();
     let made = run(json!({"op":"new_document","id":"report","deck":compiled["deck"],"report":report(3),"parts":compiled.get("parts").cloned().unwrap_or(json!([]))})).unwrap();
     let update = |document: &Value, sections: &[Value], remove: Value| {
         let mut report = document["report"].clone();
