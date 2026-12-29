@@ -114,7 +114,8 @@ pub(crate) fn kindred(left: &Element, right: &Element) -> bool {
 
 fn children(element: &Element) -> Vec<&Element> { match element { Element::Group { children, .. } => element_list(children), _ => Vec::new() } }
 
-/// Whether two diagrams have the same definition. The place of a box in a graph and the look of an arrow follow from the design and the room, and so does the color of an icon.
+/// Whether two diagrams have the same definition, whatever their titles are: the slide of a section does not show these, so what is set on a diagram holds under other ones as well. The place of a
+/// box in a graph and the look of an arrow follow from the design and the room, and so does the color of an icon.
 pub(crate) fn alike(own: &PartSpec, other: &PartSpec) -> bool {
     fn same(own: &Value, other: &Value) -> bool {
         match (own, other) {
@@ -128,6 +129,9 @@ pub(crate) fn alike(own: &PartSpec, other: &PartSpec) -> bool {
     let drawn = |data: &PartData| match data { PartData::Diagram { graph } => connected(&json!(graph)), data => json!(data) };
     own.preset == other.preset && same(&drawn(&own.data), &drawn(&other.data))
 }
+
+/// Whether two parts have the same title and subtitle.
+pub(crate) fn titled_alike(own: &PartSpec, other: &PartSpec) -> bool { own.title.trim() == other.title.trim() && own.subtitle.trim() == other.subtitle.trim() }
 
 /// The boxes, the arrows and the groups of a graph with what they are called and what they say.
 fn connected(graph: &Value) -> Value {

@@ -400,6 +400,13 @@ pub(crate) fn unused(index: usize, section: &Section, designed: bool) -> Vec<Iss
     let colored = section.chart.as_ref().filter(|_| designed && matches!(section.layout, Layout::Chart | Layout::Metrics)).and_then(|chart| chart.series.iter().position(|series| !series.color.is_empty() && !series.color.starts_with('@')));
     if designed && !section.source.trim().is_empty() && (section.layout == Layout::Cover || crate::report_design::stands_alone(section)) { left_out("source", "only the notes name it, for slides that open, divide or end a deck have no line at their foot"); }
     if matches!(section.layout, Layout::Agenda | Layout::Timeline) && section.items.iter().any(|item| item.icon.is_some()) { left_out("items[].icon", "columns, process, chart, image and closing sections do"); }
+    if let Some(ReportPart { data: data @ PartData::Diagram { graph }, .. }) = &section.part {
+        let shown = |own: &str| !graph.show_title || own.trim().is_empty() || own.split_whitespace().eq(section.title.split_whitespace());
+        let hidden: Vec<String> = ["title", "subtitle"].into_iter().zip(data.titles().into_iter().flatten()).filter(|(_, own)| !shown(own)).map(|(field, _)| format!("{path}.part.data.graph.{field}")).collect();
+        if !hidden.is_empty() {
+            issues.push(Issue { severity: "info".into(), code: "SECTION_FIELD_UNUSED".into(), message: format!("{} not on the slide, which shows the title of the section, but in the description of the diagram; what readers should see belongs in the title or the body of the section, and data.graph.show_title false ends this notice", if hidden.len() > 1 { hidden.join(" and ") + " are" } else { hidden.concat() + " is" }) });
+        }
+    }
     issues.extend(colored.map(|series| Issue { severity: "info".into(), code: "SERIES_COLOR_REPLACED".into(), message: format!("{path}.chart.series[{series}].color gives way to the colors of the design; name a theme slot such as @accent2 to choose one of them, or set another color afterwards with update_chart") }));
     issues
 }

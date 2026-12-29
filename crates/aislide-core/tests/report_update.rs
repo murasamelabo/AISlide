@@ -896,6 +896,77 @@ fn a_diagram_that_somebody_has_changed_stays_with_its_definition() {
     assert_eq!(lost(&output)[0][..2], ["s1", "look"]);
 }
 
+/// The slide does not show the title and the subtitle that a diagram has in its data. They are part of its definition all the same: other ones in the report win, and those by hand stay where the
+/// report says the same as before. Both are named.
+#[test]
+fn the_titles_of_a_diagram_are_part_of_its_definition() {
+    let example = run(json!({"op": "part_catalog"}))["related"][0]["example"].clone();
+    let section = json!({"title": "The way", "layout": "diagram", "part": {"preset": example["preset"], "data": example["data"]}});
+    let new = made(json!([section]), Some("trust"));
+    let by_hand = |document: &Value, change: &dyn Fn(&mut Value)| {
+        let mut spec = document["parts"][0]["spec"].clone();
+        change(&mut spec);
+        run(json!({"op": "update_part", "document": document, "expected_revision": document["revision"], "slide_id": "s1", "id": "s1-primary", "spec": spec}))["document"].clone()
+    };
+    let label = |spec: &mut Value| spec["data"]["graph"]["nodes"][0]["label"] = json!("Browser");
+    let title = |spec: &mut Value| for at in ["/title", "/data/graph/title"] { *spec.pointer_mut(at).unwrap() = json!("Hand"); };
+    let subtitle = |spec: &mut Value| for at in ["/subtitle", "/data/graph/subtitle"] { *spec.pointer_mut(at).unwrap() = json!("Below"); };
+    let has = |document: &Value| {
+        let (spec, slide) = (&document["parts"][0]["spec"], &slides(document)[0]);
+        let own = ["title", "subtitle"].map(|field| spec[field].as_str().unwrap().to_owned());
+        assert_eq!(own.each_ref().map(|own| json!(own)), ["title", "subtitle"].map(|field| spec["data"]["graph"][field].clone()));
+        let described = slide["review"]["accessibility"]["s1-primary"]["description"].as_str().unwrap();
+        assert!(described.starts_with(&format!("{}; {}. ", own[0], own[1])), "{described}");
+        let [title, subtitle] = own;
+        [title, subtitle, spec["data"]["graph"]["nodes"][0]["label"].as_str().unwrap().to_owned()]
+    };
+    let [first, below, client] = has(&new);
+    let entitled = |report: &mut Value| report["sections"][0]["part"]["data"]["graph"]["title"] = json!("Report");
+    let headed = |report: &mut Value| report["sections"][0]["title"] = json!("Our way");
+    let sourced = |report: &mut Value| report["sections"][0]["source"] = json!("Another survey");
+    for start in [open(&save(&new)), new.clone()] {
+        // The report says something else.
+        let output = update(&start, entitled);
+        assert_eq!((has(&output["document"]), lost(&output), kept(&output)), (["Report", &below, &client].map(str::to_owned), NOTHING.to_vec(), NOTHING.to_vec()));
+        let output = update(&by_hand(&start, &label), entitled);
+        assert_eq!((has(&output["document"]), lost(&output), kept(&output)), (["Report", &below, &client].map(str::to_owned), vec![["s1", "text", "Browser"]], NOTHING.to_vec()));
+        let output = update(&by_hand(&by_hand(&start, &label), &title), entitled);
+        assert_eq!((has(&output["document"]), lost(&output), kept(&output)), (["Report", &below, &client].map(str::to_owned), vec![["s1", "content", "Hand"], ["s1", "text", "Browser"]], NOTHING.to_vec()));
+        let output = update(&by_hand(&start, &title), entitled);
+        assert_eq!((has(&output["document"]), lost(&output), kept(&output)), (["Report", &below, &client].map(str::to_owned), vec![["s1", "content", "Hand"]], NOTHING.to_vec()));
+        // It says by now what somebody has written.
+        let output = update(&by_hand(&start, &title), |report| report["sections"][0]["part"]["data"]["graph"]["title"] = json!("Hand"));
+        assert_eq!((has(&output["document"]), lost(&output), kept(&output)), (["Hand", &below, &client].map(str::to_owned), NOTHING.to_vec(), NOTHING.to_vec()));
+        // It says the same as before.
+        for change in [&headed as &dyn Fn(&mut Value), &sourced] {
+            for (edit, expected, named) in [(&title as &dyn Fn(&mut Value), ["Hand", &below, &client], "Hand"), (&subtitle, [&first, "Below", &client], "Below"), (&label, [&first, &below, "Browser"], "Browser")] {
+                let output = update(&by_hand(&start, edit), change);
+                assert_eq!((has(&output["document"]), lost(&output), kept(&output)), (expected.map(str::to_owned), NOTHING.to_vec(), vec![["s1", "content", named]]), "{named}");
+                assert_eq!(has(&saves(&output["document"])), expected.map(str::to_owned));
+            }
+        }
+        // A description by hand is about what the diagram shows, so it stays under another title.
+        let described = run(json!({"op": "apply_operations", "document": start, "expected_revision": start["revision"], "expected_hash": start["hash"], "operations": [{"op": "set_accessibility", "slide_id": "s1", "element_id": "s1-primary", "metadata": {"description": "Said by hand."}}]}))["document"].clone();
+        let output = update(&described, entitled);
+        assert_eq!((&output["document"]["parts"][0]["spec"]["title"], &slides(&output["document"])[0]["review"]["accessibility"]["s1-primary"]["description"]), (&json!("Report"), &json!("Said by hand.")));
+    }
+}
+
+/// A diagram with something to click has the title of its section, which is no title of its data: an edit of it stays under another one.
+#[test]
+fn a_part_that_is_named_after_its_section_keeps_its_edits_under_another_title() {
+    let catalog = run(json!({"op": "part_catalog"}));
+    let example = catalog["presets"].as_array().unwrap().iter().chain(catalog["related"].as_array().unwrap()).map(|entry| &entry["example"]).find(|example| example["preset"].as_str().unwrap().starts_with("interactive/")).unwrap();
+    let start = made(json!([{"title": "The way", "layout": "diagram", "part": {"preset": example["preset"], "data": example["data"]}}]), Some("trust"));
+    let mut spec = start["parts"][0]["spec"].clone();
+    spec["title"] = json!("Hand");
+    let edited = run(json!({"op": "update_part", "document": start, "expected_revision": 0, "slide_id": "s1", "id": start["parts"][0]["element_id"], "spec": spec}))["document"].clone();
+    let output = update(&edited, |report| report["sections"][0]["title"] = json!("Our way"));
+    assert_eq!((&output["document"]["parts"][0]["spec"]["title"], lost(&output), kept(&output)), (&json!("Hand"), NOTHING.to_vec(), vec![["s1", "content", "Hand"]]));
+    let output = update(&start, |report| report["sections"][0]["title"] = json!("Our way"));
+    assert_eq!((&output["document"]["parts"][0]["spec"]["title"], lost(&output), kept(&output)), (&json!("Our way"), NOTHING.to_vec(), NOTHING.to_vec()));
+}
+
 #[test]
 fn a_correction_stays_in_another_design_and_a_title_on_the_slide() {
     for (what, start) in all(&pages(&["One", "Two"])) {

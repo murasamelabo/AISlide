@@ -49,6 +49,8 @@ Icons by name (`{"name":"list-checks"}`) and pictures by `asset_id` are for MCP.
 | `statement` | `body`, and optionally an `image` | One sentence that fills the slide |
 | `closing` | 2-4 `items` as next steps with a `date`, and `body` as a line between the title and them. Without items the title and `body` are the closing words: up to two lines below the title, or 3-4 strings as boxes. Optionally an `image` | The title as the last sentence, and the next steps below it |
 
+The `data` of a `part` is what `part_catalog` shows as an example, unchanged. A section has no field for the title of the part: the slide shows the title of the section and no second one above the diagram. `diagram/custom` has a `title` and a `subtitle` in `data.graph`; they name the part and begin its description for readers who do not see it. They are not on the slide, and `SECTION_FIELD_UNUSED` with the severity `info` says so, unless they say the same as the title of the section or `data.graph.show_title` is `false`. The `interactive/*` presets take the title of the section as theirs, and need nearly the whole slide, so they have no room beside `body`.
+
 A string in the `body` of `columns` or `process` may begin with its heading: on a line of its own, or, where every string has one, before a colon (`Access: who may see what`). The slide is then the one that `items` with a `label` and a `detail` make.
 
 `title` has at most 100 characters. An item has a `label` of at most 80 and a `detail` of at most 240 characters; in an agenda 60 and 120, on a timeline 40 and 100. `highlight` counts from 0.
@@ -122,7 +124,7 @@ When the ways with icons leave no room for the texts, the slide shows the items 
 
 Text is never made smaller than the design has it, and nothing is left out in silence. A section that fits in no way is refused with its path, such as `report.sections[4].items`, and what to do. Correct that field and send the report again.
 
-A chart and a diagram get a description for readers who do not see them, from the title of the slide and what they show, in Japanese where the slide has Japanese words and else in English. The first row of a table is declared as its header; its first cell may be empty. Both follow a change of the report and of the slide until somebody sets something else with `set_accessibility` or `set_table_headers` ([the rules](README.md#accessibility-of-managed-parts)).
+A chart and a diagram get a description for readers who do not see them, from the title of the slide, or that which a diagram has of its own, and what they show, in Japanese where the slide has Japanese words and else in English. The first row of a table is declared as its header; its first cell may be empty. Both follow a change of the report and of the slide until somebody sets something else with `set_accessibility` or `set_table_headers` ([the rules](README.md#accessibility-of-managed-parts)).
 
 ## Without A Design
 
@@ -149,13 +151,14 @@ On a slide that is made anew each edit by hand stays where the report says the s
 | another text of a card, a metric or the body | the same | the text by hand |
 | another cell of a table or point of a chart, by the names of its row and its column | the same | the value by hand, also if other rows are new |
 | another diagram, picture, or number of rows, columns or points | the same | the one by hand, as a whole |
+| another title or subtitle of a diagram, which its slide does not show | the same | the diagram by hand, as a whole |
 | something taken off, such as a card | the same about the whole card | it stays away |
 | any of these | something else | the one of the report |
 | another place, size or color | the same, or other words at the same place and in the same look | the place, the size and the color by hand; a card stays where somebody has moved it only as a whole |
 | another place, size or color | something at another place or in another look | as the report has it |
 | something drawn, or a copy | does not matter | it stays |
 
-`kept_edits` lists what stays although the report says something else, so whoever wants both to say the same puts it into the report as well. `overwritten` lists what is gone. Each entry has its slide, its element, how it began, and what it is: `text` or `content` (a table, a chart, a picture or a diagram), `added` by hand, `removed` from the slide (and there again, in `overwritten`), `look` (a place, a size or a color, or a diagram that says the same), and `notes`. Each list has the first 50. `SLIDE_EDITS_KEPT` and `SLIDE_EDITS_REPLACED` say the same in a sentence and count all of them, and an undo brings back what is gone. What the new slide says as well is not listed. `SLIDE_EDITS_OVERLAP` names what somebody has drawn or moved and what lies over new content now: look at a preview and move it.
+`kept_edits` lists what stays although the report says something else, so whoever wants both to say the same puts it into the report as well. `overwritten` lists what is gone. Each entry has its slide, its element, how it began, and what it is: `text` or `content` (a table, a chart, a picture, a diagram or its title), `added` by hand, `removed` from the slide (and there again, in `overwritten`), `look` (a place, a size or a color, or a diagram that says the same), and `notes`. Each list has the first 50. `SLIDE_EDITS_KEPT` and `SLIDE_EDITS_REPLACED` say the same in a sentence and count all of them, and an undo brings back what is gone. What the new slide says as well is not listed. `SLIDE_EDITS_OVERLAP` names what somebody has drawn or moved and what lies over new content now: look at a preview and move it.
 
 A text counts as a whole: where the report has another line for a card, all lines of that card are those of the report. A text by hand that has no room at its new place gives way as well. A value that somebody has corrected has no link to the cell of a file any more. The look of cells goes without a word where the table is drawn anew, and so does a group that somebody has made of elements of the report. Where somebody has put another design on a slide and that one divides the cards into other texts, only what somebody has drawn stays. Where most of what the report has made on a slide has another place, and not everything has its size any more, or where that is so on most of at least three slides with one layout, this counts as another design or another layout: all of it comes to the places of the report, and `overwritten` does not name them. Where a section had a picture that is nowhere any more, nobody can tell what was edited, and `SLIDE_EDITS_UNKNOWN` names the slide.
 

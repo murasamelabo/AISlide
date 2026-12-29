@@ -4051,3 +4051,68 @@ fn every_design_draws_the_texts_of_a_diagram_in_the_same_order() {
     }
     assert!(compared > 40, "{compared}");
 }
+
+/// What the catalog has as an example can be given in a section. Where the data of a part has titles, they are those of the part there. The slide shows that of its section alone, and the
+/// answer names what is only in the description. All of it goes through a file.
+#[test]
+fn an_example_with_titles_in_its_data_stands_in_a_section() {
+    fn has_title(data: &Value) -> bool {
+        match data {
+            Value::Object(fields) => fields.get("title").and_then(Value::as_str).is_some_and(|title| !title.is_empty()) || fields.values().any(has_title),
+            Value::Array(entries) => entries.iter().any(has_title),
+            _ => false,
+        }
+    }
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let catalog = run(json!({"op":"part_catalog"}));
+    let examples: Vec<&Value> = ["presets", "related"].iter().flat_map(|list| catalog[list].as_array().unwrap()).map(|entry| &entry["example"]).filter(|example| has_title(&example["data"])).collect();
+    assert_eq!(examples.iter().map(|example| example["preset"].as_str().unwrap()).collect::<Vec<_>>(), ["diagram/custom"]);
+    for example in examples {
+        let section = |title: &str, more: Value| with(json!({"title": title, "layout": "diagram", "part": {"preset": example["preset"], "data": example["data"]}}), more);
+        let [title, subtitle] = ["title", "subtitle"].map(|field| example[field].as_str().unwrap());
+        for (design, more) in PRESETS.iter().flat_map(|design| [json!({}), json!({"body": ["What it says in one sentence."]})].map(|more| (design, more))) {
+            let document = made(&section("How it works", more.clone()), design);
+            let saved = run(json!({"op":"export_presentation","document":document}));
+            let opened = run(json!({"op":"open_presentation","id":"opened","base64":saved["base64"]}))["document"].clone();
+            for document in [&document, &opened] {
+                let (slide, part) = (&document["deck"]["slides"][0], &document["parts"][0]);
+                assert_eq!((&part["spec"]["title"], &part["spec"]["subtitle"], &part["spec"]["data"], &part["stale"]), (&example["title"], &example["subtitle"], &document["report"]["sections"][0]["part"]["data"], &json!(false)), "{design}");
+                let texts: Vec<&str> = elements(slide).iter().filter_map(|element| element["text"].as_str()).collect();
+                assert_eq!(["How it works", title, subtitle].map(|own| texts.iter().filter(|text| **text == own).count()), [1, 0, 0], "{design}: {texts:?}");
+                let described = slide["review"]["accessibility"]["s1-primary"]["description"].as_str().unwrap();
+                assert!(described.starts_with(&format!("{title}; {subtitle}. ")), "{design}: {described}");
+            }
+            // The part of the opened file is still drawn from its definition.
+            let mut spec = opened["parts"][0]["spec"].clone();
+            spec["data"]["graph"]["nodes"][0]["label"] = json!("Reader");
+            let changed = run(json!({"op":"update_part","document":opened,"expected_revision":opened["revision"],"slide_id":"s1","id":"s1-primary","spec":spec}))["document"].clone();
+            assert!(elements(&changed["deck"]["slides"][0]).iter().any(|element| element["text"] == "Reader"), "{design}");
+        }
+        // One notice names both.
+        let unshown = |section: Value| -> Vec<String> {
+            let output = compiled(json!([section]), "trust");
+            let notices: Vec<&Value> = output["issues"].as_array().unwrap().iter().filter(|issue| issue["code"] == "SECTION_FIELD_UNUSED").collect();
+            assert!(notices.len() < 2 && notices.iter().all(|issue| issue["severity"] == "info" && issue["message"].as_str().unwrap().contains("data.graph.show_title false")), "{notices:?}");
+            notices.iter().flat_map(|issue| issue["message"].as_str().unwrap().split(' ').filter(|word| word.starts_with("report.")).map(str::to_owned)).collect()
+        };
+        assert_eq!(unshown(section("How it works", json!({}))), ["report.sections[0].part.data.graph.title", "report.sections[0].part.data.graph.subtitle"]);
+        // The slide says it, or the diagram is not to show it.
+        assert_eq!(unshown(section(title, json!({}))), ["report.sections[0].part.data.graph.subtitle"]);
+        let mut hidden = section("How it works", json!({}));
+        hidden["part"]["data"]["graph"]["show_title"] = json!(false);
+        assert!(unshown(hidden).is_empty());
+        // A text that is too long is named by the field that the section has.
+        for (field, limit) in [("title", 80), ("subtitle", 120)] {
+            let mut long = section("How it works", json!({}));
+            long["part"]["data"]["graph"][field] = json!("x".repeat(limit + 1));
+            let error = execute_request(json!({"op":"compile","report":report(json!([long])),"options":{"design_preset":"trust"}})).unwrap_err().to_string();
+            assert!(error.contains(&format!("report.sections[0]: data.graph.{field}, which is the part {field}: text exceeds {limit} characters")), "{error}");
+        }
+        // Another title in the report is that of the part and of its description as well.
+        let mut renamed = section("How it works", json!({}));
+        renamed["part"]["data"]["graph"]["title"] = json!("Another name");
+        let output = update(&made(&section("How it works", json!({})), "trust"), json!([renamed]));
+        assert_eq!(output["document"]["parts"][0]["spec"]["title"], "Another name");
+        assert!(output["document"]["deck"]["slides"][0]["review"]["accessibility"]["s1-primary"]["description"].as_str().unwrap().starts_with("Another name; "));
+    }
+}

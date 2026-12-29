@@ -225,7 +225,7 @@ fn label_detail<'a>(entries: impl ExactSizeIterator<Item = Option<(&'a str, &'a 
 }
 
 fn part(preset: &str, data: PartData) -> CompositionBlock {
-    CompositionBlock::Part { spec: PartSpec { version: 1, preset: preset.into(), title: String::new(), subtitle: String::new(), data, layout: None }, show_title: None }
+    CompositionBlock::Part { spec: PartSpec::of(preset, data), show_title: None }
 }
 
 /// Rows with an icon, a name and an explanation. `None` where the diagram takes less text than the items have.
@@ -417,14 +417,13 @@ impl Setting<'_> {
             Layout::Image => match &section.image { Some(image) => pictured(section, image, &cards, &ids)?, None => Vec::new() },
             Layout::Diagram => {
                 let block = match (&section.part, &section.graph) {
-                    (Some(chosen), _) => match part(&chosen.preset, chosen.data.clone()) {
-                        // A diagram with something to click has to have a name, for its readers and for its export: that of the slide, which shows it already.
-                        CompositionBlock::Part { spec, .. } if matches!(spec.data, PartData::Interactive { .. }) => {
-                            let title = section.title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
-                            CompositionBlock::Part { spec: PartSpec { title, ..spec }, show_title: Some(false) }
-                        }
-                        block => block,
-                    },
+                    (Some(chosen), _) => {
+                        let mut spec = PartSpec::of(&chosen.preset, chosen.data.clone());
+                        // A diagram with something to click has to have a name, for its readers and for its export: that of the slide.
+                        if matches!(spec.data, PartData::Interactive { .. }) { spec.title = section.title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect(); }
+                        // The slide has its title already. That of the diagram names it for readers who do not see it.
+                        CompositionBlock::Part { spec, show_title: Some(false) }
+                    }
                     (None, Some(graph)) => CompositionBlock::Graph { input: connected(graph) },
                     (None, None) => return Ok(Vec::new()),
                 };

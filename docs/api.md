@@ -368,7 +368,8 @@ glyphs and visual collisions still require preview/preflight review.
 A `part` block takes an optional `show_title` that controls the part's internal
 title band (88px, or 80px for `interactive/*`); pattern-mode `slots` accept the
 same field. It defaults to `false` when `spec.title` is empty or whitespace-only
-and to `true` otherwise. Pass `show_title:false` to omit the band, for example
+and to `true` otherwise; a diagram whose own title is blank has that of
+`data.graph` by then. Pass `show_title:false` to omit the band, for example
 under the slide title, while `spec.title` stays as metadata. Explicit
 `show_title:true` requires a nonempty title. `interactive/*` still requires a
 nonempty title when the band is hidden, and then needs a frame of at least
@@ -2369,7 +2370,7 @@ MCP also keeps the guided inputs it validated, so that a deck is sent once and a
 | `insert_part` | `document`, `expected_revision`, `slide_id`, `id`, `spec` | Atomic `TransactionResult`, including part metadata and undo receipt |
 | `update_part` | Same as insert | Regenerates a current metadata part; retains placement unless an explicit layout changes it. An unchanged specification changes nothing: the document keeps its revision and hash |
 
-`PartSpec` is `{version:1, preset, title, subtitle?, data, layout?}`. The IDs of the general presets are `<category>/balanced`, `<category>/focus` and `<category>/labeled`; not every category has all three. Three additive open-list IDs are described below. Root IDs are nonempty and at most 40 characters; title/subtitle limits are 80/120. The catalog provides a valid synthetic example for every preset. Unknown fields and unsupported preset/data combinations fail.
+`PartSpec` is `{version:1, preset, title, subtitle?, data, layout?}`. The data of `diagram/custom` has a `title` and a `subtitle` of its own in `data.graph`. Where the part has a blank one it takes that of its data, wherever a `PartSpec` is given, and answers and saved files have it in both places; two different texts are refused. The IDs of the general presets are `<category>/balanced`, `<category>/focus` and `<category>/labeled`; not every category has all three. Three additive open-list IDs are described below. Root IDs are nonempty and at most 40 characters; title/subtitle limits are 80/120. The catalog provides a valid synthetic example for every preset. Unknown fields and unsupported preset/data combinations fail.
 
 | New preset | Structure | Items |
 | --- | --- | --- |
