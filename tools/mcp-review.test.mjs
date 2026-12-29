@@ -1099,6 +1099,34 @@ test('comments stay on what they are about when a changed report makes the slide
   } finally { await deck.close(); }
 });
 
+test('a comment stays on its item when the outline that made the deck comes again without ids', { timeout: 120000 }, async () => {
+  const deck = await outlinedDeck([costs, cards('Offices', north, south, east), training]);
+  try {
+    const { slides } = await deck.read('/layout');
+    for (const words of ['North', 'South']) await deck.comment({ slide_id: slides[2].id, element_id: labelled(slides[2], words).id, text: 'Synthetic request' });
+    await deck.comment({ slide_id: slides[3].id, text: 'Synthetic request' });
+    const send = async (...sections) => deck.call('compile_report', { deck_id: deck.deck_id, expected_revision: (await deck.call('get_deck_summary', { deck_id: deck.deck_id })).revision, report: outline(sections) });
+    // One card has other words, one another label, one is new, and so is a slide, and another slide has another title.
+    await send(background, costs, cards('Offices', ['North', 'Opens in July'], ['South bank', south[1]], east, west), { ...training, title: 'Two lessons' });
+    assert.deepEqual(await deck.places(), [['Offices', 'North Opens in July'], ['Offices', 'South bank Moves to a quieter street'], ['Two lessons', null]]);
+  } finally { await deck.close(); }
+});
+
+test('a comment does not go to the card that has the number of its own by now', { timeout: 120000 }, async () => {
+  const deck = await outlinedDeck([cards('Way', ['Phase 1', 'Design the form'], ['Phase 2', 'Build the portal'])]);
+  try {
+    const { slides } = await deck.read('/layout');
+    await deck.comment({ slide_id: slides[1].id, element_id: labelled(slides[1], 'Phase 1').id, text: 'Synthetic request' });
+    const changed = cards('Way', ['Phase 1', 'Ask the users'], ['Phase 2', 'Design the form'], ['Phase 3', 'Build the portal']);
+    const send = async () => deck.call('compile_report', { deck_id: deck.deck_id, expected_revision: (await deck.call('get_deck_summary', { deck_id: deck.deck_id })).revision, report: outline([changed]) });
+    await assert.rejects(send, /IDS_MISSING.*nor in remove: i3 \\"Phase 1\\", i4 \\"Phase 2\\"\. Give/);
+    changed.items[1].id = 'i3';
+    changed.items[2].id = 'i4';
+    assert.deepEqual((await send()).adopted, ['s1', 's2']);
+    assert.deepEqual(await deck.places(), [['Way', 'Phase 2 Design the form']]);
+  } finally { await deck.close(); }
+});
+
 test('a comment follows its item from a card to an entry of a list and back, over the undo and the redo as well', { timeout: 120000 }, async () => {
   const offices = cards('Offices', north, south, east);
   const deck = await outlinedDeck([costs, offices]);

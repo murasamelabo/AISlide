@@ -163,11 +163,15 @@ In an opened PPTX a slide that is made anew keeps its place in the file, its num
 
 Each section, item and metric has an `id`, unique in the whole report: `s<n>` for a section, `i<n>` for an item or a metric, from one counter. The entries of a `part` that draws icon rows, an agenda, open steps, steps on a rail or milestones count as items here and in all that follows. `compile` gives them and answers the report with them, and the document keeps that report. In a new report you may give a name of your own, a small letter and up to 15 small letters, digits and hyphens, such as `costs`; the forms `s<n>`, `i<n>` and `slide-<n>` and the word `to` are refused there. The strings in `body` have none. The slide of a section has the `id` of the section, so it keeps it wherever it stands by now, also in a saved PPTX. The `slide_id` of the editing tools, comments and links is this one.
 
-To change the report, get it back (`get_document` with `binary:"omit"`, `session.document.report`), change it, and send it whole with its ids:
+To change the report, change the outline that you compiled, or get the report back with its ids (`get_document` with `binary:"omit"`, `session.document.report`), and send it whole:
 
 - An entry with an `id` is the one of before, whatever it says and wherever it stands by now. An item can go to another section.
-- An entry without `id` is new and gets the next number. A copy is new as well.
-- What goes is named in `remove`, a list of ids. A section takes its items and metrics along, unless they stand in another section now. In Studio, what you delete in the text of "Report data" is named for you.
+- An entry without `id` gets that of a former one only where nothing else can be meant, and `adopted` lists these ids. An entry of a section is compared with those of the same section and the same list, `items`, `metrics` or the `part`:
+  - It says exactly the same, and there are as many of these as before.
+  - It has the same title and layout, or the same label, and nothing else there has. This does not hold in a list in which the content of one stands under the title or label of another now, as after putting one more in front of `Phase 1`.
+  - In a list without any `id` it stands alone between the same neighbours, and it has the title or label of before, or the time and more than two thirds of the content, for an item all of it, which nothing else there has. An icon, a source and notes do not count, and a time alone is not enough. The only cover is always the same.
+- Any other entry without `id` is new and gets the next number.
+- What goes is named in `remove`, a list of ids. A section takes its items and metrics along, unless they stand in another section now. In Studio, what you delete in the text of "Report data" is named for you, so an entry without `id` is always new there.
 
 ```json
 {"deck_id": "...", "expected_revision": 3, "remove": ["i6"],
@@ -176,7 +180,7 @@ To change the report, get it back (`get_document` with `binary:"omit"`, `session
       {"id": "s4", "title": "One portal", "layout": "columns", "items": [{"id": "i5", "label": "One form"}, {"label": "One owner"}]}]}}
 ```
 
-If one rule is broken, nothing changes, and the error names the ids with their titles: `IDS_MISSING` for those that are neither in the report nor in `remove`, `ID_REPEATED` for one that is there twice, `ID_UNKNOWN` for one that the report never had, and `ID_RETIRED` for one that was removed, which only an undo brings back. A presentation that an earlier version made from a report, whose slides do not have the ids of its sections, opens and can be edited, but `update_report` refuses it: compile its report, without the ids, as a new presentation.
+If one rule is broken, nothing changes, and the error names the ids with their titles: `IDS_MISSING` for those that are neither in the report, nor sure, nor in `remove`, `ID_REPEATED` for one that is there twice, `ID_UNKNOWN` for one that the report never had, and `ID_RETIRED` for one that was removed, which only an undo brings back. A presentation that an earlier version made from a report, whose slides do not have the ids of its sections, opens and can be edited, but `update_report` refuses it: compile its report, without the ids, as a new presentation.
 
 Where a slide draws its items as a list, the entries there have the ids of the items, and those of an agenda that takes the titles of the chapters have the ids of the sections. What is said or set on an entry stays with it in other words, at another place and beside other entries; a link to a source file only while its value is still there. `REPORT_ENTRY_IDS_MOVED` names labels that have the id of another entry by now, or in a graph that of another node, edge or group, as after counting all of them anew: what was said about one is on the other then.
 
