@@ -20,7 +20,7 @@ use std::{collections::{BTreeMap, BTreeSet}, mem::discriminant};
 const ROLES: [&str; 14] = ["head", "label", "value", "card", "text", "detail", "number", "icon", "icon-disc", "surface", "separator", "area", "rule", "node"];
 
 /// The places on a slide that show its body, by how the section is set. The first one can also have all items as one text.
-const BODY: [&str; 9] = ["support", "message", "lead-message", "decision", "body", "statement", "quote", "context", "evidence"];
+pub(crate) const BODY: [&str; 9] = ["support", "message", "lead-message", "decision", "body", "statement", "quote", "context", "evidence"];
 
 /// The texts of a slide that are no content. Whether one of them is read out does not depend on what it says.
 const FRAME: [&str; 5] = ["title", "footer", "page", "period", "number"];

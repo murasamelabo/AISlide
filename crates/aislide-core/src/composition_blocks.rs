@@ -3,7 +3,7 @@
 use crate::{
     composition::{CompositionBlock, ImageFit},
     composition_cards::{Crown, Figure, Marks},
-    composition_pattern::{lines, part, required, tagged},
+    composition_pattern::{lines, part, required, tagged, Spare},
     composition_rhythm::{measure, placed, settled, spaced, text_format, times, Ends, Look, Rhythm, LABEL_PITCH},
     composition_table::Grid,
     design::Theme,
@@ -116,8 +116,8 @@ pub(crate) struct Page<'a> {
     pub paired: Option<f64>,
     /// How many of the smaller sizes a table has to give up to.
     pub smaller: usize,
-    /// Whether tables go without bold names and have columns of one width.
-    pub dense: bool,
+    /// What gives way to a table.
+    pub spare: Spare,
     /// By how many steps the names of lanes give way, up to `NAMES`.
     pub small_names: usize,
     /// Cards without any explanation on the whole slide: their labels are its text and not larger than text.
@@ -210,6 +210,9 @@ pub(crate) fn text(id: String, frame: [f64; 4], paragraphs: Vec<RichParagraph>, 
     Ok(Element::Text { id, x, y, width, height, text: plain_text(&paragraphs), font_size: look.size, color: look.color.into(), bold: look.bold, format: text_format(paragraphs, look), visual: None })
 }
 
+/// The most characters of a message.
+pub(crate) const MESSAGE_TEXT: usize = 400;
+
 /// What the author wrote into a slot has to be there, short enough and complete, whatever size it gets.
 pub(crate) fn check(slot: &PlacedSlot, block: &CompositionBlock, blocks: &Blocks, attributed: bool) -> Result<()> {
     match block {
@@ -223,10 +226,10 @@ pub(crate) fn check(slot: &PlacedSlot, block: &CompositionBlock, blocks: &Blocks
             }
             for (index, icon) in items.iter().enumerate().filter_map(|(index, item)| item.icon.as_ref().map(|icon| (index, icon))) { check_icon(&format!("{}: items[{index}]", slot.id), icon)?; }
         }
-        CompositionBlock::Callout { text } => required(text, 400, "a callout")?,
+        CompositionBlock::Callout { text } => required(text, MESSAGE_TEXT, "a callout")?,
         CompositionBlock::Text { paragraphs } => if plain_text(&tagged(paragraphs)?).trim().is_empty() { return Err(Error::Invalid(format!("text slot {} requires text", slot.id))); },
-        CompositionBlock::Emphasis { paragraphs, .. } => required(&plain_text(&tagged(paragraphs)?), 400, "an emphasis block")?,
-        CompositionBlock::Statement { text } => required(text, 400, "a statement")?,
+        CompositionBlock::Emphasis { paragraphs, .. } => required(&plain_text(&tagged(paragraphs)?), MESSAGE_TEXT, "an emphasis block")?,
+        CompositionBlock::Statement { text } => required(text, MESSAGE_TEXT, "a statement")?,
         CompositionBlock::Quote { text, attribution } => {
             required(text, 400, "a quotation")?; valid_text(attribution, 200)?;
             if !attributed && attribution.trim().is_empty() && !blocks.contains_key("attribution") { return Err(Error::Invalid("quotations require an attribution; set quote.attribution or fill the attribution slot".into())); }
@@ -272,7 +275,7 @@ impl<'a> Page<'a> {
         let strong = if contrast(tokens.colors.accent, tokens.colors.background, theme) >= NAME { tokens.colors.accent } else { tokens.colors.ink };
         Self {
             secondary: quieter(tokens.card.fill, 6.0), quiet: quieter(tokens.colors.background, 4.5), on_accent: crate::preset_stages::ink(theme), strong, border: crate::parts::border(theme), crowns: RefCell::default(), lanes: Cell::default(), inset: Cell::default(),
-            usual: tokens.type_scale.body, tokens: set, theme, id, rhythm, content, paired: None, smaller: 0, dense: false, small_names: 0, bare: false, tiles: false,
+            usual: tokens.type_scale.body, tokens: set, theme, id, rhythm, content, paired: None, smaller: 0, spare: Spare::default(), small_names: 0, bare: false, tiles: false,
         }
     }
 
@@ -552,7 +555,7 @@ impl<'a> Page<'a> {
 
     /// The least height of a message that has this one on a page of 720 px. Beside a table that needs all the room it has no more on a larger page than its
     /// words take.
-    fn least(&self, least: f64) -> f64 { least * if self.dense { self.vertical().min(1.0) } else { self.vertical() } }
+    fn least(&self, least: f64) -> f64 { least * if self.spare.dense { self.vertical().min(1.0) } else { self.vertical() } }
 
     /// An emphasized text with its rule or its surface, at least `least` px tall on a page of 720 px.
     fn message_asked(&self, paragraphs: &[RichParagraph], width: f64, spec: &EmphasisSpec, size: f64, placement: EmphasisPlacement, least: f64) -> Result<Asked> {
@@ -562,13 +565,18 @@ impl<'a> Page<'a> {
         let look = Look { size: layout.text_size.unwrap_or(size), ..self.look() };
         let measured = measure(paragraphs, layout.text_frame.width, look, self.theme)?;
         let height = f64::from(measured.measured_height).ceil() + 2.0 + probe.height - layout.text_frame.height;
-        Ok(Asked { labels: measured.lines, ..Asked::of(Need::fixed(height.max(self.least(least).round()))) })
+        let least = if self.spare.quiet && placement == EmphasisPlacement::Lead { 0.0 } else { self.least(least).round() };
+        Ok(Asked { labels: measured.lines, ..Asked::of(Need::fixed(height.max(least))) })
     }
 
     // ---- Text ----
 
     /// Size of the sentence under the title. The claim that is read first is never smaller than the text below it.
-    fn lead_size(&self) -> f64 { let size = 24.0 * self.vertical(); if self.briefing() || self.rhythm.plain { size } else { size.max(self.size()) } }
+    fn lead_size(&self) -> f64 {
+        if self.spare.quiet { let sizes = self.table_sizes(); return sizes[self.smaller.min(sizes.len() - 1)]; }
+        let size = 24.0 * self.vertical();
+        if self.briefing() || self.rhythm.plain { size } else { size.max(self.size()) }
+    }
 
     fn message_size(&self) -> f64 { let size = 20.0 * self.vertical(); if self.briefing() { size } else { size.max(self.size()) } }
 
@@ -861,6 +869,7 @@ impl<'a> Page<'a> {
         let scale = self.tokens.type_scale;
         let own = self.paired.unwrap_or(scale.body.min(scale.steps[0]));
         if self.rhythm.enlarged { return vec![own]; }
+        if self.spare.least { return vec![scale.caption.min(crate::design_tokens::MINIMUM_SIZE * self.vertical().max(1.0))]; }
         let mut sizes = vec![own];
         for size in [even((scale.body + scale.caption) / 2.0), scale.caption] { if sizes.last().is_some_and(|last| size < *last) { sizes.push(size); } }
         sizes
@@ -868,7 +877,7 @@ impl<'a> Page<'a> {
 
     fn table(&self, slot: &PlacedSlot, rows: &[Vec<String>], highlight: Option<usize>) -> Result<Grid> {
         let (sizes, id) = (self.table_sizes(), format!("{}-{}", self.id, slot.id));
-        if self.dense { return Grid::dense(&id, rows, highlight, slot.frame[2], sizes[sizes.len() - 1], self.vertical(), self.theme); }
+        if self.spare.dense { return Grid::dense(&id, rows, highlight, slot.frame[2], sizes[sizes.len() - 1], self.vertical(), self.theme); }
         let mut from = self.smaller.min(sizes.len() - 1);
         loop {
             let grid = Grid::measure(&id, rows, highlight, slot.frame[2], sizes[from], self.vertical(), self.rhythm.tight, self.theme)?;

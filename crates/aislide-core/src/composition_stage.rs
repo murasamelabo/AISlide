@@ -384,7 +384,7 @@ impl Stage<'_> {
     }
 
     fn overflow(&self, name: &str) -> Error {
-        let error = overflow(&format!("{}-{name}", self.id), self.fallback);
+        let error = overflow(&[format!("{}-{name}", self.id)], self.fallback);
         let (Some(other), Error::Invalid(reason)) = (self.place.and_then(|place| roomier(self.kind, place, name)), &error) else { return error; };
         Error::Invalid(format!("{reason}; or {other}"))
     }

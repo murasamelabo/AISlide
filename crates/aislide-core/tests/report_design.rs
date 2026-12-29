@@ -133,6 +133,108 @@ fn a_table_is_set_densely_only_where_it_has_no_room_as_usual() {
     assert_eq!([6, 7, 9].map(look), [(false, true), (true, true), (false, false)]);
 }
 
+fn table(rows: usize, columns: usize, cell: &str, note: &str) -> Value {
+    let cells: Vec<Vec<String>> = (0..rows).map(|row| (0..columns).map(|column| if row == 0 { format!("Q{column}") } else if column == 0 { format!("Team {row}") } else { cell.to_owned() }).collect()).collect();
+    json!({"title": "What is open", "layout": "table", "body": [note], "rows": cells})
+}
+
+fn report_of(sections: Vec<Value>) -> ReportInput {
+    serde_json::from_value(json!({"title": "Open cases", "subtitle": "Synthetic", "period": "2026", "source": "Synthetic", "sections": sections})).unwrap()
+}
+
+/// A note costs a table that needs the page only the line that it stands on, above the table.
+#[test]
+fn a_note_leaves_a_large_table_the_width_of_the_page() {
+    let (text, note) = (["until the next review", "wait for a reply", "one more day"], "These are the cases that nobody has closed by Friday.");
+    for preset in PRESETS {
+        let tables = [table(8, 5, &text[..2].join(" and "), note), table(12, 5, text[1], note), table(12, 7, text[2], note), table(12, 7, "120", note)];
+        let output = compiled(&report_of(tables.into()), preset);
+        assert_designed(&output["deck"], preset, 4);
+        for (index, slide) in output["deck"]["slides"].as_array().unwrap().iter().enumerate() {
+            let find = |name: &str| slide["elements"].as_array().unwrap().iter().find(|element| element["id"] == format!("s{}-{name}", index + 1));
+            let table = find("primary").unwrap();
+            let side = |element: &Value, side: &str| element[side].as_f64().unwrap();
+            assert!(side(table, "font_size") >= 16.0, "{preset} {index}: {}", table["font_size"]);
+            // Short cells leave room for the note as a conclusion below or beside the table.
+            let Some(above) = find("lead-message") else { assert!(index == 3 || ["decision", "support"].iter().any(|name| find(name).is_some()), "{preset} {index}"); continue; };
+            assert!(index < 3, "{preset}: numbers have room as before");
+            let gap = side(table, "y") - side(above, "y") - side(above, "height");
+            assert!((12.0..=32.0).contains(&gap) && side(table, "width") == side(above, "width") && side(above, "font_size") >= side(table, "font_size"), "{preset} {index}: {gap} {above}");
+            assert!(side(table, "y") + side(table, "height") > 540.0, "{preset} {index}: the table fills the page");
+        }
+        assert!((0..3).any(|index| elements(&output["deck"]).any(|(_, element)| element["id"] == format!("s{}-lead-message", index + 1))), "{preset}");
+    }
+}
+
+/// Whoever has written a report learns in one answer what has no room in it.
+#[test]
+fn a_refusal_names_every_place_without_room() {
+    let long = "窓口の返答が早くなりました。".repeat(17);
+    let mut sections = vec![json!({"title": "Yes", "layout": "statement", "body": ["Yes"]}); 6];
+    sections[1] = json!({"title": "W".repeat(99), "layout": "columns", "body": [long, "Short", long, long]});
+    sections[2] = json!({"title": "Items", "layout": "columns", "items": (0..6).map(|index| json!({"label": format!("Item {index}"), "detail": if index == 2 { "Short" } else { &long[..] }})).collect::<Vec<_>>()});
+    sections[3] = table(12, 8, "a cell with many more words than there are lines for", "A note");
+    sections[4] = json!({"title": "None", "layout": "metrics"});
+    let refused = |report: &ReportInput, preset: &str| compile_report_with(report, &Setup { design_preset: Some(preset.into()), ..Default::default() }).unwrap_err().to_string();
+    let error = refused(&report_of(sections), "trust");
+    let reasons: Vec<&str> = error.split("\n- ").collect();
+    let expected = [
+        "Invalid input: the report cannot be set for 5 reasons", "report.sections[1].title is too long for the trust design: it has 99 characters", "report.sections[1] does not fit the trust design at its type sizes: no room for body[0], body[2], body[3] (",
+        "report.sections[2] does not fit the trust design at its type sizes: no room for items[0], items[1], items[3], items[4], items[5] (", "report.sections[3] does not fit the trust design at its type sizes: no room for rows (focus/full); shorten its cells or split the table",
+        "report.sections[4]: metrics layout requires metrics",
+    ];
+    assert!(reasons.len() == expected.len() && reasons.iter().zip(expected).all(|(reason, expected)| reason.starts_with(expected)), "{error}");
+    // The foot of the slides has the title of the report, which is told once.
+    let mut report = report_of(vec![json!({"title": "Yes", "layout": "columns", "body": ["Yes", "No"]}); 3]);
+    report.title = "業務改善計画書確認".chars().cycle().take(120).collect();
+    let error = refused(&report, "minimal");
+    assert!(error.starts_with("Invalid input: report.title does not fit the foot of the slides in the minimal design") && error.matches("report.").count() == 1, "{error}");
+}
+
+fn refused(sections: Vec<Value>, preset: &str) -> String {
+    compile_report_with(&report_of(sections), &Setup { design_preset: Some(preset.into()), ..Default::default() }).unwrap_err().to_string()
+}
+
+/// Whoever shortens what a refusal names has a slide: the note and not the table, all metrics at once, and no title that has room.
+#[test]
+fn a_refusal_names_what_has_no_room_and_nothing_else() {
+    let long = "窓口の返答が早くなりました。".repeat(17);
+    let with_notes = |cell: &str, notes: usize| { let mut section = table(8, 5, cell, ""); section["body"] = json!(vec![&long; notes]); section };
+    let words = "a cell with many more words than there are lines for";
+    let metrics = |count: usize| json!({"title": "Desks", "layout": "metrics", "metrics": (0..4).map(|at| if at < count { json!({"label": "あ".repeat(48), "value": "あ".repeat(20), "detail": "あ".repeat(120)}) } else { json!({"label": "Short", "value": "12"}) }).collect::<Vec<_>>(), "body": ["x".repeat(200)]});
+    let title = "あ".repeat(60);
+    for preset in PRESETS {
+        let named = |section: Value| {
+            let error = refused(vec![section], preset);
+            assert!(!error.contains("\n- "), "{preset}: {error}");
+            error.split_once("no room for ").unwrap_or_else(|| panic!("{preset}: {error}")).1.split_once(" (").unwrap().0.to_owned()
+        };
+        assert_eq!([named(with_notes("12", 4)), named(with_notes(&words.repeat(3), 1)), named(with_notes(&words.repeat(3), 4))], ["body", "rows", "body, rows"], "{preset}");
+        assert_eq!(named(metrics(3)), "metrics[0], metrics[1], metrics[2]", "{preset}");
+        assert_eq!(named(json!({"title": title, "layout": "statement", "body": vec![&long; 4]})), "body", "{preset}");
+        compiled(&report_of(vec![with_notes("12", 1), metrics(0), json!({"title": title, "layout": "statement", "body": ["Yes"]})]), preset);
+    }
+}
+
+/// The texts of a cover stand on each other, and a refusal names each one that has no room.
+#[test]
+fn a_cover_is_refused_with_all_its_texts() {
+    let mut report = report_of(vec![json!({"title": "とても長い題名".repeat(14), "layout": "cover", "body": ["x".repeat(230)]})]);
+    report.subtitle = "業務改善計画書確認".chars().cycle().take(200).collect();
+    let error = compile_report_with(&report, &Setup { design_preset: Some("trust".into()), ..Default::default() }).unwrap_err().to_string();
+    for part in ["cannot be set for 3 reasons", "report.sections[0].title does not fit", "report.subtitle does not fit", "report.period and report.sections[0].body do not fit"] { assert!(error.contains(part), "{error}"); }
+}
+
+/// Strings that are short enough one by one are too long together where the slide has them as one message.
+#[test]
+fn a_body_that_is_too_long_as_one_message_is_named() {
+    for section in [json!({"title": "Desks", "layout": "metrics", "metrics": [{"label": "a", "value": "1"}, {"label": "b", "value": "2"}]}), json!({"title": "Today", "layout": "agenda", "items": [{"label": "a"}, {"label": "b"}]})] {
+        let mut section = section;
+        section["body"] = json!(["x".repeat(238), "x".repeat(238)]);
+        assert_eq!(refused(vec![section], "trust"), "Resource limit exceeded: report.sections[0].body: its strings stand in one message on this slide, which has at most 400 characters; actual=477");
+    }
+}
+
 #[test]
 fn legacy_compilation_is_unchanged_without_a_preset_and_preset_errors_are_actionable() {
     let report = sample_report();

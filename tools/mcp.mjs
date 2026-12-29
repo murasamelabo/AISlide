@@ -2488,9 +2488,9 @@ register('generate_report', 'Ask the operator-configured OpenAI-compatible model
 	source_text: z.string().max(24_000).default(''),
 	slide_count: z.number().int().min(1).max(32),
 	allow_remote: z.boolean().default(false),
-    max_repairs: z.number().int().min(0).max(1).default(0),
+    max_repairs: z.number().int().min(0).max(1).default(1).describe('1 (default) sends a draft that is not valid or does not fit back to the model once, with the list of what is wrong. 0 forbids this second request.'),
 	outline: z.array(z.object({ title: z.string().min(1).max(100), layout: z.enum(['cover', 'metrics', 'table', 'columns', 'statement', 'chart', 'process']) }).strict()).max(32).default([]),
-	design_preset: designPresetId.optional().describe('Compile the draft with this design preset: sections become layout-pattern slides in its tokens and the model receives per-language title budgets. Omit for the fixed report layout.'),
+	design_preset: designPresetId.optional().describe('Compile the draft with this design preset: sections become layout-pattern slides in its tokens and the model is told how much text has room in each layout. Omit for the fixed report layout.'),
 	language: z.enum(['ja', 'en']).optional().describe('Write all slide text in Japanese or English regardless of the brief language. Omit to follow the brief.'),
 	plan_id: planArgument,
 }, false, async ({ plan_id, ...input }, signal) => {
@@ -2653,7 +2653,7 @@ register('close_source', 'Release an ingested source handle. Sources already att
 	return { closed: source_id };
 });
 const mappingSchema = z.object({ title: shortText, period: z.string().max(80), table_index: z.number().int().min(0).max(7), category_column: z.number().int().min(0).max(31), value_columns: z.array(z.number().int().min(0).max(31)).min(1).max(6), row_start: z.number().int().min(0).max(999), row_count: z.number().int().min(1).max(32), chart_kind: chartKinds }).strict();
-register('compile_data_report', 'Create a twelve-slide report from explicitly selected source cells. Numeric parsing is strict; no missing-value imputation or model request. Includes native charts, tables, a process diagram and source bindings.', { source_id: handle, mapping: mappingSchema, plan_id: planArgument }, false, async ({ source_id, mapping, plan_id }, signal) => {
+register('compile_data_report', 'Create a report of twelve slides, or more where the rows need the room, from explicitly selected source cells. Numeric parsing is strict; no missing-value imputation or model request. Includes native charts, tables, a process diagram and source bindings.', { source_id: handle, mapping: mappingSchema, plan_id: planArgument }, false, async ({ source_id, mapping, plan_id }, signal) => {
 	const plan = planFor(plan_id, 'compile_data_report');
 	assertDeckCapacity();
 	const source = sources.get(source_id); if (!source) throw new Error('Unknown source handle');
