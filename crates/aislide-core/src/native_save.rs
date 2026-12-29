@@ -1586,9 +1586,25 @@ fn unseen<'a, 'input>(group: Node<'a, 'input>, children: &[Element], binding: &N
 
 /// Refuses an edit of a group that would lose or move what it holds unseen. `refused` says what cannot be done.
 fn held(id: &str, unseen: &[Node<'_, '_>], binding: &NativePart, refused: &str) -> Error {
+    Error::Unsupported(format!("group {id} holds {}, which AISlide cannot show and keeps in the PPTX. {refused}", listed(unseen, binding)))
+}
+
+/// What a message calls these objects of the file.
+fn listed(unseen: &[Node<'_, '_>], binding: &NativePart) -> String {
     let mut names: Vec<_> = unseen.iter().take(3).map(|node| crate::native::named(*node, |numeric| binding.nodes.iter().find(|(_, other)| *other == numeric).map(|(id, _)| id.as_str()))).collect();
     if unseen.len() > names.len() { names.push(format!("{} more", unseen.len() - names.len())); }
-    Error::Unsupported(format!("group {id} holds {}, which AISlide cannot show and keeps in the PPTX. {refused}", names.join(", ")))
+    names.join(", ")
+}
+
+/// What a slide of the file holds besides `elements`, which the deck had of it when it was opened.
+pub(crate) fn unseen_on(package: &Package, binding: &NativePart, elements: &[Element]) -> Result<Option<String>> {
+    let document = parse(package.text(&binding.path)?)?;
+    let tree = child(document.root_element(), P, "cSld").and_then(|node| child(node, P, "spTree")).ok_or_else(|| Error::Invalid("native shape tree missing".into()))?;
+    let shown = |id: &str| elements.iter().any(|element| binding.nodes.get(element.bounds().0).is_some_and(|numeric| numeric == id));
+    // What has an alternative for other programs is known by the first object in it, as when it is read.
+    let unseen: Vec<_> = unseen(tree, elements, binding).into_iter()
+        .filter(|node| is_shape(*node) || !node.descendants().find(|node| is_shape(*node)).and_then(properties).and_then(|own| own.attribute("id")).is_some_and(shown)).collect();
+    Ok((!unseen.is_empty()).then(|| listed(&unseen, binding)))
 }
 
 /// Refuses a copy of a group that holds something unseen, at any depth. `refused` is as in `held`.

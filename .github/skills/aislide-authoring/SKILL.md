@@ -28,7 +28,7 @@ Skills do not connect MCP. Label synthetic data.
 	names do not install/embed fonts.
 4. Reuse deck regions/styles. On empty slides, operation `compose_slide` takes 1-3 blocks
 	(cards, callout, text, steps, comparison, part, graph; card padding 24px).
-	Native/nonempty slides reject; edit those explicitly. Resolve one
+	Opened files work too; nonempty slides reject: edit those. Resolve one
 	`layout_patterns` per slide unless opted out; follow
 	`fallback` on `fits:false`. Dense pages only: `get_design` with
 	`component_profile:"technical_briefing"`.

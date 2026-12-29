@@ -97,9 +97,9 @@ slide beside its elements.
 
 ## Master Presets
 
-For content-oriented authoring on a generated empty slide, reuse one style
-object and let the core place the title, body and footer. Imported/nonempty
-slides reject this operation; use existing explicit editing for those.
+For content-oriented authoring on an empty slide, also of an opened file, reuse
+one style object and let the core place the title, body and footer. Slides with
+content reject this operation; use explicit editing for those.
 
 ```js
 const commonStyle = { title_size: 40, body_size: 24, padding: 24 };

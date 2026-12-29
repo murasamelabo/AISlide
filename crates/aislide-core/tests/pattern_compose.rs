@@ -450,3 +450,64 @@ fn issue60_compose_slide_part_blocks_support_show_title_in_block_and_pattern_mod
         assert!(error.contains("show_title:true requires a nonempty part title"), "{error}");
     }
 }
+
+/// A page in a file that was opened again is the one that the presentation gets before it is saved, whether its slide was in the file already or not. It can be taken off
+/// and made once more.
+#[test]
+fn a_page_of_an_opened_file_is_that_of_a_new_presentation() {
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let reopened = |document: &Value| { let file = run(json!({"op":"export_presentation","document":document})); run(json!({"op":"open_presentation","id":"opened","base64":file["base64"]}))["document"].clone() };
+    let edit = |document: &Value, operations: Value| run(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations}));
+    let with_slides = |document: &Value| run(json!({"op":"edit_slides","document":document,"expected_revision":document["revision"],"operations":[{"op":"insert","id":"figures","title":"New"},{"op":"insert","id":"steps","title":"New"}]}))["document"].clone();
+    let pages = |more: &str| json!([
+        {"op":"compose_slide","slide_id":"figures","id":"f","spec":{"title":format!("Orders grew{more}"),"footer":"Synthetic data","pattern":{"id":"split/1-1"},"slots":{
+            "left":{"kind":"chart","chart":{"kind":"column","categories":["Q1","Q2"],"series":[{"name":"Orders","values":[3,5]}]}},"right":{"kind":"image","base64":png(96, 64),"mime_type":"image/png","alt":"A synthetic picture"}}}},
+        {"op":"compose_slide","slide_id":"steps","id":"s","spec":{"title":format!("What comes next{more}"),"pattern":{"id":"focus/full"},"slots":{"primary":{"kind":"steps","items":[{"label":"Ask"},{"label":"Check"}]}}}},
+        {"op":"update_notes","slide_id":"steps","notes":"What to say here."}
+    ]);
+    // A page number states in a file what its layout gives it.
+    let added = |document: &Value| document["deck"]["slides"].as_array().unwrap()[1..].iter().map(|slide| {
+        let mut elements = slide["elements"].clone();
+        for element in elements.as_array_mut().unwrap().iter_mut().filter(|element| element["id"].as_str().unwrap().ends_with("-page")) { element["format"]["paragraphs"] = Value::Null; }
+        elements
+    }).collect::<Vec<_>>();
+    let places = |document: &Value| added(document).iter().flat_map(|elements| elements.as_array().unwrap()).map(|element| (element["id"].clone(), element["type"].clone(), element["text"].clone(), frame(element).map(f64::round))).collect::<Vec<_>>();
+    let current = |document: &Value| document["parts"].as_array().unwrap().iter().map(|part| (part["slide_id"].clone(), part["element_id"].clone(), part["stale"].clone())).collect::<Vec<_>>();
+    // A date and a footer that are switched on for the deck are on each of its slides.
+    let dated = |preset| [("date", ""), ("footer", "Harbor office")].into_iter().fold(document(preset), |document, (kind, text)| {
+        let field = json!({"master_id":document["deck"]["design"]["masters"][0]["id"],"kind":kind,"reference_date":"2026-12-29","text":text});
+        run(json!({"op":"new_document","id":"pattern","deck":run(json!({"op":"set_design_field","deck":document["deck"],"field":field}))}))
+    });
+    let kinds = |document: &Value, at: usize| document["deck"]["slides"][at]["elements"].as_array().unwrap().iter().filter_map(|element| Some((element["format"]["placeholder"]["kind"].as_str()?.to_owned(), element["text"].clone()))).collect::<Vec<_>>();
+    for preset in [None, Some("trust"), Some("dynamic")] {
+        let new = with_slides(&dated(preset));
+        let expected = edit(&new, pages(""))["document"].clone();
+        for text in [("date", "12/29/2026"), ("footer", "Harbor office")] { assert!(kinds(&expected, 2).contains(&(text.0.into(), json!(text.1))), "{preset:?}"); }
+        for start in [with_slides(&reopened(&dated(preset))), reopened(&new)] {
+            let result = edit(&start, pages(""))["document"].clone();
+            for at in [1, 2] { assert_eq!((kinds(&result, at), kinds(&reopened(&result), at)), (kinds(&expected, at), kinds(&expected, at)), "{preset:?}, {at}"); }
+        }
+    }
+    for preset in [None, Some("trust"), Some("dynamic")] {
+        let new = with_slides(&document(preset));
+        let expected = edit(&new, pages(""))["document"].clone();
+        for (case, start) in [("a new slide", with_slides(&reopened(&document(preset)))), ("a slide of the file", reopened(&new))] {
+            let result = edit(&start, pages(""));
+            assert_eq!(added(&result["document"]), added(&expected), "{preset:?}, {case}");
+            assert!(!result["render_warnings"].to_string().contains("DESIGN_ARRANGEMENT_PLAIN"), "{preset:?}, {case}");
+            let undone = run(json!({"op":"undo_transaction","document":result["document"],"expected_revision":result["document"]["revision"],"receipt":result["receipt"]}));
+            assert_eq!(undone["document"]["hash"], start["hash"], "{preset:?}, {case}");
+            let again = reopened(&result["document"]);
+            assert_eq!((places(&again), current(&again)), (places(&expected), vec![(json!("steps"), json!("s-primary"), json!(false))]), "{preset:?}, {case}");
+            assert_eq!(again["deck"]["slides"][2]["notes"], "What to say here.");
+            let spec = again["parts"][0]["spec"].clone();
+            edit(&again, json!([{"op":"update_part","slide_id":"steps","id":"s-primary","spec":spec}]));
+            // Every page is taken off and made again, with the same names.
+            let names = |at: usize| again["deck"]["slides"][at]["elements"].as_array().unwrap().iter().map(|element| element["id"].clone()).collect::<Value>();
+            let bare = edit(&again, json!([{"op":"remove_elements","slide_id":"figures","ids":names(1)},{"op":"remove_elements","slide_id":"steps","ids":names(2)}]))["document"].clone();
+            let second = edit(&bare, pages(" again"))["document"].clone();
+            let read = reopened(&second);
+            assert_eq!((places(&read), current(&read)), (places(&second), current(&again)), "{preset:?}, {case}, again");
+        }
+    }
+}

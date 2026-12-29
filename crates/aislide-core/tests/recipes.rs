@@ -616,7 +616,7 @@ fn recipes_reject_missing_conditions_duplicate_ids_stale_design_and_nonempty_tar
     assert!(prepared.operations(&changed, "slide-1", "recipe").unwrap_err().to_string().contains("design changed"));
     let result = apply(&document, &input, "visual-left");
     let populated: Document = serde_json::from_value(result["document"].clone()).unwrap();
-    assert!(prepared.operations(&populated.deck, "slide-1", "recipe").unwrap_err().to_string().contains("new empty slide"));
+    assert!(prepared.operations(&populated.deck, "slide-1", "recipe").unwrap_err().to_string().contains("composed on an empty slide"));
     let mut too_long = input.clone(); too_long.takeaway = "long ".repeat(100);
     assert!(recipes::prepare(&document.deck, &too_long, "visual-left").is_err());
     assert!(serde_json::from_value::<RecipeInput>(json!({"version": 1, "unexpected": true})).is_err());

@@ -1252,7 +1252,7 @@ fn a_slide_with_nothing_but_the_fields_of_its_deck_is_an_empty_one() {
         assert_eq!(shown(1), [("date", "12/26/2026"), ("footer", "Harbor office"), ("slide_number", "2")].map(|(kind, words)| (kind.to_owned(), words.to_owned())), "{design:?}");
         assert_eq!(shown(2), [("date".to_owned(), "12/26/2026".to_owned())], "{design:?}");
     }
-    // What somebody has moved, written or added is content, and it is never replaced.
+    // What somebody has moved or added is content, and it is never replaced. A footer in its place keeps the words that it has.
     let dated = with_fields(&document(Some("public")), orders[0]);
     let first = &dated["deck"]["slides"][0];
     let at = |kind: &str| elements(first).iter().position(|element| element["format"]["placeholder"]["kind"] == kind).unwrap();
@@ -1260,9 +1260,13 @@ fn a_slide_with_nothing_but_the_fields_of_its_deck_is_an_empty_one() {
     let moved = own(&|elements| { elements[at("date")]["x"] = json!(300.0); elements[at("date")]["format"]["inherit_layout"] = json!(false); });
     let written = own(&|elements| { elements[at("footer")]["text"] = json!("Valley office"); elements[at("footer")]["format"]["paragraphs"] = json!([]); });
     let added = own(&|elements| { let mut text = elements[at("footer")].clone(); (text["id"], text["format"]) = (json!("own"), json!({})); elements.as_array_mut().unwrap().push(text); });
-    for (case, document) in [("moved", moved), ("written", written), ("added", added)] {
+    for (case, document) in [(at("date"), moved), (elements(first).len(), added)] {
         let error = compose(&document, &pattern).unwrap_err();
-        assert!(error.contains("requires a new empty slide"), "{case}: {error}");
+        assert!(error.contains(&format!("slide slide-1 holds {};", document["deck"]["slides"][0]["elements"][case]["id"].as_str().unwrap())), "{error}");
+    }
+    for spec in [&blocks, &pattern] {
+        let shown: Vec<_> = fields(slide(&compose(&written, spec).unwrap())).into_iter().map(|(kind, words, _)| (kind.to_owned(), words.to_owned())).collect();
+        assert_eq!(shown, [("date", "12/26/2026"), ("footer", "Valley office"), ("slide_number", "1")].map(|(kind, words)| (kind.to_owned(), words.to_owned())), "{spec}");
     }
 }
 

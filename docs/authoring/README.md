@@ -311,7 +311,7 @@ The SDK equivalents are `client.bestPracticeProfiles()`, `client.bestPracticeGui
 
 ### 余白と単一入力の本文
 
-新規の空スライドには、次の `compose_slide` バッチ操作も使えます。生成文書に限定され、既存の原本・要素は置き換えません。`style` を全ページで再利用でき、図形の座標や書式を繰り返し指定する必要を減らします。
+空のスライドには、次の `compose_slide` バッチ操作も使えます。新規の資料でも、開き直した PPTX やテンプレートから作った資料でも使え、既存の要素は置き換えません。`style` を全ページで再利用でき、図形の座標や書式を繰り返し指定する必要を減らします。
 
 ```json
 {

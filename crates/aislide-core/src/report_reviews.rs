@@ -37,7 +37,8 @@ pub(crate) fn drawn(document: &Document, report: &ReportInput, arrangement: Arra
         let mut compiled = crate::report::at_fixed_places(&report, crate::report::shell(&document.deck)).ok()?;
         // Its slides can have a date, a footer or a number that was switched on for the deck since.
         let slides = 0..compiled.deck.slides.len();
-        crate::fields::complete(&mut compiled.deck, slides, |_, template| crate::fields::shows(&document.deck, template), true).ok()?;
+        let shown = crate::fields::shown(&document.deck);
+        crate::fields::complete(&mut compiled.deck, slides, &[], |_, template| crate::fields::special(template).is_some_and(|placeholder| shown.contains(&placeholder.kind)), true).ok()?;
         Some(compiled)
     };
     let others = if fixed.is_empty() { None } else { at_fixed_places() };

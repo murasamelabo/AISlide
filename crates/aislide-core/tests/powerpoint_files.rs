@@ -129,3 +129,30 @@ fn the_files_name_nobody() {
         }
     }
 }
+
+/// PowerPoint writes the layouts of a design in its own way. A page that is composed there stands on them like those that were made before.
+#[test]
+fn a_page_is_composed_on_the_layouts_that_powerpoint_saved() {
+    for file in [SAVED, REARRANGED] {
+        let opened = open(file);
+        let document = &opened["document"];
+        let longer = run(json!({"op":"edit_slides","document":document,"expected_revision":document["revision"],"operations":[{"op":"insert","id":"page","title":"New"}]}))["document"].clone();
+        let spec = json!({"title":"次の手順","footer":"見本","pattern":{"id":"focus/full"},"slots":{"primary":{"kind":"steps","items":[{"label":"確認"},{"label":"承認"}]}}});
+        let result = run(json!({"op":"apply_operations","document":longer,"expected_revision":longer["revision"],"expected_hash":longer["hash"],"operations":[{"op":"compose_slide","slide_id":"page","id":"c","spec":spec}]}));
+        assert!(!result["render_warnings"].to_string().contains("DESIGN_ARRANGEMENT_PLAIN"), "{}", result["render_warnings"]);
+        let again = open(&export(&result["document"]));
+        let pages = again["document"]["deck"]["slides"].as_array().unwrap();
+        let [other, page] = ["s2-title", "c-title"].map(|title| pages.iter().find(|slide| slide["elements"][0]["id"] == title).unwrap());
+        for field in ["layout_id", "inherit_background", "hide_master_graphics"] { assert_eq!(page[field], other[field], "{field}"); }
+        for field in ["x", "y", "width", "height", "font_size", "color"] { assert_eq!(page["elements"][0][field], other["elements"][0][field], "{field}"); }
+        // The design tokens and the layout patterns describe this page.
+        let tokens = run(json!({"op":"design_tokens","deck":document["deck"]}));
+        let slot = run(json!({"op":"resolve_layout_pattern","pattern_id":"focus/full","design":document["deck"]["design"]}))["slots"][0]["frame"].clone();
+        let part = page["elements"].as_array().unwrap().iter().find(|element| element["id"] == "c-primary").unwrap();
+        for field in ["x", "y", "width", "height"] {
+            assert_eq!(page["elements"][0][field].as_f64().map(f64::round), tokens["frames"]["title"][field].as_f64().map(f64::round), "{field}");
+            assert_eq!(part[field].as_f64().map(f64::round), slot[field].as_f64(), "{field}");
+        }
+        assert!(again["document"]["parts"].as_array().unwrap().iter().all(|part| part["stale"] == false));
+    }
+}

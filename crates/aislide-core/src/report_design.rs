@@ -820,10 +820,10 @@ fn connected(graph: &ReportGraph) -> GraphLayoutInput {
 pub(crate) fn compile_in(report: &ReportInput, deck: Deck, plain: bool) -> Result<CompiledReport> {
     crate::report::validate_header(report)?;
     let tokens = crate::design_tokens::resolve(&deck)?;
-    let Some(own) = crate::design_tokens::of_edited(&deck, &tokens) else { return arrange(report, deck, &tokens, None).map_err(together); };
-    if plain { return arrange(report, deck, &tokens, None).map_err(together); }
-    // The plain arrangement has room for texts that have none in the layouts as somebody has changed them. A report that is wrong is wrong there too, and only that has to be changed.
-    arrange(report, deck.clone(), &own, None).or_else(|errors| arrange(report, deck, &tokens, Some(&errors.iter().map(reason).collect::<Vec<_>>().join("; ")))).map_err(together)
+    let Some(fallback) = tokens.fallback(&deck) else { return arrange(report, deck, &tokens, None).map_err(together); };
+    if plain { return arrange(report, deck, &fallback, None).map_err(together); }
+    // A report that is wrong is wrong there too, and only that has to be changed.
+    arrange(report, deck.clone(), &tokens, None).or_else(|errors| arrange(report, deck, &fallback, Some(&errors.iter().map(reason).collect::<Vec<_>>().join("; ")))).map_err(together)
 }
 
 /// Sets every section of the report with these tokens, or says everything that keeps it from that. `reason` says why the arrangement of the design could not be had.

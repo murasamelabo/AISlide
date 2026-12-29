@@ -570,32 +570,30 @@ pub(crate) fn chosen(layout: &crate::design::SlideLayout, template: &crate::mode
 
 fn has_kind(elements: &[crate::model::Element], kind: crate::model::PlaceholderKind) -> bool { elements.iter().any(|element| special(element).is_some_and(|other| other.kind == kind)) }
 
-/// Whether a slide of the deck shows a date, a footer or a number of the kind of this one.
-pub(crate) fn shows(deck: &crate::model::Deck, template: &crate::model::Element) -> bool {
-    special(template).is_some_and(|placeholder| deck.slides.iter().any(|slide| has_kind(&slide.elements, placeholder.kind)))
+/// Which of the date, the footer and the number the slides of a deck show.
+pub(crate) fn shown(deck: &crate::model::Deck) -> Vec<crate::model::PlaceholderKind> { ORDER.into_iter().filter(|kind| deck.slides.iter().any(|slide| has_kind(&slide.elements, *kind))).collect() }
+
+/// Whether a slide that is made anew has this date, footer or number of its layout: it is switched on for the deck, or the slides choose for themselves and one of them has it.
+pub(crate) fn given(shown: &[crate::model::PlaceholderKind], layout: &crate::design::SlideLayout, template: &crate::model::Element) -> bool {
+    !chosen(layout, template) || special(template).is_some_and(|placeholder| shown.contains(&placeholder.kind))
 }
 
-/// Takes the date, the footer and the number off a slide that has nothing else on it, and tells of which kinds they were. A new slide has them as soon as they are switched
-/// on for the deck, and is an empty one all the same. `None` is for a slide with something of its own, which stays as it is. That can also be one of the three, if somebody
-/// has moved it, or given it another look or other words than the layout has.
-pub(crate) fn emptied(slide: &mut crate::model::Slide, design: Option<&crate::design::Design>) -> Option<Vec<crate::model::PlaceholderKind>> {
+/// Takes off a slide without content what it has from its layout, and answers with the date, the footer and the number among that, for `complete`. A new slide has them where
+/// they are switched on for the deck or the slide beside it has them, and placeholders without words from PowerPoint, and is an empty one all the same. `Err` names what a slide has
+/// of its own, and then it stays as it is. That can also be one of the three, if somebody has moved it or given it another look.
+pub(crate) fn emptied(slide: &mut crate::model::Slide, design: Option<&crate::design::Design>) -> std::result::Result<Vec<crate::model::Element>, Vec<String>> {
     use crate::model::Element;
     let layout = design.and_then(|design| design.layout_or_first(slide.layout_id.as_deref()));
-    let said = |element: &Element| {
-        let Element::Text { text, format, .. } = element else { return None; };
-        let mut paragraphs = format.paragraphs.clone();
-        for run in paragraphs.iter_mut().flat_map(|paragraph| &mut paragraph.runs) { if let Some(field) = &mut run.field { field.id.clear(); run.text.clear(); } }
-        Some((Some(text.clone()).filter(|_| !has_fields(element)), paragraphs))
+    let own = |element: &&Element| {
+        let Some(placeholder) = special(element) else { return !matches!(element, Element::Text { text, format, .. } if text.trim().is_empty() && format.placeholder.is_some()); };
+        let template = layout.and_then(|layout| layout.elements.iter().find(|template| special(template) == Some(placeholder)));
+        !template.is_some_and(|template| follows(element) || Place::of(element) == Place::of(template) && element.visual() == template.visual())
     };
-    let given = |element: &Element| {
-        let placeholder = special(element)?;
-        let template = layout?.elements.iter().find(|template| special(template) == Some(placeholder))?;
-        let same = follows(element) || Place::of(element) == Place::of(template) && element.visual() == template.visual();
-        (same && said(element) == said(template)).then_some(placeholder.kind)
-    };
-    let kinds = slide.elements.iter().map(given).collect::<Option<Vec<_>>>()?;
-    if !kinds.is_empty() { slide.elements.clear(); crate::review::forget_removed(slide); }
-    Some(kinds)
+    let content: Vec<_> = slide.elements.iter().filter(own).map(|element| element.bounds().0.to_owned()).collect();
+    if !content.is_empty() { return Err(content); }
+    let taken = std::mem::take(&mut slide.elements);
+    if !taken.is_empty() { crate::review::forget_removed(slide); }
+    Ok(taken.into_iter().filter(|element| special(element).is_some()).collect())
 }
 
 /// The date, the footer and the number that a new slide starts with: those of the slide before it, or of the next one for the first slide. A
@@ -760,19 +758,31 @@ impl<'a> Puts<'a> {
 }
 
 /// Puts on slides that were made anew what the others have from their layouts since it was switched on for the deck: a date, a footer and a number, each where the slide shows
-/// none and it is `wanted`. Unless they may be `crowded`, one whose words would lie on something of the slide is left out.
-pub(crate) fn complete(deck: &mut crate::model::Deck, slides: std::ops::Range<usize>, wanted: impl Fn(&crate::design::SlideLayout, &crate::model::Element) -> bool, crowded: bool) -> Result<()> {
+/// none and it is `wanted`. Those that a slide `had` come back as they were, in their places on its layout. Unless they may be `crowded`, one whose words would lie on something of the slide is left out.
+pub(crate) fn complete(deck: &mut crate::model::Deck, slides: std::ops::Range<usize>, had: &[crate::model::Element], wanted: impl Fn(&crate::design::SlideLayout, &crate::model::Element) -> bool, crowded: bool) -> Result<()> {
     use crate::model::Element;
     let Some(design) = &deck.design else { return Ok(()); };
     let mut puts = Puts::new(design, deck.width, deck.height);
     for index in slides {
         let slide = &mut deck.slides[index];
         let Some(layout) = design.layout_or_first(slide.layout_id.as_deref()) else { continue; };
-        let shown = |template: &&Element| !offered(template) && !matches!(template, Element::Text { text, .. } if text.is_empty()) && wanted(layout, template);
-        let mut missing: Vec<&Element> = ORDER.into_iter().filter(|kind| !has_kind(&slide.elements, *kind)).filter_map(|kind| furniture(&layout.elements, kind).filter(shown)).collect();
+        let words = |element: &&Element| matches!(element, Element::Text { text, .. } if !text.trim().is_empty());
+        let had = |kind| had.iter().filter(words).find(|element| special(element).is_some_and(|own| own.kind == kind));
+        // A composition has given the footer the words of its layout.
+        for element in &mut slide.elements {
+            let (Some(own), Some(template)) = (special(element).and_then(|placeholder| had(placeholder.kind)), special(element).and_then(|placeholder| furniture(&layout.elements, placeholder.kind))) else { continue; };
+            if let (Element::Text { text, format, .. }, Element::Text { text: words, format: own, .. }, Element::Text { text: given, .. }) = (element, own, template) {
+                if text == given && text != words { text.clone_from(words); format.paragraphs.clone_from(&own.paragraphs); }
+            }
+        }
+        let made = |template: &Element| match had(special(template)?.kind) {
+            Some(own) => Some(crate::design::inherit(own, template)),
+            None => Some(template).filter(|_| !offered(template) && wanted(layout, template)).filter(words).map(|template| instantiate(template, &format!("slide:{}", slide.id), index + 1)),
+        };
+        let mut missing: Vec<Element> = ORDER.into_iter().filter(|kind| !has_kind(&slide.elements, *kind)).filter_map(|kind| furniture(&layout.elements, kind).and_then(made)).collect();
         let (first, brought) = (slide.elements.len(), kept(slide));
         loop {
-            for template in &missing { let added = instantiate(template, &format!("slide:{}", slide.id), index + 1); put(slide, added, template)?; }
+            for made in &missing { put(slide, made.clone(), made)?; }
             puts.settle(slide, layout);
             let theme = crate::design::master_theme(design, &layout.master_id);
             let Some(at) = (first..slide.elements.len()).find(|at| !crowded && !clear(slide, *at, theme, puts.page.1)) else { break; };

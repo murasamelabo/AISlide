@@ -1954,7 +1954,7 @@ test('design tokens and pattern composition share one preset scale through the S
   assert.deepEqual([number.text, number.format.placeholder.kind, number.format.paragraphs[0].runs[0].field.kind], ['1', 'slide_number', 'slidenum']);
   assert.equal(title.format.paragraphs, undefined, 'a text that states no language is Japanese in the file');
   assert.equal(slide.elements.find((element) => element.id === 'pillars-column-3').format.paragraphs[0].runs[0].style.language, 'en-US');
-  await assert.rejects(() => session.composeSlide('slide-1', { id: 'again', spec: { title: 'Again', pattern: { id: 'focus/statement' }, slots: { statement: { kind: 'statement', text: 'Synthetic' } } } }), /new empty slide/);
+  await assert.rejects(() => session.composeSlide('slide-1', { id: 'again', spec: { title: 'Again', pattern: { id: 'focus/statement' }, slots: { statement: { kind: 'statement', text: 'Synthetic' } } } }), /composed on an empty slide/);
   await session.undo();
   assert.equal(session.document.deck.slides[0].elements.length, 0);
 });

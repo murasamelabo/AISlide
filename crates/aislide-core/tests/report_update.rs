@@ -1009,3 +1009,17 @@ fn a_correction_without_room_is_named() {
         place(&saves(&output["document"]), "s1", "Rent goes up.");
     }
 }
+
+/// A page that is composed beside the report belongs to nobody but its author: a changed report leaves it as it is, in an opened file too.
+#[test]
+fn a_composed_page_stays_when_the_report_changes() {
+    for (name, document) in all(&pages(&["First", "Second"])) {
+        let longer = run(json!({"op": "edit_slides", "document": document, "expected_revision": document["revision"], "operations": [{"op": "insert", "id": "own", "after": ids(&document)[0], "title": "Own"}]}))["document"].clone();
+        let spec = json!({"title": "A page of its own", "pattern": {"id": "focus/full"}, "slots": {"primary": {"kind": "steps", "items": [{"label": "Ask"}, {"label": "Check"}]}}});
+        let composed = run(json!({"op": "apply_operations", "document": longer, "expected_revision": longer["revision"], "expected_hash": longer["hash"], "operations": [{"op": "compose_slide", "slide_id": "own", "id": "c", "spec": spec}]}))["document"].clone();
+        let changed = update(&composed, |report| report["sections"][1]["title"] = json!("Another title"));
+        assert_eq!(slides(&changed["document"])[1], slides(&composed)[1], "{name}");
+        let read = open(&save(&changed["document"]));
+        assert_eq!((ids(&read), &read["parts"][0]["stale"]), (ids(&composed), &json!(false)), "{name}");
+    }
+}

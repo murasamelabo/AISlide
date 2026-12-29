@@ -239,10 +239,12 @@ fn composition_blocks_keep_padding_fonts_and_content_and_reject_overflow() {
         execute_request(json!({"op":"open_presentation","id":"blocks-reopened","base64":exported["base64"]})).unwrap();
     }
     let operation = json!({"op":"compose_slide","slide_id":"slide-1","id":"blocked","spec":{"title":"Synthetic","blocks":[{"kind":"callout","text":"Note"}]}});
-    reject_atomic(&populated(), operation.clone(), "new empty slide");
+    reject_atomic(&populated(), operation.clone(), "composed on an empty slide");
     let exported = execute_request(json!({"op":"export_presentation","document":before})).unwrap();
     let native = execute_request(json!({"op":"open_presentation","id":"native-blank","base64":exported["base64"]})).unwrap()["document"].clone();
-    reject_atomic(&native, operation.clone(), "new empty slide");
+    let composed = execute_request(request(&native, json!([operation]))).unwrap();
+    assert_managed_history(&native, &composed);
+    reject_atomic(&composed["document"], operation.clone(), "composed on an empty slide");
     let mut overflow = operation.clone(); overflow["spec"]["title"] = json!("W".repeat(120));
     reject_atomic(&before, overflow, "overflows");
     let mut invalid = operation; invalid["spec"]["style"] = json!({"padding":500});

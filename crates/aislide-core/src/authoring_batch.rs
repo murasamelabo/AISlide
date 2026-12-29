@@ -275,7 +275,7 @@ fn apply(
     let opened = native_guard.second_reading();
     match operation {
         Operation::ComposeSlide { id, spec, .. } => {
-            crate::composition::compose(deck, parts, slide_id, id, spec, native_guard)?;
+            if crate::composition::compose(deck, parts, slide_id, id, spec, native_guard)? { said.notices.push(crate::composition::plain_notice(index, deck)); }
             said.diagrams.extend(spec.diagram_ids(id).into_iter().map(|element_id| (slide_id.clone(), element_id)));
         }
         Operation::AddElements { elements, .. } => {
@@ -540,9 +540,6 @@ pub(crate) fn apply_operations_verified(verified: document::Verified<'_>, expect
     let mut caption = crate::chart_style::Caption::default();
     let _asked = crate::chart_style::Asked::note(named_charts(operations));
     for (index, operation) in operations.iter().enumerate() {
-        if matches!(operation, Operation::ComposeSlide { .. }) && document.origin.is_some() {
-            return Err(Error::Unsupported("compose_slide requires a new empty slide in a generated document; use explicit edits for imported presentations".into()));
-        }
         let context = match operation {
             Operation::SetRichText { slide_id, id, .. } => format!("operation {}, slide_id {slide_id}, element {id}", index + 1),
             _ => format!("operation {}", index + 1),
