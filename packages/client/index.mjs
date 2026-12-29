@@ -88,6 +88,20 @@ export function slideDesign(design, slide) {
   return { layout, master, theme: master?.theme ?? design?.theme, background: inherited ?? slide?.background };
 }
 
+// The beginning of a text for a summary.
+function excerpt(text) {
+  const characters = Array.from(text);
+  return characters.length ? { text_preview: characters.slice(0, 160).join(''), text_truncated: characters.length > 160 } : {};
+}
+
+// The comments of a slide as a summary lists them, each thread before its replies: the modern ones and those that a file holds in the old form.
+function slideComments(review) {
+  const { comments = [], modern_threads } = review ?? {};
+  const words = body => body.map(({ runs }) => runs.map(({ text }) => text).join('')).join('\n');
+  const modern = (modern_threads ?? []).flatMap(thread => [thread, ...thread.replies].map(({ id, author, status, body }) => ({ id, format: 'modern', parent_id: id === thread.id ? null : thread.id, author: author.name, status, ...excerpt(words(body)) })));
+  return [...modern, ...comments.map(({ id, parent_id = null, author, resolved, text }) => ({ id, format: 'legacy', parent_id, author, status: resolved ? 'resolved' : 'active', ...excerpt(text) }))];
+}
+
 export class AislideClient {
   #transport;
   #profile;
@@ -297,7 +311,8 @@ export class DocumentSession {
       capacity_profile: this.#profile, can_undo: this.canUndo, can_redo: this.canRedo, busy: this.#busy,
       masters: (deck.design?.masters ?? []).map(({ id, name }) => ({ id, name })),
       layouts: (deck.design?.layouts ?? []).map(({ id, name, master_id, source_id }) => ({ id, name, master_id, ...(source_id === undefined ? {} : { source_id }) })) };
-    if (slideId === undefined) return { ...summary, slides: deck.slides.slice(offset, offset + limit).map(slide => ({ id: slide.id, title: slide.title, element_count: slide.elements.length, has_notes: Boolean(slide.notes) })),
+    if (slideId === undefined) return { ...summary, slides: deck.slides.slice(offset, offset + limit).map(slide => ({ id: slide.id, title: slide.title, element_count: slide.elements.length, has_notes: Boolean(slide.notes),
+      open_comments: slideComments(slide.review).filter(({ parent_id, status }) => parent_id === null && status === 'active').length })),
       next_offset: limit > 0 && offset + limit < deck.slides.length ? offset + limit : null };
     const slide = deck.slides.find(value => value.id === slideId);
     if (!slide) throw new Error('Unknown slide ID');
@@ -307,15 +322,16 @@ export class DocumentSession {
     while (stack.length > 0) {
       const { element, parent_id } = stack.pop();
       if (count >= offset && elements.length < limit) {
-        const text = typeof element.text === 'string' ? Array.from(element.text) : [];
         elements.push({ id: element.id, type: element.type, parent_id, frame: { x: element.x, y: element.y, width: element.width, height: element.height },
-          ...(text.length ? { text_preview: text.slice(0, 160).join(''), text_truncated: text.length > 160 } : {}),
+          ...excerpt(typeof element.text === 'string' ? element.text : ''),
           ...(element.type === 'group' ? { child_count: element.children.length } : {}) });
       }
       count += 1;
       if (element.type === 'group') for (let index = element.children.length - 1; index >= 0; index -= 1) stack.push({ element: element.children[index], parent_id: element.id });
     }
-    return { ...summary, slides: [], slide_id: slide.id, element_count: count, elements, next_offset: limit > 0 && offset + limit < count ? offset + limit : null };
+    const comments = slideComments(slide.review);
+    return { ...summary, slides: [], slide_id: slide.id, element_count: count, elements, comment_count: comments.length, comments: comments.slice(offset, offset + limit),
+      next_offset: limit > 0 && offset + limit < Math.max(count, comments.length) ? offset + limit : null };
   }
 
   // A history keeps at most 30 receipts and 4 MiB of JSON: its brackets, its receipts and a comma between each two of them. The size

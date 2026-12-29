@@ -41,10 +41,10 @@ export class McpAssets {
     return { scope: 'process_asset_registry', asset_count: this.#assets.size, asset_limit: assetLimit, remaining_assets: assetLimit - this.#assets.size,
       raw_byte_length: this.#bytes, raw_byte_limit: rawByteLimit, remaining_raw_bytes: rawByteLimit - this.#bytes, document_budgets_included: false };
   }
-  list() { return { root_count: this.#roots.length, byte_length: this.#bytes, assets: [...this.#assets.values()].map(metadata), usage: this.usage() }; }
+  list() { return { root_count: this.#roots.length, assets: [...this.#assets.values()].map(metadata), usage: this.usage() }; }
   get(id) {
     const asset = this.#assets.get(id);
-    if (!asset) throw new Error('Unknown asset handle; use list_assets');
+    if (!asset) throw new Error('Unknown asset handle; get_deck_summary lists the registered assets');
     return asset;
   }
   close(id) {
@@ -127,7 +127,7 @@ export class McpAssets {
       prepared.push({ bytes, format, name: `${asset.name}.prepared.${format}`, width: image.width, height: image.height });
     }
     signal?.throwIfAborted();
-    if (this.#version !== version) throw new Error('Asset registry changed during preparation; inspect list_assets before retrying');
+    if (this.#version !== version) throw new Error('Asset registry changed during preparation; read get_deck_summary before retrying');
     const retained = this.retainMany(prepared);
     return { assets: retained.map((asset, index) => ({ ...asset, source_asset_id: requests[index].asset.asset_id })), usage: this.usage() };
   }
@@ -158,7 +158,7 @@ export class McpAssets {
       }
     }
     signal?.throwIfAborted();
-    if (this.#version !== version) throw new Error('Asset registry changed during registration; inspect list_assets before retrying');
+    if (this.#version !== version) throw new Error('Asset registry changed during registration; read get_deck_summary before retrying');
     this.#commit(state);
     return { assets: result, usage: this.usage() };
   }

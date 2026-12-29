@@ -149,7 +149,7 @@ test('reference workflow uses real MCP core, Undo and PPTX/PDF delivery', { time
     assert.match(xml, /https:\/\/learn\.microsoft\.com\/azure\//);
     assert.doesNotMatch(xml, /DO_NOT_PUBLISH/);
     assert.equal((await readFile(pdf.path)).subarray(0, 5).toString(), '%PDF-');
-    const checked = await call('preflight_presentation', { deck_id: created.deck_id, options: { page_indices: [0, 1] } });
+    const { layout: checked } = await call('preflight_presentation', { deck_id: created.deck_id, options: { page_indices: [0, 1] } });
     assert.ok(!checked.findings.some(finding => ['TEXT_OVERFLOW', 'TEXT_OVERLAP', 'OFF_SLIDE', 'SOURCE_URL_NOT_VISIBLE', 'REFERENCE_COLLISION'].includes(finding.code)), JSON.stringify(checked.findings));
     const undone = await call('undo', { deck_id: created.deck_id });
     assert.equal(undone.hash, created.hash);
@@ -205,7 +205,7 @@ test('appendix-only publication explicitly handles a dense slide through real MC
     assert.doesNotMatch(appendix, /Private source title|Private speaker note|DO_NOT_PUBLISH|Unapproved source/);
     assert.match(strFromU8(parts['ppt/slides/_rels/slide2.xml.rels']), /https:\/\/learn\.microsoft\.com\/azure\//);
     assert.equal((await readFile(pdf.path)).subarray(0, 5).toString(), '%PDF-');
-    const checked = await call('preflight_presentation', { deck_id: original.deck_id, options: { page_indices: [0, 1] } });
+    const { layout: checked } = await call('preflight_presentation', { deck_id: original.deck_id, options: { page_indices: [0, 1] } });
     assert.ok(!checked.findings.some(finding => ['TEXT_OVERFLOW', 'SOURCE_URL_NOT_VISIBLE', 'REFERENCE_COLLISION'].includes(finding.code)), JSON.stringify(checked.findings));
     const undone = await call('undo', { deck_id: original.deck_id });
     assert.equal(undone.hash, original.hash);

@@ -278,7 +278,7 @@ pub(crate) fn set_accessibility_on_slide(slide: &mut crate::model::Slide, elemen
 }
 
 /// A description that a client writes is the user's. `generated` marks a description that the core wrote itself, which an update of
-/// its part may write again from the new definition (`update_part`). A client may send the mark back, as in a deck read with `get_deck`,
+/// its part may write again from the new definition (`update_part`). A client may send the mark back, as in a deck read with `get_document`,
 /// but it stays only on a description that the write leaves exactly as it was, at the same element of the same slide. So a description
 /// that a client writes or changes keeps its text through `update_part`, and a client cannot mark its own text as the core's.
 fn settle_generated(current: Option<&ElementAccessibility>, metadata: &mut ElementAccessibility) {
@@ -291,7 +291,7 @@ pub(crate) fn set_client_accessibility_on_slide(slide: &mut crate::model::Slide,
     set_accessibility_on_slide(slide, element_id, metadata)
 }
 
-/// The descriptions in a deck that a client transaction wrote (the `transaction` request: Studio, the SDK, and MCP `replace_deck` and
+/// The descriptions in a deck that a client transaction wrote (the `transaction` request: Studio, the SDK, and MCP
 /// `apply_transaction`), against the deck before it (see `settle_generated`).
 pub(crate) fn settle_client_accessibility(previous: &crate::model::Deck, next: &mut crate::model::Deck) {
     let before: BTreeMap<&str, &SlideReview> = previous.slides.iter().filter_map(|slide| Some((slide.id.as_str(), slide.review.as_ref()?))).collect();

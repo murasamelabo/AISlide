@@ -10,7 +10,7 @@ import type { MasterSourceInput, MasterSourceInspection, MasterImportInput, Mast
 import type { AuthoringOperation, Frame, Crop, ConnectorSettings, PictureInput, RunStyle, ShapeAdjustment, SlideImportInput } from './types'
 import type { AuthoringCapabilities, SearchOptions, TextSearchResult, TextReplaceOptions, FormatTextInput, ReplaceTextContentInput, UpdateParagraphsInput, CanvasResizeInput, TemplateKind, TemplateInput, TemplateExport, ImageEditInput, EditedImage, ApplyImageEditInput, EditTableInput, SelectionOperation, ElementBundle, SelectionEditResult } from './types'
 export * from './types'
-import type { FormatTextElementInput, ReplaceElementTextInput, CommentInput, ModernCommentOperation, TableHeaders, ElementAccessibility, ReadingOrderResult, AccessibilityReport, DocumentInspection, CleanCopyOptions, CleanCopyExport } from './types'
+import type { FormatTextElementInput, ReplaceElementTextInput, CommentInput, ModernCommentOperation, ModernCommentStatus, TableHeaders, ElementAccessibility, ReadingOrderResult, AccessibilityReport, DocumentInspection, CleanCopyOptions, CleanCopyExport } from './types'
 import type { SetTableCellTextInput, EditVectorInput, CombineShapesInput } from './types'
 import type { EmbedFontInput, FontInfo, FontInspection, NativeFontInspection } from './types'
 import type { DictionaryImport, ProofingDictionary, ProofTextInput, ProofResult, FormatSnapshot, CopyFormatInput, ApplyFormatInput } from './types'
@@ -44,11 +44,15 @@ export type RecipePreviewOptions = RequestOptions & { maxDimension?: number }
 export type SessionSummary = {
   document_id: string; revision: number; hash: string; title: string; width: number; height: number; slide_count: number
   capacity_profile: CapacityProfile; can_undo: boolean; can_redo: boolean; busy: boolean; next_offset: number | null
-  slides: { id: string; title: string; element_count: number; has_notes: boolean }[]
+  /** `open_comments` counts the threads that are active, without their replies. */
+  slides: { id: string; title: string; element_count: number; has_notes: boolean; open_comments: number }[]
   masters: { id: string; name: string }[]
   layouts: { id: string; name: string; master_id: string; source_id?: string }[]
   slide_id?: string; element_count?: number
   elements?: { id: string; type: Element['type']; parent_id: string | null; frame: Frame; text_preview?: string; text_truncated?: boolean; child_count?: number }[]
+  /** The comments of the slide `slideId`, each thread before its replies; `offset` and `limit` page them as they page the elements. */
+  comment_count?: number
+  comments?: { id: string; format: 'modern' | 'legacy'; parent_id: string | null; author: string; status: ModernCommentStatus; text_preview?: string; text_truncated?: boolean }[]
 }
 /** A new report as a session, and what the compiler has to say about it. */
 export type CreatedReport = { session: DocumentSession; issues: Issue[] }

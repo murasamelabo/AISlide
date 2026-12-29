@@ -675,6 +675,23 @@ test('lightweight SDK summary is paginated, detached and excludes source and ima
   for (const options of [{ limit: 33 }, { limit: -1 }, { limit: 1.5 }, { offset: -1 }, { offset: Infinity }, { slideId: 'missing' }]) assert.throws(() => session.getSummary(options));
 });
 
+test('a summary counts the open comments of each slide and pages the comments of one slide beside its elements', () => {
+  const words = (...texts) => texts.map(text => ({ runs: [{ text: text.slice(0, 3) }, { text: text.slice(3) }] }));
+  const review = { comments: [{ id: 'old', author: 'A', text: 'First', timestamp: '' }, { id: 'answer', parent_id: 'old', author: 'B', text: 'x'.repeat(200), resolved: false }, { id: 'done', author: 'A', text: 'Done', resolved: true }],
+    modern_threads: [{ id: '{1}', author: { name: 'C' }, status: 'active', body: words('Line one', 'Line two'), replies: [{ id: '{2}', author: { name: 'D' }, status: 'active', body: [] }] }, { id: '{3}', author: { name: 'C' }, status: 'closed', body: words('Closed'), replies: [] }] };
+  const slide = (id, more) => ({ id, title: id, elements: [], notes: '', ...more });
+  const session = new DocumentSession(() => {}, { id: 'comments', revision: 0, hash: 'a'.repeat(64), deck: { title: '', width: 1280, height: 720, slides: [slide('s1', { review }), slide('s2'), slide('s3', { review: { modern_threads: null } })] } });
+  assert.deepEqual(session.getSummary().slides.map(({ open_comments }) => open_comments), [2, 0, 0]);
+  const { comments, comment_count, next_offset } = session.getSummary({ slideId: 's1' });
+  assert.deepEqual([comment_count, next_offset], [6, null]);
+  assert.deepEqual(comments.map(({ id, format, parent_id, author, status }) => [id, format, parent_id, author, status]), [['{1}', 'modern', null, 'C', 'active'], ['{2}', 'modern', '{1}', 'D', 'active'], ['{3}', 'modern', null, 'C', 'closed'],
+    ['old', 'legacy', null, 'A', 'active'], ['answer', 'legacy', 'old', 'B', 'active'], ['done', 'legacy', null, 'A', 'resolved']]);
+  assert.deepEqual([comments[0].text_preview, comments[1].text_preview, comments[4].text_preview.length, comments[4].text_truncated], ['Line one\nLine two', undefined, 160, true]);
+  const page = session.getSummary({ slideId: 's1', offset: 4, limit: 1 });
+  assert.deepEqual([page.comments.map(({ id }) => id), page.next_offset], [['answer'], 5]);
+  assert.deepEqual([session.getSummary({ slideId: 's2' }).comments, session.getSummary({ slideId: 's2' }).next_offset], [[], null]);
+});
+
 test('graph feedback SDK diagnostics follow accepted state without extra requests', async () => {
   const document = { id: 'graph-feedback', revision: 0, hash: 'a'.repeat(64), deck: { slides: [] } };
   const finding = { code: 'GRAPH_NODE_LABEL_WRAPPED', severity: 'info', graph_id: 'graph', entity_id: 'node', element_ids: ['graph-nt-node'], bounds: [0, 0, 100, 40], message: 'Label wraps.', slide_id: 'slide-1', lines: 2, font_size: 18 };

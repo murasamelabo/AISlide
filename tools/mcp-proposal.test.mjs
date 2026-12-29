@@ -73,7 +73,7 @@ test('proposal mode is opt-in, switches from the prompt and makes the tools that
   const off = await connect([], 'proposal-mode-off');
   try {
     const initial = await off.listed();
-    assert.equal(initial.length, 11, 'the initial surface is unchanged while the mode is off');
+    assert.equal(initial.length, 10, 'the initial surface is unchanged while the mode is off');
     for (const name of ['propose_presentation', 'accept_proposal', 'set_proposal_mode']) assert.equal(initial.includes(name), false, name);
     assert.doesNotMatch(off.client.getInstructions(), /[Pp]roposal/);
     const found = (await off.call('discover_tools', { query: 'proposal', limit: 20 })).tools.map(tool => tool.name);
@@ -98,20 +98,20 @@ test('proposal mode is opt-in, switches from the prompt and makes the tools that
     await off.settled();
     assert.equal(off.notifications(), 1);
     const whileOn = await off.listed();
-    assert.equal(whileOn.length, 14);
+    assert.equal(whileOn.length, 13);
     for (const name of ['propose_presentation', 'accept_proposal', 'set_proposal_mode']) assert.ok(whileOn.includes(name), name);
     assert.equal((await off.call('set_proposal_mode', { mode: 'on' })).changed, false);
     await off.settled();
     assert.equal(off.notifications(), 1, 'repeating the same mode is not a change');
 
     // On: every tool that starts a new deck is refused without a plan, before the core or a provider is asked.
-    const decks = (await off.call('list_decks')).decks.length;
+    const decks = (await off.call('get_deck_summary')).decks.length;
     for (const [name, input] of Object.entries(attempts)) {
       const message = await off.refusal(name, input);
       assert.match(message, new RegExp(`^Proposal mode is on: ${name} needs the plan_id`), name);
       assert.match(message, /propose_presentation.*accept_proposal.*set_proposal_mode with mode off/s, name);
     }
-    assert.equal((await off.call('list_decks')).decks.length, decks);
+    assert.equal((await off.call('get_deck_summary')).decks.length, decks);
     assert.match(await off.refusal('create_presentation', { title: 'Synthetic', plan_id: 'pl-0000000000000000' }), /^Unknown plan_id/);
     assert.equal((await off.call('create_presentation', { title: 'Synthetic planned deck 2', plan_id: plan.plan_id })).plan.plan_id, plan.plan_id);
 
@@ -126,7 +126,7 @@ test('proposal mode is opt-in, switches from the prompt and makes the tools that
     assert.deepEqual([turnedOff.proposal_mode, turnedOff.changed, turnedOff.source], ['off', true, 'prompt']);
     await off.settled();
     assert.equal(off.notifications(), 2);
-    assert.equal((await off.listed()).length, 11);
+    assert.equal((await off.listed()).length, 10);
     assert.ok((await off.call('create_presentation', { title: 'Synthetic direct deck 2' })).deck_id);
     for (const input of [{ mode: 'auto' }, { mode: 'ON' }, {}, { mode: 'on', extra: true }]) await off.refusal('set_proposal_mode', input);
   } finally { await off.client.close(); }
@@ -139,7 +139,7 @@ test('proposal mode is opt-in, switches from the prompt and makes the tools that
     const status = await on.call('set_proposal_mode', { mode: 'status' });
     assert.deepEqual([status.proposal_mode, status.startup, status.source], ['on', 'on', 'startup']);
     assert.match(await on.refusal('create_presentation', { title: 'Synthetic' }), /^Proposal mode is on/);
-    assert.deepEqual((await on.call('list_decks')).decks, []);
+    assert.deepEqual((await on.call('get_deck_summary')).decks, []);
     const declined = await on.call('set_proposal_mode', { mode: 'off' });
     assert.deepEqual([declined.proposal_mode, declined.changed, declined.startup, declined.source], ['off', true, 'on', 'prompt']);
     assert.ok((await on.call('create_presentation', { title: 'Synthetic' })).deck_id, 'the user can decline the mode in the prompt');
@@ -206,7 +206,7 @@ test('a proposal is named by its brief, the choice of the user becomes a plan, a
     assert.match(await session.refusal('accept_proposal', { proposal_id: proposal.proposal_id, outline_id: outline.id, confirmed_by_user: true }), /^Unknown proposal_id: the server keeps the 16 proposals made last/);
     assert.equal((await session.call('get_presentation_plan', { plan_id: plan.plan_id })).plan_hash, plan.plan_hash);
     assert.equal((await session.call('propose_presentation', { brief: explanation() })).proposal_id, proposal.proposal_id, 'proposing again brings it back under the same id');
-    assert.deepEqual((await session.call('list_decks')).decks, [], 'proposing and accepting never create a document');
+    assert.deepEqual((await session.call('get_deck_summary')).decks, [], 'proposing and accepting never create a document');
   } finally { await session.client.close(); }
 });
 
@@ -254,7 +254,7 @@ test('the calls that decide what may be built are not read-only, the brief count
       /which the plan cannot use\. It draws measured values, and point "share" has none at hand\. Set quantities to true on the point/);
     const plan = await session.call('accept_proposal', accept({ [slideOf('steps')]: 'text' }));
     assert.equal(plan.slides.find(slide => slide.point_id === 'steps').visual.kind, 'text');
-    assert.deepEqual((await session.call('list_decks')).decks, []);
+    assert.deepEqual((await session.call('get_deck_summary')).decks, []);
   } finally { await session.client.close(); }
 });
 
@@ -291,7 +291,7 @@ test('a guided input is compared with the plan, and a deck is created from the p
     assert.deepEqual([created.slides, created.profile_id, created.model_inference], [3, 'technical-explainer', false]);
     assert.deepEqual(created.plan, { plan_id: plan.plan_id, plan_hash: plan.plan_hash, outline_id: outline.id });
     assert.equal(created.plan_alignment.aligned, true);
-    assert.deepEqual((await session.call('get_deck', { deck_id: created.deck_id })).slides.map(slide => slide.id).length, 3);
+    assert.deepEqual((await session.call('get_document', { deck_id: created.deck_id })).deck.slides.map(slide => slide.id).length, 3);
     // A deck that differs from the plan is still the user's to accept: it is created and the difference is reported.
     const different = await session.call('create_guided_presentation', { input_id: differing.input_id, plan_id: plan.plan_id });
     assert.equal(different.plan_alignment.aligned, false);
@@ -328,7 +328,7 @@ test('with one place in the core and no waiting, the corrected call that follows
       const created = await session.call('create_guided_presentation', { input, plan_id: plan.plan_id });
       assert.deepEqual([created.slides, created.plan_alignment.aligned], [3, true]);
     }
-    assert.equal((await session.call('list_decks')).decks.length, 3, 'a refused creation keeps no deck');
+    assert.equal((await session.call('get_deck_summary')).decks.length, 3, 'a refused creation keeps no deck');
   } finally { await session.client.close(); }
 });
 
@@ -347,7 +347,7 @@ test('a validated guided input is stored, corrected by slide and created without
     // Creating from the id gives the deck that the input gives.
     const fromId = await session.call('create_guided_presentation', { input_id: review.input_id });
     const fromInput = await session.call('create_guided_presentation', { input });
-    const deck = async deck_id => (await session.call('get_deck', { deck_id }));
+    const deck = async deck_id => (await session.call('get_document', { deck_id })).deck;
     assert.deepEqual(await deck(fromId.deck_id), await deck(fromInput.deck_id));
     assert.deepEqual(fromId.validation, fromInput.validation);
     assert.match(await session.refusal('create_guided_presentation', { input, input_id: review.input_id }), /exactly one of input and input_id/);

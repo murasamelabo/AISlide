@@ -180,13 +180,13 @@ try {
   assert.equal(document.deck.slides.length, slides.length);
   assert.equal(document.parts.length, managedCount);
   assert.ok(document.parts.every(part => !part.stale));
-  const measured = await call('measure_layout', { deck_id });
+  const measured = (await call('preflight_presentation', { deck_id, checks: ['measurements'] })).measurements;
   assert.ok(!measured.measurements.some(measurement => measurement.overflow || measurement.missing_glyphs), 'Text layout must fit with available glyphs');
   const pages = slides.map((_slide, index) => index);
   const preflight = { findings: [] };
   for (let offset = 0; offset < pages.length; offset += 8) {
     const report = await call('preflight_presentation', { deck_id, options: { page_indices: pages.slice(offset, offset + 8), min_font_size: 11 } });
-    preflight.findings.push(...report.findings);
+    preflight.findings.push(...report.layout.findings);
   }
   const blocking = preflight.findings.filter(finding => ['TEXT_OVERFLOW', 'TEXT_CLIPPED', 'MISSING_GLYPHS', 'IMAGE_ASPECT_DISTORTED', 'CONTAINER_PADDING', 'OFF_SLIDE', 'TEXT_OVERLAP'].includes(finding.code));
   assert.deepEqual(blocking, [], 'Briefing geometry and text must pass blocking preflight checks');

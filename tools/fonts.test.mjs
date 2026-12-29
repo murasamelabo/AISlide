@@ -33,7 +33,7 @@ test('phase5 MCP accepts full CJK font bytes without raising the image schema an
     await call('embed_font', { deck_id, expected_revision: 0, base64, license_acknowledged: true });
     assert.equal((await call('list_fonts', { deck_id })).fonts[0].byte_length, 5766884);
     await call('undo', { deck_id });
-    const envelope = await call('get_session_recovery', { deck_id });
+    const envelope = await call('get_document', { deck_id, history: true });
     assert.equal(envelope.future.length, 0); assert.equal(envelope.history_boundary, 'history_limit');
   } finally { await client.close(); }
 });

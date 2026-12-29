@@ -288,11 +288,11 @@ try {
   assert.equal(original.subarray(0, 2).toString(), 'PK');
   const reopened = await call('open_pptx', { base64: original.toString('base64') });
   for (let index = 0; index < specs.length; index++) {
-    const graph = await call('get_graph', { deck_id: reopened.deck_id, slide_id: created.slide_ids[index], id: `graph-${index + 1}` });
+    const graph = await call('get_document', { deck_id: reopened.deck_id, slide_id: created.slide_ids[index], id: `graph-${index + 1}` });
     assert.equal(graph.stale, false);
-    assert.equal(graph.spec.nodes.length, specs[index].nodes.length);
-    if (withIcons) assert.deepEqual(graph.spec.nodes.map((node) => node.icon), specs[index].nodes.map((node) => node.icon));
-    if (withCloudIcons) assertAuthored(graph.spec, specs[index]);
+    assert.equal(graph.spec.data.graph.nodes.length, specs[index].nodes.length);
+    if (withIcons) assert.deepEqual(graph.spec.data.graph.nodes.map((node) => node.icon), specs[index].nodes.map((node) => node.icon));
+    if (withCloudIcons) assertAuthored(graph.spec.data.graph, specs[index]);
   }
   const reopenedGeometry = withCloudIcons ? inspectCloudDocument(await call('get_document', { deck_id: reopened.deck_id }), specs) : undefined;
   const operations = [{ op: 'move', ids: [specs[0].nodes[0].id], dx: 24, dy: 16 }];
@@ -300,24 +300,24 @@ try {
   const editStarted = performance.now();
   await call('apply_graph', { deck_id: reopened.deck_id, expected_revision: 0, slide_id: created.slide_ids[0], id: 'graph-1', operations });
   const editMilliseconds = Math.round(performance.now() - editStarted);
-  const moved = await call('get_graph', { deck_id: reopened.deck_id, slide_id: created.slide_ids[0], id: 'graph-1' });
-  assert.equal(moved.spec.nodes[0].x, specs[0].nodes[0].x + 24);
-  assert.equal(moved.spec.nodes[0].y, specs[0].nodes[0].y + 16);
+  const moved = await call('get_document', { deck_id: reopened.deck_id, slide_id: created.slide_ids[0], id: 'graph-1' });
+  assert.equal(moved.spec.data.graph.nodes[0].x, specs[0].nodes[0].x + 24);
+  assert.equal(moved.spec.data.graph.nodes[0].y, specs[0].nodes[0].y + 16);
   assert.equal(moved.stale, false);
-  if (withIcons) assert.deepEqual(moved.spec.nodes[0].icon, specs[0].nodes[1].icon);
+  if (withIcons) assert.deepEqual(moved.spec.data.graph.nodes[0].icon, specs[0].nodes[1].icon);
   await call('export_pptx', { deck_id: reopened.deck_id, filename: 'architecture-graphs-edited.pptx' });
   const edited = await readFile(join(directory, 'architecture-graphs-edited.pptx'));
   const editedOpened = await call('open_pptx', { base64: edited.toString('base64') });
-  assert.equal((await call('get_graph', { deck_id: editedOpened.deck_id, slide_id: created.slide_ids[0], id: 'graph-1' })).stale, false);
+  assert.equal((await call('get_document', { deck_id: editedOpened.deck_id, slide_id: created.slide_ids[0], id: 'graph-1' })).stale, false);
   let editedGeometry;
   if (withCloudIcons) {
     const editedSpecs = structuredClone(specs);
     editedSpecs[0].nodes[0].x += 24;
     editedSpecs[0].nodes[0].y += 16;
     for (const [index, spec] of editedSpecs.entries()) {
-      const graph = await call('get_graph', { deck_id: editedOpened.deck_id, slide_id: created.slide_ids[index], id: `graph-${index + 1}` });
+      const graph = await call('get_document', { deck_id: editedOpened.deck_id, slide_id: created.slide_ids[index], id: `graph-${index + 1}` });
       assert.equal(graph.stale, false);
-      assertAuthored(graph.spec, spec);
+      assertAuthored(graph.spec.data.graph, spec);
     }
     editedGeometry = inspectCloudDocument(await call('get_document', { deck_id: editedOpened.deck_id }), editedSpecs);
     verifyMedia(edited, editedSpecs);
@@ -329,9 +329,9 @@ try {
   let cloudEvidence;
   if (withCloudIcons) {
     for (const [index, spec] of specs.entries()) {
-      const graph = await call('get_graph', { deck_id: reopened.deck_id, slide_id: created.slide_ids[index], id: `graph-${index + 1}` });
+      const graph = await call('get_document', { deck_id: reopened.deck_id, slide_id: created.slide_ids[index], id: `graph-${index + 1}` });
       assert.equal(graph.stale, false);
-      assertAuthored(graph.spec, spec);
+      assertAuthored(graph.spec.data.graph, spec);
     }
     const previews = await call('export_static', { deck_id: reopened.deck_id, filename: 'cloud-preview.png', options: { format: 'png', scale: 1 } });
     const { default: sharp } = await import('sharp');

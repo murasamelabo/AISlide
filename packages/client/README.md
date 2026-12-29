@@ -91,7 +91,9 @@ preserved. Supplied cell/merge arrays replace the whole array (`[]` clears it);
 `session.getSummary()` lists compact `masters` and `layouts` metadata without
 copying design elements. Imported layouts include `source_id` (the inspected
 package-part path) and the document `id`; use the document ID or an unambiguous
-layout name with `assignLayout` and slide insertion.
+layout name with `assignLayout` and slide insertion. Each slide has its number of
+`open_comments`, and `session.getSummary({ slideId })` lists the comments of that
+slide beside its elements.
 
 ## Master Presets
 

@@ -114,22 +114,22 @@ test('G38 MCP accepts a medium scene and returns large results once', { timeout:
     await client.connect(transport);
     assert.deepEqual(data(await call('capacity_profiles')), { default: 'large', ...CAPACITY_PROFILES });
     const created = data(await call('compile_report', { report: report(64), capacity_profile: 'standard' }));
-    const response = await call('get_deck', { deck_id: created.deck_id });
-    assert.equal(data(response).slides.length, 64);
+    const response = await call('get_document', { deck_id: created.deck_id });
+    assert.equal(data(response).deck.slides.length, 64);
     assert.ok(Buffer.byteLength(response.content[0].text) > 65536);
     assert.equal(response.structuredContent, undefined);
-    const deck = data(response);
+    const { deck } = data(response);
     deck.slides = Array.from({ length: 128 }, (_, index) => ({ ...structuredClone(deck.slides[index % 64]), id: `medium-${index}` }));
-    const changed = data(await call('replace_deck', { deck_id: created.deck_id, expected_revision: 0, deck }));
-    assert.equal(data(await call('get_deck', { deck_id: created.deck_id })).slides.length, 128);
+    const changed = data(await call('apply_transaction', { deck_id: created.deck_id, expected_revision: 0, operations: [{ op: 'replace', path: '/deck', value: deck }] }));
+    assert.equal(data(await call('get_document', { deck_id: created.deck_id })).deck.slides.length, 128);
     deck.slides.push({ ...structuredClone(deck.slides[0]), id: 'overflow' });
-    assert.equal((await client.callTool({ name: 'replace_deck', arguments: { deck_id: created.deck_id, expected_revision: changed.revision, deck } })).isError, true);
-    assert.equal(data(await call('get_deck', { deck_id: created.deck_id })).slides.length, 128);
+    assert.equal((await client.callTool({ name: 'apply_transaction', arguments: { deck_id: created.deck_id, expected_revision: changed.revision, operations: [{ op: 'replace', path: '/deck', value: deck }] } })).isError, true);
+    assert.equal(data(await call('get_document', { deck_id: created.deck_id })).deck.slides.length, 128);
     await call('edit_slides', { deck_id: created.deck_id, expected_revision: changed.revision, operations: [{ op: 'move', slide_id: 'medium-0', index: 127 }] });
-    assert.equal(data(await call('get_deck', { deck_id: created.deck_id })).slides[127].id, 'medium-0');
+    assert.equal(data(await call('get_document', { deck_id: created.deck_id })).deck.slides[127].id, 'medium-0');
     await call('undo', { deck_id: created.deck_id });
     await call('undo', { deck_id: created.deck_id });
-    assert.equal(data(await call('get_deck', { deck_id: created.deck_id })).slides.length, 64);
+    assert.equal(data(await call('get_document', { deck_id: created.deck_id })).deck.slides.length, 64);
   } finally { await client.close(); }
 });
 
@@ -209,21 +209,24 @@ test('phase5 MCP supports 256 slides, checked profile selection and both restore
   try {
     await client.connect(transport);
     const created = await call('compile_report', { report: report(256), capacity_profile: 'large' });
-    const deck = await call('get_deck', { deck_id: created.deck_id });
+    const deck = (await call('get_document', { deck_id: created.deck_id })).deck;
     assert.equal(deck.slides.length, 256);
     await call('edit_slides', { deck_id: created.deck_id, expected_revision: 0, operations: [{ op: 'move', slide_id: deck.slides[0].id, index: 255 }] });
     await call('apply_transaction', { deck_id: created.deck_id, expected_revision: 1, operations: [{ op: 'replace', path: '/deck/title', value: 'Changed once' }] });
     await call('undo', { deck_id: created.deck_id });
-    const envelope = await call('get_session_recovery', { deck_id: created.deck_id });
+    const envelope = await call('get_document', { deck_id: created.deck_id, history: true });
     assert.equal(envelope.past.length, 1); assert.equal(envelope.future.length, 1);
-    const recovered = await call('recover_session', { recovery_json: JSON.stringify(envelope) });
+    const recovered = await call('recover_presentation', { document_json: JSON.stringify(envelope) });
     assert.equal(recovered.capacity_profile, 'large'); assert.equal(recovered.can_undo, true); assert.equal(recovered.can_redo, true);
     await call('redo', { deck_id: recovered.deck_id });
-    assert.equal((await call('get_deck', { deck_id: recovered.deck_id })).title, 'Changed once');
-    const before = await call('get_session_recovery', { deck_id: recovered.deck_id });
-    assert.equal((await client.callTool({ name: 'set_capacity_profile', arguments: { deck_id: recovered.deck_id, expected_revision: before.document.revision, profile: 'standard' } })).isError, true);
-    assert.deepEqual(await call('get_session_recovery', { deck_id: recovered.deck_id }), before);
+    assert.equal((await call('get_document', { deck_id: recovered.deck_id })).deck.title, 'Changed once');
+    // The limits are chosen when a deck is opened: a session keeps its own, and other limits have to hold what it has.
+    const document_json = JSON.stringify(await call('get_document', { deck_id: recovered.deck_id, history: true }));
+    assert.equal((await client.callTool({ name: 'recover_presentation', arguments: { document_json, capacity_profile: 'standard' } })).isError, true);
+    assert.equal((await call('get_deck_summary')).decks.length, 2);
     const legacy = await call('create_presentation', { title: 'Legacy', capacity_profile: 'legacy' });
-    assert.equal((await call('get_session_recovery', { deck_id: legacy.deck_id })).capacity_profile, 'legacy');
+    const session = await call('get_document', { deck_id: legacy.deck_id, history: true });
+    assert.equal(session.capacity_profile, 'legacy');
+    for (const [capacity_profile, expected] of [[undefined, 'legacy'], ['standard', 'standard']]) assert.equal((await call('recover_presentation', { document_json: JSON.stringify(session), capacity_profile })).capacity_profile, expected);
   } finally { await client.close(); }
 });

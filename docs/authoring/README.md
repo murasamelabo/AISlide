@@ -230,7 +230,7 @@ reference-site slide images, branding or proprietary artwork are bundled.
 
 The short project-owned [AISlide authoring SKILL](../../.github/skills/aislide-authoring/SKILL.md) provides the normal path and failure rules; load detailed sections below only as needed. Reuse supplied ledgers; use `slide-planning` for new structure without one. It presents the Japanese specialist, reason and target slides before bounded delegation; recommendation-only requests do not start authoring. Seven Japanese specialists cover 33 purposes, while English passages keep the purpose references and English editor. For shared references and same-scope installation, see the [skill roles and setup](../../.github/skills/README.md). MCP initialization also advertises the short serialization, batching, asset and completion rules without requiring a separate guide call.
 
-The default connection is lightweight: eleven common tools are initially exposed, `compile_report` for a whole deck from an outline among them. `discover_tools({query})` searches advanced operations without their full schemas; `get_tool_schema({name})` returns the needed schema and publishes that tool. A schema shows what most calls need and names the rest: add `only` with such names to see them in full, or `complete:true` for everything (see [lightweight discovery](../api.md#lightweight-discovery-and-state)). The four most recently requested advanced tools remain in the additional list. Existing direct calls are still valid; `--tool-profile full` exposes all tools and `structuredContent` while keeping `detail:"summary"` as the default when `detail` is omitted (pass `detail:"full"` explicitly when legacy full responses are needed).
+The default connection is lightweight: ten common tools are initially exposed, `compile_report` for a whole deck from an outline among them. `discover_tools({query})` searches advanced operations without their full schemas; `get_tool_schema({name})` returns the needed schema and publishes that tool. A schema shows what most calls need and names the rest: add `only` with such names to see them in full, or `complete:true` for everything (see [lightweight discovery](../api.md#lightweight-discovery-and-state)). The four most recently requested advanced tools remain in the additional list. Existing direct calls are still valid; `--tool-profile full` exposes all tools and `structuredContent` while keeping `detail:"summary"` as the default when `detail` is omitted (pass `detail:"full"` explicitly when legacy full responses are needed).
 
 Layout patterns are opt-in. Starting the server with `--layout-patterns on` exposes `layout_patterns` alongside the common tools and adds one server instruction: choose a body pattern by information relationship, resolve it for the deck and use the returned slot frames unchanged. Without the flag (default `off`) the tool is absent and discovery does not list it. The flag only sets the initial state. Authors can also turn the guide on or off from the prompt, for example by asking to use patterns, or for free placement or an existing template: the agent calls `set_layout_patterns` (`on`, `off` or `status`), which publishes or hides `layout_patterns` and returns the instruction to follow. That choice is deterministic for the running server, lasts until it restarts and is not saved; a request the agent does not turn into a call still depends on the model.
 
@@ -240,15 +240,15 @@ Review mode is opt-in and experimental. Starting the server with `--review-mode 
 
 Calls that do not depend on each other can be sent together: calls for different decks, catalog and guide lookups, and validations of separate inputs. The server runs their core requests side by side, as many as `--core-concurrency` says: `auto` (the default) is half of the processors and four at most, an integer from 1 to 8 sets the number, and `1` runs one request at a time. Calls for one deck keep their order. [Build profile and measured speed](../implementation.md#build-profile-and-measured-speed) has the timings and the memory measured on one machine.
 
-For ordinary freeform authoring, use `create_presentation`, `edit_slides`, and bounded `apply_operations` batches with final content/geometry. Compact mutation replies carry the next revision/hash. `list_decks` restores lost handles and last successful operations/exports and reports `max_decks`, the 8 decks that can stay open at once; `close_deck` frees a slot after the deck is exported. `get_deck_summary` returns small paginated slide or element indexes without core calls, image/source bytes, notes or rendering. This removes the need for a manual progress file or repeated full-document reads just to continue working. It does not persist across server restarts or determine whether content is complete.
+For ordinary freeform authoring, use `create_presentation`, `edit_slides`, and bounded `apply_operations` batches with final content/geometry. Compact mutation replies carry the next revision/hash. `get_deck_summary()` restores lost handles of decks, assets and sources and last successful operations/exports and reports `max_decks`, the 8 decks that can stay open at once; `close_deck` frees a slot after the deck is exported. With a `deck_id`, `get_deck_summary` returns small paginated slide, element or comment indexes without core calls, image/source bytes, notes or rendering. This removes the need for a manual progress file or repeated full-document reads just to continue working. It does not persist across server restarts or determine whether content is complete.
 
-With operator-approved `--asset-dir` roots, `register_asset({path:"image.png"})` reads the file once. Use its `asset_id` in binary tools, `apply_operations` with `add_picture`, or graph `icon` values. Lucide icons need no handle in parts and graphs, which take them [by name](../api.md#icons-by-name), and [preset photos](../api.md#preset-photos) such as `photo:meeting` need none either. Prepared graph icons and catalog icon assets already return handles by default (unless `detail:"full"` is passed). `list_assets` recovers them and `close_asset` releases unused registry bytes. No arbitrary paths, external relationship fetching or source overwrite is enabled. See [local asset bounds and contracts](../api.md#local-asset-handles).
+With operator-approved `--asset-dir` roots, `register_asset({path:"image.png"})` reads the file once. Use its `asset_id` in binary tools, `apply_operations` with `add_picture`, or graph `icon` values. Lucide icons need no handle in parts and graphs, which take them [by name](../api.md#icons-by-name), and [preset photos](../api.md#preset-photos) such as `photo:meeting` need none either. Prepared graph icons and catalog icon assets already return handles by default (unless `detail:"full"` is passed). `get_deck_summary()` recovers them and `close_asset` releases unused registry bytes. No arbitrary paths, external relationship fetching or source overwrite is enabled. See [local asset bounds and contracts](../api.md#local-asset-handles).
 
 PNG/JPEG registration returns verified pixel `width`/`height`. Prefer `add_picture` with `fit:"contain"` for complete diagrams or `fit:"cover"` for an intentionally cropped frame; omitted fit preserves legacy stretching. `IMAGE_ASPECT_DISTORTED` warns when the local picture frame differs by over 5% from the cropped source ratio. It is a renderer warning, not a blocking error or a full audit of ancestor transforms. No visual warning is promised when all rendering/preflight is explicitly disabled.
 
 The initial batch declaration includes common elements, pictures, managed parts and metadata. Ask for tables, charts, polygons, groups, graphs and other operations by name before using them, for example `get_tool_schema({name:"apply_operations",only:["table","update_chart"]})`. For a managed part, `part_catalog({preset_id})` returns an example and the `data_schema` of its data. Combine notes, table header policies and alternative text in the same bounded plan after target insertion, using `element_id` for metadata targets. This is one model/tool round trip and one Undo, not a sequence of individual settings calls. Stop on errors and retain the expected revision/hash of the planned base.
 
-Graph title visibility is the conjunction of the graph and part-layout settings: either `show_title:false` suppresses it. Font fallback warnings retain requested/used families in one record per rendered element. Delivery layout measurement excludes unused layouts/masters and non-rendered inherited placeholders; explicit `measure_layout` keeps its all-definition inspection contract. The manifest records `layout_scope`.
+Graph title visibility is the conjunction of the graph and part-layout settings: either `show_title:false` suppresses it. Font fallback warnings retain requested/used families in one record per rendered element. Delivery layout measurement excludes unused layouts/masters and non-rendered inherited placeholders; `preflight_presentation` with `checks:["measurements"]` keeps its all-definition inspection contract. The manifest records `layout_scope`.
 
 The evidence-led guided path remains available through discovery:
 
@@ -258,7 +258,7 @@ The evidence-led guided path remains available through discovery:
 4. `validate_guided_presentation({input})` checks input relationships and compiles a temporary native layout. It creates no persistent handle or file and returns `input_id`. To correct slides, send only them: `validate_guided_presentation({input_id,replace_slides})` replaces whole slides by ID and returns a new `input_id`. `add_slides` (with `add_after`), `remove_slides`, `slide_order`, `put_evidence`, `remove_evidence` and `set` change the rest in the same way. An AI client that cannot write a large deck in one call sends it in parts: first the fields with the first few slides and the evidence they cite, then a few slides at a time with `add_slides` and `put_evidence` on the `input_id` of the call before. Each call checks the deck as far as it is there, and `issues` name what is still missing. Every slide's part is compiled, and each text that does not fit is returned with the slide ID and its field path (see [What Ready Means](#what-ready-means)).
 5. `create_guided_presentation({input_id})`, or `({input})` with the whole input, repeats the same validation, then returns a new `deck_id`, actual `revision`, slide count and review report. No existing document is replaced.
 6. Use `preview_presentation({deck_id})` for a compact 640px JPEG contact sheet. Explicitly select later pages and/or a larger size when needed; specify `format:"png"` for lossless images. `detail:"full"` restores core defaults. No file write is needed.
-7. Run `preflight_presentation({deck_id,options:{page_indices:[0],min_font_size:24}})` for renderer warnings, possible collisions and readability heuristics. Review the image before treating geometry findings as defects.
+7. Run `preflight_presentation({deck_id,options:{page_indices:[0],min_font_size:24}})` for renderer warnings, possible collisions and readability heuristics. Review the image before treating geometry findings as defects. The answer has the report under `layout`; `checks` names others: `measurements`, `accessibility` and `personal_data`.
 8. For direct edits, use `apply_operations` with current revision/hash and 1-128 typed operations, then review selected pages. When before/after approval is needed, use `preview_slide_revision`, inspect its images, then explicitly call `apply_slide_revision` with the candidate ID and exact base revision/hash. One Undo reverses a changed batch; a preview candidate is not required for every frame edit.
 9. `finalize_presentation` publishes a requested delivery bundle and a hash-bound manifest under the server's operator-approved output directory. Individual `export_pptx` / `export_static` saves remain available. Return the actual saved paths and validation scope.
 
@@ -346,7 +346,7 @@ The SDK equivalents are `client.bestPracticeProfiles()`, `client.bestPracticeGui
 }
 ```
 
-単位はスライド px、`padding:null` は従来の既定値へ戻す指定です。外枠・文字サイズ・rich runs を保ったまま内側を設定し、正の本文領域が必要です。16 / 12 は架空例の値であり、全フォント・全レイアウトに適した推奨値ではありません。適用後に本文のはみ出し、代替フォント、欠落グリフ、改行、タイトルやフッターとの干渉を `measure_layout`、preflight、プレビューで確認します。内側余白と別要素との間隔は別々に確認してください。
+単位はスライド px、`padding:null` は従来の既定値へ戻す指定です。外枠・文字サイズ・rich runs を保ったまま内側を設定し、正の本文領域が必要です。16 / 12 は架空例の値であり、全フォント・全レイアウトに適した推奨値ではありません。適用後に本文のはみ出し、代替フォント、欠落グリフ、改行、タイトルやフッターとの干渉を `preflight_presentation`（`checks:["layout","measurements"]`）とプレビューで確認します。内側余白と別要素との間隔は別々に確認してください。
 
 `get_tool_schema({name:"apply_operations",only:["set_rich_text"]})` で引数を確認し、`slide_id`、`id`、`paragraphs` を持つ操作 `set_rich_text` で段落・runs を入力します。core がそこから正規テキストを導出するため、平文と rich text を独立に手書きして不一致を作りません。動的な日付・ページ番号等は専用のフィールド操作で編集し、通常本文へ平坦化しません。未公開ならその操作を推測して呼ばず、対応済みの編集経路と制限を説明します。
 
@@ -721,7 +721,8 @@ created or regenerated and when a deck gets another theme or preset, which also
 gives an accent color back that can be read again. Opening or saving a deck
 changes no color. `@dk1` is not checked
 against a custom `@lt1`/`@lt2`, so a theme with unusual neutrals is outside this
-guarantee, and `check_accessibility` and preflight remain separate checks.
+guarantee, and `accessibility` and `layout` remain separate checks of
+`preflight_presentation`.
 
 ### Regeneration Feedback
 
@@ -795,12 +796,12 @@ the part names its children:
   declares it, and removing `decorative` from the definition takes the decoration back. An empty `alt` without `decorative` is
   still reported as `image_alt_missing`; nothing treats an empty `alt` as a decoration.
 - An icon by name is written with `decorative: true` unless the input gives it an `alt`, because the label beside it says what it
-  means. `check_accessibility` lists it once for a person to confirm (`decoration_meaning_unverified`), as it does every decoration.
+  means. The check `accessibility` lists it once for a person to confirm (`decoration_meaning_unverified`), as it does every decoration.
 - Guided creation, a report and `compose_slide` describe the groups and charts that they draw, by the title of the part or else of the
   slide and what is in them. `update_part` writes the descriptions of the part's root group and charts again from the new
   definition, and any other edit of what a description tells writes that one again. What a description has from the definition alone, such as the
-  cells of a matrix or the messages of a sequence, follows only the definition, and a drawing that was detached keeps its description. They carry `generated: true`, which `get_deck` returns and `replace_deck` takes back
-  unchanged. A description changed with `replace_deck` or `set_accessibility` is the user's, even one changed back to the core's
+  cells of a matrix or the messages of a sequence, follows only the definition, and a drawing that was detached keeps its description. They carry `generated: true`, which `get_document` returns and `apply_transaction` takes back
+  unchanged. A description changed with `apply_transaction` or `set_accessibility` is the user's, even one changed back to the core's
   text: the mark goes, and no edit changes that text. The PPTX does not store the mark. Opening a presentation gives it back to
   each description that is still exactly what the core writes for what is there, in the Japanese
   or the English form.
@@ -910,8 +911,8 @@ The part and graph use explicit slide layouts, not a later frame-scale pass.
 Read `get_document({deck_id:"<DECK_ID>"})`: `parts` must contain `comparison`
 and `flow`, with their slide IDs, retained `spec.layout`, render fingerprints
 and `stale:false`. The graph entry uses preset `diagram/custom`. Call
-`get_graph({deck_id:"<DECK_ID>",slide_id:"request-path",id:"flow"})` to inspect
-its graph spec and stale status. There is no `get_parts` or `get_part` tool.
+`get_document({deck_id:"<DECK_ID>",slide_id:"request-path",id:"flow"})` to inspect
+its `spec` (the graph is `spec.data.graph`) and stale status. There is no `get_parts` or `get_part` tool.
 One `undo({deck_id:"<DECK_ID>"})` would remove both inserted objects and their
 metadata, but retain the slides; if checking Undo, `redo` before exporting.
 Review `preview_presentation` and `preflight_presentation` with
@@ -926,7 +927,7 @@ file's base64 to `open_pptx({base64:"<EXPORTED_PPTX_BASE64>",capacity_profile:"l
 no tool argument reads arbitrary paths. Retain the new `<REOPENED_DECK_ID>`.
 Read `get_document` on that handle to verify both metadata entries and their
 layouts survived, and read
-`get_graph({deck_id:"<REOPENED_DECK_ID>",slide_id:"request-path",id:"flow"})`
+`get_document({deck_id:"<REOPENED_DECK_ID>",slide_id:"request-path",id:"flow"})`
 to verify its spec and `stale:false`. Stop on unexpected stale metadata or
 missing IDs; do not reconstruct unmanaged groups automatically. Then send
 `update_part` with the reopened revision and hash and the retained part's
@@ -1106,7 +1107,7 @@ This is slide reuse, not the separate master-import workflow below; MCP
 accepts handles, not source paths or arbitrary source document JSON.
 
 The source handle stays open after an import and counts toward the MCP limit
-of 8 open decks (`list_decks` reports it as `max_decks`). When a deck is built
+of 8 open decks (`get_deck_summary()` reports it as `max_decks`). When a deck is built
 in parts and merged, set `close_source_deck:true` to release the source after
 a successful import, or release it later with `close_deck`. The option needs a
 source other than the target, closes nothing when the import fails, and drops
@@ -1282,7 +1283,7 @@ hiding notes or choosing `none` is not redaction. The minimal delivery
 For documents with a record, the delivery manifest explicitly sets
 `privacy.pptx_includes_guided_record:true`; the minimal source report also
 identifies that retention without duplicating the complete input.
-`inspect_document` scans record text (`surface: "guided_record"`) and part
+The check `personal_data` of `preflight_presentation` scans record text (`surface: "guided_record"`) and part
 definitions (`surface: "part_metadata"`, current deck and embedded origin) for
 masked candidates, counts the record under `definition`, and discloses
 `aislide_provenance`, `managed_parts` and `stale_parts` counts there
@@ -1329,7 +1330,7 @@ In default sentence mode, Japanese consulting headlines target one 36-character 
 
 ### Visual Review And Revisions
 
-Preview and preflight accept 1-8 unique zero-based page indices. Compact MCP preview selects the first eight when omitted, defaults to a 640px JPEG contact sheet and a 384KiB image budget, and reports selected/unselected counts in `page_scope`. Explicit options override those defaults. Core/SDK and MCP `detail:"full"` select all pages only if there are at most eight. Maximum bounds remain 160-1600px, 2MiB combined encoded images and 4MiB response. Images are returned directly, not as disk paths; `include_images:false` hides them but still renders.
+Preview and preflight accept 1-8 unique zero-based page indices. MCP preflight and compact MCP preview select the first eight when omitted and report selected/unselected counts in `page_scope`. The preview defaults to a 640px JPEG contact sheet and a 384KiB image budget. Explicit options override those defaults. Core/SDK and MCP `detail:"full"` select all pages only if there are at most eight. Maximum bounds remain 160-1600px, 2MiB combined encoded images and 4MiB response. Images are returned directly, not as disk paths; `include_images:false` hides them but still renders.
 
 Core/SDK and full-detail preview default to `format:"png", overflow:"shrink"`. Encoded-byte overflow
 alone retries at 75% and 56.25% of the requested edge, minimum 160px, at most
@@ -1360,7 +1361,7 @@ The default is to consider an explanatory visual before a bullet-only page, and 
 
 `part_catalog` reaches `diagram/custom`, which is the managed graph behind `add_graph` and `graph_catalog` and not one of the 145 presets. The core response lists it under `related` with `keywords`, `use_when`, `avoid_when` and an example that `add_part` accepts (`data.kind:"diagram"`). MCP `part_catalog` searches it with the presets when `query` or `preset_id` is given (`architecture`, `concept`, `relationship`, `boundary`, `handoff`, or `preset_id:"diagram/custom"`), placing it first; the paged listing without a query is unchanged. The same guidance is in the server's initialization text, the descriptions of `part_catalog`, `create_part`, `add_part`, `validate_guided_presentation` and `create_guided_presentation`, `authoring_capabilities.visual_default` and the authoring workflow.
 
-The deck's mix is returned for review, not as a target. `validate_guided_presentation` returns `expression` and `preflight_presentation` returns `deck_composition`, both `{slides, parts:[{preset,slides,instances}], other_presets?, longest_runs:[{preset,slides,first_slide_id,last_slide_id}], relationship_diagrams, relationship_presets, without_parts, stale_parts?, note}`. `slides` counts the slides that hold a preset at least once and `instances` every part of it; `longest_runs` lists consecutive slides that hold the same preset, only for runs of three or more. `relationship_diagrams` counts slides holding `diagram/custom`, `correlation/*`, `radiation/*`, `tree/*`, `flow/swimlane` or `flow/sequence`. Only managed parts are classified: slides with none (text-only, hand-drawn, imported) are counted in `without_parts`, and relations drawn by hand are not recognized. `stale_parts` appears only when it is above zero: it counts the managed parts edited by hand after they were created, which stay under the preset recorded for them although what is drawn may no longer match it (the guided `expression` describes input that has no such parts and never carries it). A result such as `list/icon-rows` on 27 of 49 slides with no relationship diagram is a prompt to reread the content, not an error. `deck_composition` covers the whole deck whatever pages the preflight selects.
+The deck's mix is returned for review, not as a target. `validate_guided_presentation` returns `expression` and `preflight_presentation` returns `layout.deck_composition` (without `layout` in the SDK), both `{slides, parts:[{preset,slides,instances}], other_presets?, longest_runs:[{preset,slides,first_slide_id,last_slide_id}], relationship_diagrams, relationship_presets, without_parts, stale_parts?, note}`. `slides` counts the slides that hold a preset at least once and `instances` every part of it; `longest_runs` lists consecutive slides that hold the same preset, only for runs of three or more. `relationship_diagrams` counts slides holding `diagram/custom`, `correlation/*`, `radiation/*`, `tree/*`, `flow/swimlane` or `flow/sequence`. Only managed parts are classified: slides with none (text-only, hand-drawn, imported) are counted in `without_parts`, and relations drawn by hand are not recognized. `stale_parts` appears only when it is above zero: it counts the managed parts edited by hand after they were created, which stay under the preset recorded for them although what is drawn may no longer match it (the guided `expression` describes input that has no such parts and never carries it). A result such as `list/icon-rows` on 27 of 49 slides with no relationship diagram is a prompt to reread the content, not an error. `deck_composition` covers the whole deck whatever pages the preflight selects.
 
 Actual charts retain their existing renderer's conventions. Common-axis small multiples, forecast line styles, direct end labels and quantitative area plots may require manual composition. An arbitrary part is not automatically transformed into a fully compliant consulting compound visual. Follow the capability metadata and inspect the actual PPTX.
 
@@ -1371,7 +1372,7 @@ The complete ledger and evidence text are preserved in notes for `full`, and in 
 Typed batches reduce separate edit requests; they do not make the core a
 stateful document service or add SVG caching. A general report-layout catalog,
 preflight overlap aggregation, finding prioritization and preflight contrast
-analysis are not implemented by this feedback work (`check_accessibility` compares
+analysis are not implemented by this feedback work (the check `accessibility` compares
 text with known solid backgrounds; see [Phase 6 review](review-phase6.md)). Existing bounded findings
 and separate accessibility checks remain as documented, not a combined
 automatic quality verdict. These are future candidates, not delivered features.

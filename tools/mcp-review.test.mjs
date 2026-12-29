@@ -496,7 +496,7 @@ test('review mode puts its six tools in the initial list and adds the review ste
   const { client } = await connect(['--review-mode', 'on']);
   try {
     const names = (await client.listTools()).tools.map(tool => tool.name);
-    assert.equal(names.length, 17);
+    assert.equal(names.length, 16);
     for (const name of reviewTools) assert.ok(names.includes(name), name);
     assert.match(client.getInstructions(), /Review mode is on: after you build a deck.*open_review.*list_review_comments.*wait_for_review.*update_review_comments/s);
     const proposal = await client.readResource({ uri: 'aislide://authoring/proposal-workflow' });
@@ -710,7 +710,7 @@ test('a slide that shows its page number has another fingerprint and label at an
     await session.call('set_design_field', { deck_id, expected_revision: revision, field: { master_id: 'master-1', kind: 'slide_number', reference_date: '2026-09-18' } });
     const document = await session.call('get_document', { deck_id });
     document.deck.slides.push({ ...structuredClone(document.deck.slides[0]), id: 'slide-plain', title: 'Synthetic plain slide', elements: [] });
-    await session.call('replace_deck', { deck_id, expected_revision: document.revision, deck: document.deck });
+    await session.call('apply_transaction', { deck_id, expected_revision: document.revision, operations: [{ op: 'replace', path: '/deck', value: document.deck }] });
     return { deck_id };
   };
   const deck = await reviewedDeck({ outputDirectory: false, create });
@@ -730,7 +730,7 @@ test('a slide that shows its page number has another fingerprint and label at an
     const label = layout => layout.slides.find(slide => slide.id === numbered.id).elements.find(item => item.layer === 'slide' && item.id === numberId).label;
     assert.equal(label(before), '1');
     document.deck.slides.reverse();
-    await deck.call('replace_deck', { deck_id: deck.deck_id, expected_revision: document.revision, deck: document.deck });
+    await deck.call('apply_transaction', { deck_id: deck.deck_id, expected_revision: document.revision, operations: [{ op: 'replace', path: '/deck', value: document.deck }] });
     const after = await deck.read('/layout');
     assert.deepEqual(after.slides.map(slide => slide.id), [plain.id, numbered.id]);
     assert.ok((await image(after, 0)).equals(shown[1]), 'the slide that shows no page number looks the same at its new place');
@@ -756,7 +756,7 @@ test('a new title or new notes of a slide do not refuse a comment whose target w
     const { deck_id } = await session.call('create_presentation', { title: 'Synthetic notes deck' });
     const document = await session.call('get_document', { deck_id });
     document.deck.slides[0].elements = [{ type: 'rect', id: 'box', x: 100, y: 100, width: 300, height: 200, fill: '1976D2' }];
-    await session.call('replace_deck', { deck_id, expected_revision: document.revision, deck: document.deck });
+    await session.call('apply_transaction', { deck_id, expected_revision: document.revision, operations: [{ op: 'replace', path: '/deck', value: document.deck }] });
     return { deck_id };
   };
   const deck = await reviewedDeck({ outputDirectory: false, create });
@@ -816,7 +816,7 @@ test('the target of a comment is found while the slide shows it, however many el
     layout.elements.push(...rects('band-', 256 - layout.elements.length));
     master.elements.push(...rects('mark-', 256 - master.elements.length));
     slide.elements = [{ type: 'rect', id: 'box', x: 700, y: 400, width: 300, height: 200, fill: '1976D2' }];
-    await session.call('replace_deck', { deck_id, expected_revision: document.revision, deck: document.deck });
+    await session.call('apply_transaction', { deck_id, expected_revision: document.revision, operations: [{ op: 'replace', path: '/deck', value: document.deck }] });
     return { deck_id };
   };
   const deck = await reviewedDeck({ outputDirectory: false, create });
@@ -828,7 +828,7 @@ test('the target of a comment is found while the slide shows it, however many el
     // The assistant fills the slide up to what the core takes, while the master still shows the mark.
     const document = await deck.call('get_document', { deck_id: deck.deck_id });
     document.deck.slides[0].elements.push(...rects('dot-', 255));
-    await deck.call('replace_deck', { deck_id: deck.deck_id, expected_revision: document.revision, deck: document.deck });
+    await deck.call('apply_transaction', { deck_id: deck.deck_id, expected_revision: document.revision, operations: [{ op: 'replace', path: '/deck', value: document.deck }] });
     const [full] = (await deck.read('/layout')).slides;
     assert.equal(full.truncated, false, 'every element on the slide has a frame');
     assert.ok(full.elements.some(item => item.id === target.id && item.layer === target.layer), 'the page still finds the target of the comment');
@@ -1368,7 +1368,7 @@ test('a comment goes with the section that has the ID, whatever it says by then,
 });
 
 // The deck in a session that was recovered.
-const recovered = async (session, deck_id) => session.call('recover_session', { recovery_json: JSON.stringify(await session.call('get_session_recovery', { deck_id })) });
+const recovered = async (session, deck_id) => session.call('recover_presentation', { document_json: JSON.stringify(await session.call('get_document', { deck_id, history: true })) });
 
 test('an undo over a rebuild from before a session was recovered takes the comments with it', { timeout: 120000 }, async () => {
   const deck = await outlinedDeck([], { create: async session => {
@@ -2216,10 +2216,10 @@ test('a slide that the core cannot draw leaves the other slides of its batch vis
     categories: ['Provided'], series: [{ name: 'Synthetic fixture', values: [41172], color: '1976D2' }], options: { primary_axis: { number_format: '0.000000000000' } } }] };
   const deck = await reviewedDeck({ outputDirectory: false, create: async session => {
     const { deck_id } = await session.call('create_presentation', { title: 'Synthetic deck with a crowded chart' });
-    const value = await session.call('get_deck', { deck_id });
+    const value = (await session.call('get_document', { deck_id })).deck;
     value.slides = [plain(0), plain(1), crowded, plain(3), plain(4)];
     const { revision } = await session.call('get_deck_summary', { deck_id });
-    await session.call('replace_deck', { deck_id, expected_revision: revision, deck: value });
+    await session.call('apply_transaction', { deck_id, expected_revision: revision, operations: [{ op: 'replace', path: '/deck', value }] });
     return { deck_id };
   } });
   try {
