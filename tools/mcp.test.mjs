@@ -5371,7 +5371,7 @@ test('MCP edit_vector is a strict read-only candidate and cell batches are atomi
 });
 
 test('MCP static export preflights every output and verifies recovery without replacing decks', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'aislide-static-mcp-'));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'aislide-static-mcp-')));
   const client = new Client({ name: 'static-test', version: '1.0.0' });
   const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full', '--output-dir', directory], stderr: 'pipe', env: coreEnvironment });
   const call = async (name, args = {}) => {
