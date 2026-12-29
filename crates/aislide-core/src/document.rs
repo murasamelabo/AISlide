@@ -377,12 +377,15 @@ pub struct ReportUpdate {
     pub overwritten: Vec<Edit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kept_edits: Vec<Edit>,
+    /// The IDs that the report did not have and that were given to what is surely the same (`ids::recognize`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub adopted: Vec<String>,
 }
 
 /// Changes the report of a document, also of an opened one, and makes the slides of the sections anew that say something else by now, in the design that the document has or in that of another
 /// preset, which makes all of them anew. The other slides stay as they are, with everything that was edited on them, and so do those that somebody has added (`report_update`). What was
 /// edited on a slide that is made anew stays where the report says the same as before (`report_merge`), and the rest is replaced, in one step that can be undone. Each section, item, metric and entry
-/// of a part is known by its ID: the changed report has it, or `remove` names it. The links to the cells of source files go with their values (`report_sources`), and comments and settings with what they are about (`report_reviews`).
+/// of a part is known by its ID: the changed report has it, or it is surely the same without it (`ids::recognize`), or `remove` names it. The links to the cells of source files go with their values (`report_sources`), and comments and settings with what they are about (`report_reviews`).
 pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, remove: &[String], design_preset: Option<&str>) -> Result<ReportUpdate> {
     let _keeping = crate::origin_cache::keeping();
     let verified = verify(document)?;
@@ -395,6 +398,7 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     if document.references.is_some() {
         return Err(Error::Conflict("the slides are made anew without the references of this presentation; clear them with set_references and entries: [], update the report, and set them again".into()));
     }
+    let adopted = crate::ids::recognize(before, &mut report, remove)?;
     crate::ids::check_update(before, &report, remove, &document.ids)?;
     document.ids.without_report(Some(before)).fill(&mut report, Some(&document.deck), &document.parts)?;
     crate::report_pictures::restore(&mut report, document)?;
@@ -436,7 +440,7 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
         Error::Unsupported(message) if document.origin.is_some() => Error::Unsupported(format!("REPORT_SLIDES_HELD: nothing was changed, for the file has something that cannot be kept when a slide or its notes are made anew: {message}. Slides made anew: {}. Give the section of that slide back as it was, change the slide in PowerPoint, or send the section without its id and the ids that it had in remove, which makes a new slide", anew())),
         error => error,
     })?;
-    Ok(ReportUpdate { transaction, issues: compiled.issues, slides, overwritten, kept_edits: merged.kept })
+    Ok(ReportUpdate { transaction, issues: compiled.issues, slides, overwritten, kept_edits: merged.kept, adopted })
 }
 
 /// A document as its seal left it. It cannot be changed while it is held this way, and verifying a document straight after its seal

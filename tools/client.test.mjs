@@ -2370,6 +2370,18 @@ test('a deck from an outline keeps its report, and a changed report makes the sl
   // The numbers i7 to i10 were given in the update that was undone, and no other entry gets them.
   assert.deepEqual(session.document.report.sections[1].items.map(({ id, label }) => [id, label]), [['i4', 'Trial'], ['i5', 'Go live'], ['i11', 'Review']]);
 
+  // The outline itself has no IDs. What is surely the same in it gets those of before, and the picture is the one that the report names.
+  const { session: again } = await client.openPresentation('outline-again', saved.base64);
+  const unchanged = await again.updateReport(report);
+  assert.deepEqual([unchanged.document.hash, unchanged.adopted], [again.document.hash, ['s1', 's2', 'i3', 'i4', 'i5', 's6']]);
+  const revised = structuredClone(report);
+  revised.sections[1].items[1].date = '2027-05';
+  revised.sections[1].items.push({ label: 'Review', date: '2027-12' });
+  revised.sections[2].title = 'The form for everybody';
+  const taken = await again.updateReport(revised);
+  assert.deepEqual([taken.slides.remade, taken.adopted, taken.document.report.sections[1].items.map(({ id }) => id)], [['s2', 's6'], unchanged.adopted, ['i3', 'i4', 'i5', 'i11']]);
+  assert.deepEqual((await again.updateReport(again.document.report)).adopted, []);
+
   const plain = await client.createDocument({ id: 'plain', deck: (await client.request({ op: 'compile', report: await client.request({ op: 'sample' }) })).deck });
   await assert.rejects(() => plain.updateReport(report), /was not made from a report/);
 });

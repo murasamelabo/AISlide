@@ -411,6 +411,75 @@ fn picture(width: u32) -> Value {
     json!({"base64": STANDARD.encode(bytes.into_inner()), "mime_type": "image/png", "alt": "A page"})
 }
 
+/// The outline that the report was made from, without the IDs that it has got, is as good as the report itself: the same again changes nothing, and what is changed in it keeps its slide, its
+/// element, its comments and its descriptions, in a new presentation and in an opened file.
+#[test]
+fn an_outline_without_ids_changes_the_presentation_that_was_made_from_it() {
+    let entry = |label: &str, value: &str| json!({"label": label, "value": value});
+    let outline = json!([{"title": "Synthetic plan", "layout": "cover"}, {"title": "Sales", "layout": "metrics", "metrics": [entry("Osaka", "1280"), entry("Kobe", "35"), entry("Nara", "12")]}, page("Three"), page("Four")]);
+    let sent = |document: &Value, sections: &Value, more: Value| answer(document, more, |report| report["sections"] = sections.clone());
+    for (what, start) in all(&outline) {
+        let same = sent(&start, &outline, json!({})).unwrap();
+        assert_eq!((&same["document"]["hash"], &same["slides"]["kept"]), (&start["hash"], &json!(["s1", "s2", "s6", "s7"])), "{what}");
+        assert_eq!(same["adopted"], json!(["s1", "s2", "i3", "i4", "i5", "s6", "s7"]), "{what}");
+        assert!(update(&start, |_| {}).get("adopted").is_none(), "{what}");
+
+        // A comment on two slides, and a description of what shows Kobe.
+        let (_, at) = place(&start, "s2", "35");
+        let shown = slides(&start)[1]["elements"][at]["id"].clone();
+        assert!(shown.as_str().unwrap().contains("i4"), "{what}: {shown}");
+        let mut document = run(json!({"op": "set_accessibility", "document": start, "expected_revision": start["revision"], "slide_id": "s2", "element_id": shown, "metadata": {"description": "What Kobe sells"}}))["document"].clone();
+        for (slide, text) in [("s2", "Is Kobe right?"), ("s6", "Say more")] {
+            let comment = json!({"id": format!("on-{slide}"), "author": "Reviewer", "initials": "R", "timestamp": "2026-12-01T09:00:00Z", "text": text, "x": 10, "y": 10});
+            document = run(json!({"op": "add_comment", "document": document, "expected_revision": document["revision"], "slide_id": slide, "comment": comment}))["document"].clone();
+        }
+        let said = |document: &Value| -> Vec<(String, String)> {
+            slides(document).iter().flat_map(|slide| slide["review"]["comments"].as_array().into_iter().flatten().map(|comment| (slide["id"].as_str().unwrap().to_owned(), comment["text"].as_str().unwrap().to_owned()))).collect()
+        };
+        let described = |document: &Value| { let at = ids(document).iter().position(|id| *id == "s2").unwrap(); slides(document)[at]["review"]["accessibility"][shown.as_str().unwrap()]["description"] == "What Kobe sells" };
+        let comments = said(&document);
+        assert_eq!((comments.len(), described(&document)), (2, true), "{what}");
+
+        // One value, one label and one title, one more slide and one more metric.
+        let mut changed = outline.clone();
+        changed[1]["metrics"] = json!([entry("Osaka", "1290"), entry("Kobe port", "35"), entry("Nara", "12"), entry("Kyoto", "7")]);
+        changed[2]["title"] = json!("The third one");
+        let longer = json!([changed[0], changed[1], changed[2], changed[3], page("Five")]);
+        let output = sent(&document, &longer, json!({})).unwrap_or_else(|error| panic!("{what}: {error}"));
+        let after = saves(&output["document"]);
+        assert_eq!(output["slides"], json!({"kept": ["s1", "s7"], "remade": ["s2", "s6"], "added": ["s9"], "removed": [], "own": []}), "{what}");
+        let metrics: Vec<&Value> = after["report"]["sections"][1]["metrics"].as_array().unwrap().iter().map(|metric| &metric["id"]).collect();
+        assert_eq!(metrics, ["i3", "i4", "i5", "i8"], "{what}");
+        assert_eq!((said(&after), described(&after)), (comments.clone(), true), "{what}: {}", output["issues"]);
+        assert_eq!(output["adopted"], same["adopted"], "{what}");
+
+        // What is left out and what may be another one are named, and nothing else. With their names in `remove` the rest stays what it is.
+        changed[1]["metrics"] = json!([entry("Osaka", "1280"), entry("Nagoya", "50"), entry("Nara", "12")]);
+        let fewer = json!([changed[0], changed[1], changed[3]]);
+        let error = sent(&document, &fewer, json!({})).unwrap_err();
+        assert!(error.contains("IDS_MISSING") && error.contains("nor in remove: i4 \"Kobe\"; s6 \"Three\". Give"), "{what}: {error}");
+        let output = sent(&document, &fewer, json!({"remove": ["i4", "s6"]})).unwrap();
+        assert_eq!(output["slides"], json!({"kept": ["s1", "s7"], "remade": ["s2"], "added": [], "removed": ["s6"], "own": []}), "{what}");
+        let after = &output["document"];
+        assert_eq!((&after["report"]["sections"][1]["metrics"][1]["id"], said(after).len(), described(after)), (&json!("i8"), 1, false), "{what}");
+    }
+}
+
+/// An outline has its pictures, which the report of the presentation names only.
+#[test]
+fn a_picture_in_an_outline_is_the_one_that_the_report_names() {
+    let mut outline = json!([{"title": "The page", "layout": "image", "image": picture(320)}, {"title": "The page", "layout": "image", "image": picture(300)}]);
+    let start = made(outline.clone(), Some("trust"));
+    for document in [open(&save(&start)), start] {
+        let output = answer(&document, json!({}), |report| report["sections"] = outline.clone()).unwrap();
+        assert_eq!((&output["document"]["hash"], &output["adopted"]), (&document["hash"], &json!(["s1", "s2"])));
+    }
+    let document = made(outline.clone(), Some("trust"));
+    outline[1]["title"] = json!("The second page");
+    let output = answer(&document, json!({}), |report| report["sections"] = outline.clone()).unwrap();
+    assert_eq!((&output["slides"]["kept"], &output["slides"]["remade"]), (&json!(["s1"]), &json!(["s2"])));
+}
+
 /// A picture that is nowhere any more tells nothing about the other slides.
 #[test]
 fn a_lost_picture_makes_only_its_own_slide_anew() {

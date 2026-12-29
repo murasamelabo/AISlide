@@ -164,6 +164,43 @@ test('compile_report with a deck_id makes slides of that deck anew, in its color
   });
 });
 
+test('compile_report takes the outline that made the deck again without ids, and names the ones that nobody can be sure of', { timeout: 120000 }, async () => {
+  await realServer(async ({ call, refused, directory }) => {
+    const { asset_id } = await call('register_asset', { path: 'screen.png' });
+    const outline = () => ({ ...head, sections: [
+      { title: 'Synthetic rollout', layout: 'cover', image: { asset_id, alt: '' } },
+      { title: 'One portal', layout: 'columns', items: [item('One form', { detail: 'It asks for less.', ...icon('clipboard-list') }), item('One queue', { detail: 'Everybody sees it.', ...icon('list-checks') })] },
+      { title: 'The plan', layout: 'diagram', part: { preset: 'list/icon-rows', data: { kind: 'icon_rows', rows: [item('Ask', { detail: 'In May' }), item('Approve', { detail: 'In June' })] } } },
+      { title: 'Decide today', layout: 'closing', items: [item('Approve the trial', { date: 'by 31 Jan' }), item('Name two teams', { date: 'by 15 Feb' })] },
+    ] });
+    const made = await call('compile_report', { report: outline(), design_preset: 'trust' });
+    assert.equal('adopted' in made, false);
+    await call('export_pptx', { deck_id: made.deck_id, filename: 'rollout.pptx' });
+    const opened = await call('open_pptx', { base64: (await readFile(join(directory, 'rollout.pptx'))).toString('base64') });
+    const ids = ['s1', 's2', 'i3', 'i4', 's5', 'i6', 'i7', 's8', 'i9', 'i10'];
+    for (const { deck_id } of [made, opened]) {
+      const send = (report, more) => call('compile_report', { deck_id, report, ...more });
+      const same = await send(outline(), { expected_revision: 0 });
+      assert.deepEqual([same.revision, same.changes.kept, same.adopted, same.sections], [0, ['s1', 's2', 's5', 's8'], ids, made.sections]);
+      const changed = outline();
+      changed.sections[1].items[0].detail = 'It asks for four fields.';
+      changed.sections[2].part.data.rows[1].label = 'Decide';
+      changed.sections[3].title = 'Decide this week';
+      const next = await send(changed, { expected_revision: 0 });
+      assert.deepEqual([next.changes, next.adopted, next.sections], [{ kept: ['s1'], remade: ['s2', 's5', 's8'], added: [], removed: [], own: [] }, ids, made.sections]);
+      // Another card in the place of one is named, and the call that says that the former one goes makes it.
+      changed.sections[1].items[1] = item('One owner', { detail: 'The service desk.' });
+      const error = await refused('compile_report', { deck_id, report: changed, expected_revision: 1 });
+      assert.match(error, /IDS_MISSING.*nor in remove: i4 "One queue"\. Give/);
+      const last = await send(changed, { expected_revision: 1, remove: ['i4'] });
+      assert.deepEqual([last.sections[1], last.adopted], [{ id: 's2', items: ['i3', 'i11'] }, ids.filter((id) => id !== 'i4')]);
+      // With ids nothing is adopted, and the answer does not speak of it.
+      const { report } = await call('get_document', { deck_id, binary: 'omit' });
+      assert.equal('adopted' in await send(report, { expected_revision: 2 }), false);
+    }
+  });
+});
+
 test('compile_report changes the report of an opened file, leaves the slides of its other sections alone and names the edits that it keeps and replaces', { timeout: 120000 }, async () => {
   await realServer(async ({ call, directory }) => {
     const say = (title, text) => ({ title, layout: 'statement', body: [text] });
