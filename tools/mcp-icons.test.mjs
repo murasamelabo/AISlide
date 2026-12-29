@@ -6,6 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { contrastRatio, defaultThemeColors } from '../packages/client/index.mjs';
 import { guidedThemeColors } from './icon-names.mjs';
+import { edit } from './testing/edits.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
@@ -85,9 +86,9 @@ test('parts, composed slides and graphs get icons by name in the colors of their
     const { deck_id } = await call('create_presentation', { title: 'Synthetic icons', setup: { design_preset: 'public' } });
     await call('edit_slides', { deck_id, expected_revision: 0, operations: [{ op: 'insert', id: 'rows', after: 'slide-1', title: 'Rows' }, { op: 'insert', id: 'graph', after: 'rows', title: 'Graph' }] });
     const at = async () => { const { revision: expected_revision } = await call('get_deck_summary', { deck_id }); return { deck_id, expected_revision }; };
-    await call('add_part', { ...await at(), slide_id: 'slide-1', id: 'cards', spec: cards({ name: 'shield-check' }, { name: 'Coins', color: '@accent2' }, { name: 'users_round', alt: 'Three people' }) });
-    await call('compose_slide', { ...await at(), slide_id: 'rows', id: 'composed', spec: { title: 'Composed', blocks: [{ kind: 'part', spec: rows({ name: 'radar' }, { name: 'database-backup' }) }] } });
-    await call('add_graph', { ...await at(), slide_id: 'graph', id: 'graph', spec: { version: 1, title: 'Graph',
+    await edit(call, 'add_part', { ...await at(), slide_id: 'slide-1', id: 'cards', spec: cards({ name: 'shield-check' }, { name: 'Coins', color: '@accent2' }, { name: 'users_round', alt: 'Three people' }) });
+    await edit(call, 'compose_slide', { ...await at(), slide_id: 'rows', id: 'composed', spec: { title: 'Composed', blocks: [{ kind: 'part', spec: rows({ name: 'radar' }, { name: 'database-backup' }) }] } });
+    await edit(call, 'add_graph', { ...await at(), slide_id: 'graph', id: 'graph', spec: { version: 1, title: 'Graph',
       nodes: [{ id: 'a', label: 'Client', x: 100, y: 200, icon: { name: 'users-round' } }, { id: 'b', label: 'Service', x: 600, y: 200, fill: '@accent1', color: '@lt1', icon: { name: 'cloud' } }], edges: [{ id: 'e', source: 'a', target: 'b' }],
       groups: [{ id: 'g', label: 'Zone', x: 560, y: 120, width: 300, height: 220, icon: { name: 'shield-check' } }] } });
 
@@ -119,8 +120,8 @@ test('steps and metrics of a composed slide get icons by name in a color that st
     for (const accent1 of [theme.colors.accent1, 'FFD54F']) {
       const { deck_id } = await call('create_presentation', { title: 'Synthetic icons', setup: { theme: { ...theme, colors: { ...theme.colors, accent1 } } } });
       await call('edit_slides', { deck_id, expected_revision: 0, operations: [{ op: 'insert', id: 'numbers', after: 'slide-1', title: 'Numbers' }] });
-      await call('compose_slide', { deck_id, expected_revision: 1, slide_id: 'slide-1', id: 'c', spec: steps });
-      await call('compose_slide', { deck_id, expected_revision: 2, slide_id: 'numbers', id: 'c', spec: numbers });
+      await edit(call, 'compose_slide', { deck_id, expected_revision: 1, slide_id: 'slide-1', id: 'c', spec: steps });
+      await edit(call, 'compose_slide', { deck_id, expected_revision: 2, slide_id: 'numbers', id: 'c', spec: numbers });
       const { deck } = await call('get_document', { deck_id });
       for (const [index, count] of [[0, 2], [1, 3]]) {
         const { elements } = deck.slides[index];
@@ -141,26 +142,25 @@ test('steps and metrics of a composed slide get icons by name in a color that st
       assert.doesNotMatch(JSON.stringify(deck), allNames);
     }
     const { deck_id } = await call('create_presentation', { title: 'Synthetic icons' });
-    const compose = (slots) => refused('compose_slide', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'c', spec: { ...steps, slots: { ...steps.slots, ...slots } } });
-    assert.match(await compose({ 'step-3': step('Share', { name: 'secure-shield' }) }), /\/spec\/slots\/step-3\/items\/0\/icon\/name: icon "secure-shield" is not in the installed Lucide library/);
+    const compose = (slots) => edit(call, 'compose_slide', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'c', spec: { ...steps, slots: { ...steps.slots, ...slots } } }, refused);
+    assert.match(await compose({ 'step-3': step('Share', { name: 'secure-shield' }) }), /\/operations\/0\/spec\/slots\/step-3\/items\/0\/icon\/name: icon "secure-shield" is not in the installed Lucide library/);
   });
 });
 
 test('names that Lucide does not have, and names where a picture belongs, are refused with what to do, and the deck stays as it was', async () => {
   await realServer(async ({ call, refused }) => {
-    const { deck_id, hash } = await call('create_presentation', { title: 'Synthetic icons' });
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic icons' });
     const at = { deck_id, expected_revision: 0 };
-    const unknown = await refused('add_part', { ...at, slide_id: 'slide-1', id: 'cards', spec: cards({ name: 'secure-shield' }, { name: 'cloud' }, { name: 'databse' }) });
-    assert.match(unknown, /\/spec\/data\/cards\/0\/icon\/name: icon "secure-shield" is not in the installed Lucide library; near names: ShieldCheck, /);
-    assert.match(unknown, /\/spec\/data\/cards\/2\/icon\/name: icon "databse" .* near names: Database, /);
+    const unknown = await edit(call, 'add_part', { ...at, slide_id: 'slide-1', id: 'cards', spec: cards({ name: 'secure-shield' }, { name: 'cloud' }, { name: 'databse' }) }, refused);
+    assert.match(unknown, /\/operations\/0\/spec\/data\/cards\/0\/icon\/name: icon "secure-shield" is not in the installed Lucide library; near names: ShieldCheck, /);
+    assert.match(unknown, /\/operations\/0\/spec\/data\/cards\/2\/icon\/name: icon "databse" .* near names: Database, /);
     const wants = /This field takes a picture \(base64 with mime_type, or the asset_id of a registered PNG or JPEG\), not an icon by name/;
     const image = { name: 'cloud' };
     const frame = { x: 0, y: 0, width: 100, height: 100 };
-    assert.match(await refused('add_part', { ...at, slide_id: 'slide-1', id: 'steps', spec: { version: 1, preset: 'flow/cards', title: 'Steps', data: { kind: 'step_cards', steps: [{ label: 'First', image }, { label: 'Second' }] } } }), wants);
-    assert.match(await refused('add_part', { ...at, slide_id: 'slide-1', id: 'callouts', spec: { version: 1, preset: 'any', title: 'Callouts', data: { kind: 'screenshot_callouts', image, callouts: [{ x: 0.5, y: 0.5, label: 'Here' }] } } }), wants);
-    assert.match(await refused('add_picture', { ...at, slide_id: 'slide-1', id: 'picture', name: 'cloud', alt: 'Cloud', frame }), wants);
-    assert.match(await refused('compose_slide', { ...at, slide_id: 'slide-1', id: 'composed', spec: { title: 'Composed', pattern: { id: 'focus/image-caption' }, slots: { image: { kind: 'image', name: 'cloud', alt: 'Cloud' }, caption: { kind: 'label', text: 'Caption' } } } }), wants);
-    assert.match(await refused('apply_operations', { ...at, expected_hash: hash, operations: [{ op: 'add_picture', slide_id: 'slide-1', id: 'picture', name: 'cloud', alt: 'Cloud', frame }] }), wants);
+    assert.match(await edit(call, 'add_part', { ...at, slide_id: 'slide-1', id: 'steps', spec: { version: 1, preset: 'flow/cards', title: 'Steps', data: { kind: 'step_cards', steps: [{ label: 'First', image }, { label: 'Second' }] } } }, refused), wants);
+    assert.match(await edit(call, 'add_part', { ...at, slide_id: 'slide-1', id: 'callouts', spec: { version: 1, preset: 'any', title: 'Callouts', data: { kind: 'screenshot_callouts', image, callouts: [{ x: 0.5, y: 0.5, label: 'Here' }] } } }, refused), wants);
+    assert.match(await edit(call, 'add_picture', { ...at, slide_id: 'slide-1', id: 'picture', name: 'cloud', alt: 'Cloud', frame }, refused), wants);
+    assert.match(await edit(call, 'compose_slide', { ...at, slide_id: 'slide-1', id: 'composed', spec: { title: 'Composed', pattern: { id: 'focus/image-caption' }, slots: { image: { kind: 'image', name: 'cloud', alt: 'Cloud' }, caption: { kind: 'label', text: 'Caption' } } } }, refused), wants);
     assert.equal((await call('get_deck_summary', { deck_id })).revision, 0);
   });
 });
@@ -232,7 +232,7 @@ test('a revision preview and its application draw an icon by name once and agree
   await realServer(async (server) => {
     const { call } = server;
     const { deck_id } = await call('create_presentation', { title: 'Synthetic icons' });
-    await call('add_part', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'rows', spec: rows(null, null) });
+    await edit(call, 'add_part', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'rows', spec: rows(null, null) });
     const { revision: expected_revision, hash: expected_hash } = await call('get_document', { deck_id });
     const base = { deck_id, expected_revision, expected_hash };
     const preview = () => call('preview_slide_revision', { ...base, slide_id: 'slide-1', edits: [{ op: 'update_part', id: 'rows', spec: rows({ name: 'radar' }, { name: 'cloud' }) }], include_images: false });
@@ -258,7 +258,7 @@ test('layout_graph and transform_graph keep the names, and add_graph draws them 
     const spec = await call('transform_graph', { spec: laidOut, operations: [{ op: 'put_node', node: { ...laidOut.nodes[1], icon: { name: 'radar' } } }] });
     assert.deepEqual(spec.nodes.map((node) => node.icon), [icon, { name: 'radar' }]);
     const { deck_id } = await call('create_presentation', { title: 'Synthetic icons' });
-    await call('add_graph', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'graph', spec });
+    await edit(call, 'add_graph', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'graph', spec });
     assert.deepEqual(await inks((await call('get_document', { deck_id })).deck.slides[0].elements), [defaultThemeColors.accent2, defaultThemeColors.accent1]);
   });
 });
@@ -332,8 +332,8 @@ test('icons on cards and in panels stand out in themes whose cards are lighter t
       await call('edit_slides', { deck_id, expected_revision: 0, operations: [{ op: 'insert', id: 'panels', after: 'slide-1', title: 'Panels' }] });
       const { theme } = (await call('get_document', { deck_id })).deck.design;
       await call('apply_theme', { deck_id, expected_revision: 1, theme: { ...theme, colors: { ...theme.colors, ...colors } } });
-      await call('add_part', { deck_id, expected_revision: 2, slide_id: 'slide-1', id: 'cards', spec: cards(icon, icon, icon) });
-      await call('add_part', { deck_id, expected_revision: 3, slide_id: 'panels', id: 'panels', spec: panels });
+      await edit(call, 'add_part', { deck_id, expected_revision: 2, slide_id: 'slide-1', id: 'cards', spec: cards(icon, icon, icon) });
+      await edit(call, 'add_part', { deck_id, expected_revision: 3, slide_id: 'panels', id: 'panels', spec: panels });
       const { deck } = await call('get_document', { deck_id });
       await standOut(deck, 'slide-1', 3, `cards of ${design_preset}`);
       await standOut(deck, 'panels', 4, `panels of ${design_preset}`);
@@ -346,13 +346,13 @@ test('the compact profile shows few tools, and the tools it exposes on demand ta
     const { tools } = await client.listTools();
     assert.ok(tools.length <= 11, `${tools.length} tools`);
     assert.ok(Buffer.byteLength(JSON.stringify(tools)) < 40 * 1024);
-    const { inputSchema } = await call('get_tool_schema', { name: 'add_part', complete: true });
+    const { inputSchema } = await call('get_tool_schema', { name: 'create_part', complete: true });
     const icons = Object.values(inputSchema.$defs).filter(({ properties }) => properties?.name && properties.base64);
     assert.equal(icons.length, 1, 'the schema holds the fields of an icon once');
     const { name } = icons[0].properties;
     assert.match((name.$ref ? inputSchema.$defs[name.$ref.split('/').at(-1)] : name).description, /^Lucide icon by name/);
     const { deck_id } = await call('create_presentation', { title: 'Synthetic icons' });
-    await call('add_part', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'cards', spec: cards({ name: 'shield-check' }, { name: 'coins' }) });
+    await edit(call, 'add_part', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'cards', spec: cards({ name: 'shield-check' }, { name: 'coins' }) });
     await call('get_tool_schema', { name: 'get_document' });
     assert.equal(picturesIn((await call('get_document', { deck_id })).deck.slides[0].elements).length, 2);
   }, 'compact');

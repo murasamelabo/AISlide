@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Network, Search, Clock, Bot, LayoutGrid, Target, RefreshCw } from 'lucide-react';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { edit } from './testing/edits.mjs';
 
 const { values, positionals } = parseArgs({ options: { input: { type: 'string' }, 'font-family': { type: 'string' } }, allowPositionals: true });
 assert.ok(positionals.length <= 1, 'Usage: node tools/comparison-panels-demo.mjs [new-output-directory] [--input content.json] [--font-family installed-font]');
@@ -107,7 +108,7 @@ try {
   assert.deepEqual(restored.parts[0].spec.data.panels.map(panel => panel.items.map(item => item.text)), input.panels.map(panel => panel.items.map(item => item.text)));
   const changedSpec = structuredClone(restored.parts[0].spec);
   changedSpec.data.panels[0].items[0].text = 'Validation';
-  await call('update_part', { deck_id: reopened.deck_id, expected_revision: restored.revision, slide_id: restored.deck.slides[0].id, id: restored.parts[0].element_id, spec: changedSpec });
+  await edit(call, 'update_part', { deck_id: reopened.deck_id, expected_revision: restored.revision, expected_hash: restored.hash, slide_id: restored.deck.slides[0].id, id: restored.parts[0].element_id, spec: changedSpec });
   await call('undo', { deck_id: reopened.deck_id });
   assert.equal((await call('get_deck_summary', { deck_id: reopened.deck_id })).hash, restored.hash);
   await call('export_pptx', { deck_id: reopened.deck_id, filename: 'comparison-panels-undo.pptx' });

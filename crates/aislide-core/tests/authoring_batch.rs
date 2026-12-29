@@ -138,7 +138,7 @@ fn rich_text_batch_projects_single_source_and_preserves_canonical_validation() {
     assert_managed_history(&before, &changed);
     let cleared = execute_request(request(&before, json!([{"op":"set_rich_text","slide_id":"slide-1","id":"shape","paragraphs":[]}]))).unwrap();
     assert_eq!(element(&cleared["document"], "shape")["text"], "");
-    reject_atomic(&before, json!({"op":"set_rich_text","slide_id":"slide-1","id":"shape","paragraphs":[{"runs":[{"text":"1","field":{"id":"11111111-1111-4111-8111-111111111111","kind":"slidenum"}}]}]}), "dedicated field operations");
+    reject_atomic(&before, json!({"op":"set_rich_text","slide_id":"slide-1","id":"shape","paragraphs":[{"runs":[{"text":"1","field":{"id":"11111111-1111-4111-8111-111111111111","kind":"slidenum"}}]}]}), "use refresh_fields or set_design_field");
     reject_atomic(&before, json!({"op":"set_rich_text","slide_id":"slide-1","id":"rect","paragraphs":paragraphs}), "requires a text box or shape");
     reject_atomic(&before, json!({"op":"set_rich_text","slide_id":"slide-1","id":"shape","paragraphs":[{"runs":[{"text":"bad\nrun"}]}]}), "paragraph separators");
     let mut invalid = shape.clone(); invalid["id"] = json!("invalid-rich"); invalid["text"] = json!("Mismatched projection");

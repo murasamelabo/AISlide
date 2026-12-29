@@ -73,8 +73,7 @@ function defaultColor(path, around, { colors, background, groups }) {
 const onPage = ({ presentation, group }) => presentation === 'icon' && !group;
 
 // What a call does to its slides, in this order. A recipe composes its slide with a pattern, and a report all of its slides, which are new.
-const operationsOf = (tool, input) => input.operations ?? (tool === 'compose_slide' ? [{ op: tool, ...input }]
-  : tool === 'compile_report' || tool.endsWith('_recipe') ? [{ op: 'compose_slide', slide_id: input.slide_id, spec: { pattern: {} } }] : []);
+const operationsOf = (tool, input) => input.operations ?? (tool === 'compile_report' || tool.endsWith('_recipe') ? [{ op: 'compose_slide', slide_id: input.slide_id, spec: { pattern: {} } }] : []);
 const composesPattern = ({ op, spec }) => op === 'compose_slide' && Boolean(spec.pattern);
 
 // Whether a deck has the design that every new one starts with, not a preset or somebody's template. is_plain in design_presets.rs looks at the

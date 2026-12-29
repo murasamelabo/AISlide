@@ -151,9 +151,9 @@ five.
   attached as a reference or as material. The read that marks the request
   seen shows them after its text; see them again with
   `get_review_attachments`. To put one in the deck, as the request asks, call
-  `register_review_attachments` and place each asset with the tool that its
-  `place_with` names: `add_picture` for a PNG or JPEG image, or for the PNG
-  preview of an SVG image whose content the core does not keep, and
-  `add_asset` for an SVG image kept as a vector. An image is the user's
+  `register_review_attachments` and place each asset with the call that its
+  `place_with` names: `apply_operations: add_picture`, the operation, for a PNG
+  or JPEG image, or for the PNG preview of an SVG image whose content the core
+  does not keep, and the tool `add_asset` for an SVG image kept as a vector. An image is the user's
   material, not a verified fact.
 - Without review mode, show the slides with `preview_presentation` and ask.

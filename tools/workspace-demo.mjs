@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Database, ShieldCheck, Cloud, Users } from 'lucide-react';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { edit } from './testing/edits.mjs';
 
 const directory = resolve(process.argv[2] ?? `.artifacts/workspace-ux-${Date.now()}`);
 await mkdir(directory, { recursive: true });
@@ -49,7 +50,7 @@ try {
   await call('apply_transaction', { deck_id, expected_revision: document.revision, operations: iconOperations });
   const catalog = await call('graph_catalog');
   document = await call('get_document', { deck_id });
-  await call('add_graph', { deck_id, expected_revision: document.revision, slide_id: 'architecture', id: 'graph', spec: catalog.examples[0].spec });
+  await edit(call, 'add_graph', { deck_id, expected_revision: document.revision, expected_hash: document.hash, slide_id: 'architecture', id: 'graph', spec: catalog.examples[0].spec });
   document = await call('get_document', { deck_id });
   await call('add_object', { deck_id, expected_revision: document.revision, slide_id: 'chart', id: 'native-chart', kind: 'chart', preset: 'column' });
   await call('export_pptx', { deck_id, filename: 'workspace-source.pptx' });

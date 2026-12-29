@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { edit } from './testing/edits.mjs';
 
 const { values, positionals } = parseArgs({ options: { 'font-family': { type: 'string' }, editorial: { type: 'boolean', default: false } }, allowPositionals: true });
 assert.ok(positionals.length <= 1, 'Usage: node tools/briefing-demo.mjs [new-output-directory] [--font-family installed-font] [--editorial]');
@@ -210,7 +211,7 @@ try {
   const changed = structuredClone(target.spec);
   if (values.editorial) changed.data.steps[0].detail = '承認済みの情報を揃え、根拠を確認する。';
   else changed.data.rows[0].detail = '所見を検証し、提案を承認する。';
-  await call('update_part', { deck_id: reopened.deck_id, expected_revision: restored.revision, slide_id: target.slide_id, id: target.element_id, spec: changed });
+  await edit(call, 'update_part', { deck_id: reopened.deck_id, expected_revision: restored.revision, expected_hash: restored.hash, slide_id: target.slide_id, id: target.element_id, spec: changed });
   await call('undo', { deck_id: reopened.deck_id });
   assert.equal((await call('get_deck_summary', { deck_id: reopened.deck_id })).hash, restored.hash);
   await call('export_pptx', { deck_id: reopened.deck_id, filename: 'briefing-demo-undo.pptx' });

@@ -413,7 +413,7 @@ impl<'a> Adviser<'a> {
 		if !away.is_empty() && count * 10 >= titles.len() * 6 {
 			let (pages, ids): (Vec<usize>, Vec<&str>) = away.into_iter().unzip();
 			self.say("TITLE_JUMPS", &pages, &ids, format!("The title of {} slide(s) stands a little off the place it has on the others ({:.0}, {:.0}), so it jumps when the slides are changed", pages.len(), place.x0, place.y0),
-				&["Give these titles the position of the others with set_frames, or take the position from the layout (assign_layout)"]);
+				&["Give these titles the position of the others with set_frame, or take the position from the layout (assign_layout)"]);
 		}
 		let sizes: BTreeSet<i64> = titles.iter().map(|(_, _, _, size)| size.round() as i64).collect();
 		if sizes.len() > 2 {

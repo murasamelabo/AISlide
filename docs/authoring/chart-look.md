@@ -13,7 +13,7 @@ A chart without `options.style` is unchanged. Its XML, preview and static export
 | `update_chart` | Kept. A chart without a style gets one only when the call sends `options.style`; `{}` is enough | Follow the new kind and data |
 | `replace_deck`, imported presentations, raw transactions | Never added | No |
 
-`apply_operations`, `add_elements` and `update_chart` answer with `charts:[{slide_id,id,colors,style?}]`, so a caller sees the values that were filled in.
+`apply_operations` answers `add_elements` and `update_chart` with `charts:[{slide_id,id,colors,style?}]`, so a caller sees the values that were filled in.
 
 ## Fields
 
