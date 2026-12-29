@@ -50,7 +50,7 @@ import type { CapacityProfile, SessionRecovery } from '../../../packages/client/
 import type { ReplaceOptions } from '../../../packages/client/index.mjs'
 import { PicturePanel } from './PicturePanel'
 import type { NewPicture } from './PicturePanel'
-import type { AislideDocument, PresetPhotoCatalog, Deck, Element, Compiled, Exported, Report, Inspection, ProviderStatus, LayoutReport, Design, DesignPreset, ObjectCatalog, Theme } from './types'
+import type { AislideDocument, PresetPhotoCatalog, Deck, Element, Exported, Report, Inspection, ProviderStatus, LayoutReport, Design, DesignPreset, ObjectCatalog, Theme } from './types'
 
 const client = new AislideClient(core)
 /** The slides that open, divide or close a deck, which have a place for a picture. */
@@ -460,11 +460,12 @@ export default function Studio() {
   }
   // A report that was compiled by itself counts its IDs from 1. Where one of them is used up in this document, the core refuses it with `ID_RETIRED` or `SLIDE_ID_RETIRED`, and
   // the report becomes a new document.
-  async function applyReport(next: Deck, options: Pick<ReplaceOptions, 'sources' | 'bindings' | 'report'>, label: string) {
+  async function applyReport(made: DocumentSession, label: string) {
+    const { deck: next, sources, bindings, report, parts = [] } = made.document
     const done = () => { changeSlide(0); setStatus(label); setModal(null) }
-    try { await apply(next, options); done(); return } catch (reason) { if (!String(reason).includes('ID_RETIRED')) throw reason }
+    try { await apply(next, { sources, bindings, report, parts }); done(); return } catch (reason) { if (!String(reason).includes('ID_RETIRED')) throw reason }
     const start = async () => {
-      session.current = await client.createDocument({ id: crypto.randomUUID(), deck: next, ...options }, { capacityProfile }); setDocumentState(session.current.document)
+      session.current = made; setDocumentState(made.document)
       setSavedHash(null); setFilename('report.pptx'); done()
     }
     if (dirty) setPendingReplacement(() => start)
@@ -938,8 +939,8 @@ export default function Studio() {
       <Tool label="Import masters" disabled={disable || hasDrafts} onClick={() => setModal('master-import')}><FileInput size={18} /></Tool>
       {deck?.design && slide && <><select aria-label="Slide layout" className="layout-select" disabled={disable} value={slideLayout?.id} onChange={(event) => { const layout_id = event.target.value; void run(async () => apply(await core<Deck>({ op: 'assign_layout', deck, slide_id: slide.id, layout_id }))) }}>{deck.design.layouts.map((layout) => <option key={layout.id} value={layout.id}>{layout.name}</option>)}</select><Tool label="Reset layout" disabled={disable || !slide.layout_id} onClick={() => void run(async () => apply(await core<Deck>({ op: 'assign_layout', deck, slide_id: slide.id, layout_id: slide.layout_id })))}><RotateCcw size={18} /></Tool></>}
       <Tool label="New report" disabled={disable} onClick={() => replacePresentation(async () => {
-        const report = await core<Report>({ op: 'sample' }); const result = await core<Compiled>({ op: 'compile', report })
-        session.current = await client.createDocument({ id: crypto.randomUUID(), deck: result.deck, report: result.report }, { capacityProfile }); setDocumentState(session.current.document)
+        const made = await client.createReport(crypto.randomUUID(), await core<Report>({ op: 'sample' }), { capacityProfile })
+        session.current = made.session; setDocumentState(made.session.document)
         setSavedHash(null); setFilename('sample-report.pptx'); setImportWarnings([]); changeSlide(0); setStatus('New synthetic report')
       })}><Presentation size={18} /></Tool>
       <Tool label="Validate layout" disabled={disable} onClick={() => void run(async () => { setLayoutReport(await core<LayoutReport>({ op: 'measure_layout', deck })); setModal('layout') })}><ScanLine size={18} /></Tool>
@@ -1042,7 +1043,7 @@ export default function Studio() {
     }}><label className="field">{nameDialog.kind === 'save' ? 'PPTX filename' : nameDialog.kind === 'slide' ? 'Slide title' : 'Presentation title'}<input autoFocus aria-label={nameDialog.kind === 'save' ? 'PPTX filename' : nameDialog.kind === 'slide' ? 'Slide title' : 'Presentation title'} value={nameDialog.value} required maxLength={nameDialog.kind === 'save' ? 180 : 120} disabled={busy} onChange={(event) => setNameDialog({ ...nameDialog, value: event.target.value })} /></label>{error && <p role="alert" className="error">{error}</p>}<div className="form-actions"><button type="button" className="secondary" disabled={busy} onClick={() => setNameDialog(null)}>Cancel</button><button type="submit" className="primary" disabled={busy}>{nameDialog.kind === 'save' ? 'Save PPTX' : 'Apply'}</button></div></form></Modal>}
 
     {modal === 'generate' && provider && <Modal title="Generate report" onClose={closeModal}>
-      <GenerationPanel provider={provider} designs={designChoices} onBusy={setBusy} onApply={(draft) => void run(() => applyReport(draft.compiled.deck, { report: draft.report, sources: [], bindings: [] }, 'AI draft / Content unverified'))} />
+      <GenerationPanel provider={provider} designs={designChoices} capacityProfile={capacityProfile} onBusy={setBusy} onApply={(made) => void run(() => applyReport(made, 'AI draft / Content unverified'))} />
       {error && <p role="alert" className="error modal-error">{error}</p>}
     </Modal>}
 
@@ -1071,10 +1072,10 @@ export default function Studio() {
     {modal === 'design' && designDefaults && deck && <Modal title="Masters and layouts" onClose={closeModal}><DesignPanel design={designDefaults} deck={deck} onBusy={setBusy} onSave={(design, auxiliary_design) => redesign({ op: 'update_design', deck: { ...deck, auxiliary_design }, design })} onPreset={(preset_id, design, auxiliary_design) => redesign({ op: 'update_design', deck: { ...deck, auxiliary_design }, design }, { op: 'apply_design_preset', preset_id })} /></Modal>}
 
     {modal === 'sources' && <Modal title="Sources" onClose={closeModal}>
-      <SourcePanel sources={documentState?.sources ?? []} onBusy={setBusy} onApply={async (result, source) => {
+      <SourcePanel sources={documentState?.sources ?? []} capacityProfile={capacityProfile} onBusy={setBusy} onApply={async (made) => {
         const label = 'Source-bound report / Data not independently verified'
-        if (hasOrigin) { const next = await client.createDocument({ id: crypto.randomUUID(), deck: result.compiled.deck, report: result.report, sources: [source], bindings: result.bindings }, { capacityProfile }); session.current = next; setDocumentState(next.document); changeSlide(0); setStatus(label); setModal(null) }
-        else await applyReport(result.compiled.deck, { report: result.report, sources: [source], bindings: result.bindings }, label)
+        if (hasOrigin) { session.current = made; setDocumentState(made.document); changeSlide(0); setStatus(label); setModal(null) }
+        else await applyReport(made, label)
       }} onAttach={async (source) => {
         if (!deck) return
         await apply(deck, { sources: [...(documentState?.sources ?? []).filter((entry) => entry.id !== source.id), source] })

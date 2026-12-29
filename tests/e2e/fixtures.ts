@@ -4,7 +4,7 @@ import type { Locator, Page, Request, Response } from '@playwright/test'
 export async function waitForCoreOperation(page: Page, operation: string) {
   const response = await page.waitForResponse(response => response.url().endsWith('/api/core')
     && response.request().method() === 'POST' && response.request().postDataJSON().op === operation)
-  expect(response.ok()).toBe(true)
+  expect(response.ok(), response.ok() ? operation : await response.text()).toBe(true)
   expect(await response.finished()).toBeNull()
 }
 
@@ -55,13 +55,13 @@ export async function openSample(page: Page, limit = (test.info().timeout || 30_
     const request = response.request()
     if (!requests.has(request)) return
     requests.set(request, String(response.status()))
-    if (!response.ok() && ['create_presentation', 'sample', 'compile', 'new_document', 'export_presentation'].includes(operation(request))) refuse(new Error(await response.text().catch(() => 'no text')))
+    if (!response.ok() && ['create_presentation', 'sample', 'compile', 'export_presentation'].includes(operation(request))) refuse(new Error(await response.text().catch(() => 'no text')))
   }
   const lost = (request: Request) => { if (requests.has(request)) requests.set(request, request.failure()?.errorText ?? 'failed') }
   const open = async () => {
     await page.goto('/', { waitUntil: 'domcontentloaded' })
     await Promise.all([
-      waitForCoreOperation(page, 'new_document'),
+      waitForCoreOperation(page, 'compile'),
       page.getByRole('button', { name: 'New report', exact: true }).click(),
     ])
     await expect(page.locator('.thumbnail')).toHaveCount(12)

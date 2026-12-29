@@ -1,5 +1,5 @@
 ﻿//! Diagrams whose author names boxes and arrows and no coordinates. What is measured is the drawing, in pixels of the slide.
-use aislide_core::{editing::{create_with_setup, PresentationSetup}, execute_request};
+use aislide_core::{editing::create_with_setup, execute_request, setup::Setup};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -344,7 +344,7 @@ impl Drawing {
 const FRAMES: [&str; 3] = ["split/1-1", "split/2-1", "focus/full"];
 
 fn blank(preset: &str) -> Value {
-    let setup = PresentationSetup { design_preset: Some(preset.into()), ..Default::default() };
+    let setup = Setup { design_preset: Some(preset.into()), ..Default::default() };
     serde_json::to_value(create_with_setup("arrange".into(), "Synthetic diagrams".into(), &setup).unwrap()).unwrap()
 }
 

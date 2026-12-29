@@ -4,6 +4,7 @@ import type { PartCatalog, PartSpec, GraphCatalog, GraphIcon, GraphSpec, GraphOp
 import type { AuthoringProfile, BestPracticeGuide, BestPracticeProfiles, GuidedInput, GuidedReview } from './types'
 import type { ProposalGuide, ProposalBrief, ProposalSelection, PresentationProposal, PresentationPlan, ProposalAlignment } from './types'
 import type { RecipeCatalog, RecipeIntent, RecipeSelection, RecipeRecommendationReport, RecipePreview, RecipeApplyOptions, ComponentProfile, ComponentStyles } from './types'
+import type { DesignPresetId, GenerationInput, GenerationProvenance, Issue, PartInstance, Setup } from './types'
 import type { ArchitectureIconCatalog, ArchitectureIconAssets } from './types'
 import type { MasterSourceInput, MasterSourceInspection, MasterImportInput, MasterImportPreview } from './types'
 import type { AuthoringOperation, Frame, Crop, ConnectorSettings, PictureInput, RunStyle, ShapeAdjustment, SlideImportInput } from './types'
@@ -49,8 +50,10 @@ export type SessionSummary = {
   slide_id?: string; element_count?: number
   elements?: { id: string; type: Element['type']; parent_id: string | null; frame: Frame; text_preview?: string; text_truncated?: boolean; child_count?: number }[]
 }
+/** A new report as a session, and what the compiler has to say about it. */
+export type CreatedReport = { session: DocumentSession; issues: Issue[] }
 export type AssignLayoutOptions = TransactionOptions & { preserveFreeform?: boolean }
-export type ReplaceOptions = TransactionOptions & { sources?: SourceDocument[]; bindings?: SourceBinding[]; report?: Report | null }
+export type ReplaceOptions = TransactionOptions & { sources?: SourceDocument[]; bindings?: SourceBinding[]; report?: Report | null; parts?: PartInstance[] }
 export type CoreTransport = <T>(request: unknown, options?: RequestOptions) => Promise<T>
 /** `page` is the size of the page that the object is for, 1280 x 720 px by default. A session makes its objects for its own page. */
 export type ObjectInput = { id: string; kind: ObjectKind; preset?: string; rows?: number; columns?: number; page?: { width: number; height: number } }
@@ -130,7 +133,13 @@ export class AislideClient {
   createPart(input: { id: string; spec: PartSpec; theme?: Theme; look?: import('./types').PartLook }, options?: RequestOptions): Promise<Element>
   createObject(input: ObjectInput, options?: RequestOptions): Promise<Element>
   createAsset(input: AssetInput, options?: RequestOptions): Promise<Element>
-  createPresentation(id: string, title?: string, options?: RequestOptions & { setup?: import('./types').PresentationSetup }): Promise<DocumentSession>
+  createPresentation(id: string, title?: string, options?: RequestOptions & { /** The preset `none` is the plain design, for a page that is recreated exactly. */ setup?: Omit<Setup, 'design_preset'> & { design_preset?: DesignPresetId | 'none' } }): Promise<DocumentSession>
+  /** A new presentation from an outline. The texts are measured in the theme and the font of `setup`. */
+  createReport(id: string, report: Report, options?: RequestOptions & { setup?: Setup }): Promise<CreatedReport>
+  /** The same from cells of an ingested source, to which its values stay linked. */
+  createDataReport(id: string, source: SourceDocument, mapping: DataMapping, options?: RequestOptions & { setup?: Setup }): Promise<CreatedReport>
+  /** The same from the configured model. Its content is unverified. */
+  generateReport(id: string, input: GenerationInput, options?: RequestOptions): Promise<CreatedReport & { provenance: GenerationProvenance }>
   openPresentation(id: string, base64: string, options?: RequestOptions): Promise<{ session: DocumentSession; warnings: string[]; format: 'open_xml_pptx' }>
   /** `parts` are the diagram definitions of a compiled report, so that its diagrams can be changed as a whole. */
   createDocument(input: { id: string; deck: Deck; sources?: SourceDocument[]; bindings?: SourceBinding[]; report?: Report | null; parts?: import('./types').PartInstance[] }, options?: RequestOptions): Promise<DocumentSession>
@@ -190,7 +199,7 @@ export class DocumentSession {
   importSlides(source: AislideDocument, input: SlideImportInput, options?: AuthoringOptions): Promise<AislideDocument>
   replaceDeck(deck: Deck, options?: ReplaceOptions): Promise<AislideDocument>
   /** Changes the report, also in an opened presentation: the slides of its changed sections are made anew, in the design that the deck has by now, or all of them in that of another `designPreset`. The others stay as they are, and so do slides that were added. `slides` tells which is which, `keptEdits` which edits stay on the slides made anew, for the report says the same there as before, and `overwritten` which are replaced; one Undo. The report has the `id` of each section, item and metric that stays, or `remove` names it; one without `id` gets that of the former one which it surely is, listed in `adopted`, and is new elsewhere. Values from cells of a source keep their bindings where the report still has them. Each slide has the ID of its section. */
-  updateReport(report: Report, options?: TransactionOptions & { designPreset?: string; remove?: string[] }): Promise<{ document: AislideDocument; issues: import('./types').Issue[]; slides: import('./types').SlideChanges; overwritten: import('./types').ReportEdit[]; keptEdits: import('./types').ReportEdit[]; adopted: string[] }>
+  updateReport(report: Report, options?: TransactionOptions & { /** Another design, theme or font makes all slides of the report anew. */ designPreset?: string; theme?: Theme; fontFamily?: string; remove?: string[] }): Promise<{ document: AislideDocument; issues: import('./types').Issue[]; slides: import('./types').SlideChanges; overwritten: import('./types').ReportEdit[]; keptEdits: import('./types').ReportEdit[]; adopted: string[] }>
   updateDesign(design: Design, options?: TransactionOptions): Promise<AislideDocument>
   setMasterTheme(masterId: string, theme: Theme | null, options?: TransactionOptions): Promise<AislideDocument>
   setDesignField(field: import('./types').DesignField, options?: TransactionOptions): Promise<AislideDocument>

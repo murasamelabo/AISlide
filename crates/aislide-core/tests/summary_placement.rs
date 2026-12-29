@@ -1,8 +1,8 @@
-﻿use aislide_core::{editing::{create_with_setup, PresentationSetup}, execute_request};
+﻿use aislide_core::{editing::create_with_setup, execute_request, setup::Setup};
 use serde_json::{json, Value};
 
 fn document() -> Value {
-    let setup = PresentationSetup { design_preset: Some("trust".into()), ..Default::default() };
+    let setup = Setup { design_preset: Some("trust".into()), ..Default::default() };
     serde_json::to_value(create_with_setup("summary".into(), "Synthetic summary placement".into(), &setup).unwrap()).unwrap()
 }
 

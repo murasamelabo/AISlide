@@ -1164,7 +1164,7 @@ mod tests {
             let result = crate::authoring_batch::apply_operations(document, document.revision, &document.hash, &operations).unwrap();
             (crate::design_tokens::RESOLVED.get(), result.document)
         };
-        let setup = crate::editing::PresentationSetup { design_preset: Some("trust".into()), ..Default::default() };
+        let setup = crate::setup::Setup { design_preset: Some("trust".into()), ..Default::default() };
         let blank = crate::editing::create_with_setup("look".into(), "Synthetic charts".into(), &setup).unwrap(); let slide = blank.deck.slides[0].id.clone();
         let chart = |id: &str, options: serde_json::Value| serde_json::json!({"op":"add_elements","slide_id":slide,"elements":[{"type":"chart","id":id,"x":64,"y":140,"width":500,"height":300,"kind":"column","categories":["A","B"],"series":[{"name":"Orders","values":[4, 9]}],"options":options}]});
         let (lookups, document) = edit(&blank, serde_json::json!([chart("one", serde_json::json!({})), chart("two", serde_json::json!({}))]));

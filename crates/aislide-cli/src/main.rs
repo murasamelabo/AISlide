@@ -1,4 +1,4 @@
-﻿use aislide_core::{Error, Result, document, execute_request, protocol::MAX_REQUEST_BYTES, report::{CompileOptions, NewReport, ReportInput, compile_new}, pptx::inspect_pptx};
+﻿use aislide_core::{Error, Result, document, execute_request, protocol::MAX_REQUEST_BYTES, report::{ReportInput, compile_new}, setup::Setup, pptx::inspect_pptx};
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -80,11 +80,12 @@ fn run() -> Result<()> {
             let mut request = serde_json::json!({"report":aislide_core::preflight::json(json_bytes(&input))?});
             aislide_core::photos::resolve(&mut request, MAX_REQUEST_BYTES - input.len())?;
             let report: ReportInput = serde_json::from_value(request["report"].take())?;
-            let NewReport { compiled, report } = compile_new(report, &CompileOptions { design_preset: args.get(4).cloned() })?;
-            let (slides, issues) = (compiled.deck.slides.len(), serde_json::to_value(&compiled.issues)?);
+            let made = compile_new(report, &Setup { design_preset: args.get(4).cloned(), ..Default::default() })?;
+            let made = made.compiled.into_document("report".into(), made.report, Vec::new(), Vec::new(), Default::default())?;
+            let (slides, issues) = (made.document.deck.slides.len(), serde_json::to_value(&made.issues)?);
             // The report and the definitions of its diagrams are in the file, so that a diagram can be edited as one when it is opened again. Nothing but the
             // structure decides whether there is a file.
-            let (bytes, warnings) = document::structural_bytes(&document::create_with_parts("report".into(), compiled.deck, compiled.parts, Vec::new(), Vec::new(), Some(report), Default::default())?)?;
+            let (bytes, warnings) = document::structural_bytes(&made.document)?;
             let destination = Path::new(&args[2]);
             let parent = destination.parent().filter(|value| !value.as_os_str().is_empty()).unwrap_or(Path::new("."));
             let mut temporary = tempfile::NamedTempFile::new_in(parent)?;

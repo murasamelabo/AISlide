@@ -1,4 +1,4 @@
-﻿use crate::{composition::PicturePlace, graphs::{GraphDirection, GraphEdge, GraphIcon, GraphLayoutGroup, GraphLayoutNode}, model::{Deck, Slide, Element, Issue, ChartKind, ChartSeries, ChartOptions, element_list, valid_text, validate_deck, validate_rows}, parts::{state::PartInstance, PartData}, report_design::line_ids, Error, Result};
+﻿use crate::{composition::PicturePlace, data_report::SourceBinding, document::Document, graphs::{GraphDirection, GraphEdge, GraphIcon, GraphLayoutGroup, GraphLayoutNode}, limits::CapacityProfile, model::{Deck, Slide, Element, Issue, ChartKind, ChartSeries, ChartOptions, element_list, valid_text, validate_deck, validate_rows}, parts::{state::PartInstance, PartData}, report_design::line_ids, setup::Setup, sources::SourceDocument, Error, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -207,12 +207,15 @@ pub struct CompiledReport {
 #[derive(Debug, Serialize)]
 pub struct NewReport { #[serde(flatten)] pub compiled: CompiledReport, pub report: ReportInput }
 
-/// Compilation options. Without a design preset the fixed legacy report layout is produced.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct CompileOptions {
-    /// Design preset whose tokens and layout patterns place each section; see `design_presets`.
-    #[serde(skip_serializing_if = "Option::is_none")] pub design_preset: Option<String>,
+/// A new report as a document, with the definitions of its diagrams, and what the compiler has to say about it.
+#[derive(Serialize)]
+pub struct ReportDocument { pub document: Document, pub issues: Vec<Issue> }
+
+impl CompiledReport {
+    /// The document of these slides, of the report that they show, and of the files that it was made from with the links to their cells.
+    pub fn into_document(self, id: String, report: ReportInput, sources: Vec<SourceDocument>, bindings: Vec<SourceBinding>, profile: CapacityProfile) -> Result<ReportDocument> {
+        Ok(ReportDocument { document: crate::document::create_with_parts(id, self.deck, self.parts, sources, bindings, Some(report), profile)?, issues: self.issues })
+    }
 }
 
 const INK: &str = "202525";
@@ -442,22 +445,24 @@ pub(crate) fn font_parity_issue() -> Issue {
 }
 
 /// Compiles a report that belongs to no document yet, and gives it its IDs.
-pub fn compile_new(mut report: ReportInput, options: &CompileOptions) -> Result<NewReport> {
+pub fn compile_new(mut report: ReportInput, setup: &Setup) -> Result<NewReport> {
     crate::report_pictures::require(&report)?;
     crate::ids::check_names(&report)?;
     crate::ids::Ids::default().fill(&mut report, None, &[])?;
-    let compiled = compile_report_with(&report, options)?;
+    let compiled = compile_report_with(&report, setup)?;
     crate::report_pictures::name(&mut report, &compiled.deck)?;
     Ok(NewReport { compiled, report })
 }
 
-/// Compiles with options; without a design preset this is exactly `compile_report`.
-pub fn compile_report_with(report: &ReportInput, options: &CompileOptions) -> Result<CompiledReport> {
+/// Compiles a report in the design, the theme and the font of a new deck. Without a design it has the fixed layouts, and the issues name its texts that have no room there.
+pub fn compile_report_with(report: &ReportInput, setup: &Setup) -> Result<CompiledReport> {
     crate::report_pictures::require(report)?;
-    match options.design_preset.as_deref() {
-        None => compile_report(report),
-        Some(preset) => crate::report_design::compile(&*crate::ids::filled(report)?, preset),
-    }
+    let shell = setup.shell()?;
+    let report = &*crate::ids::filled(report)?;
+    if !shell.design.as_ref().is_none_or(crate::design_presets::is_plain) { return crate::report_design::compile_in(report, shell, false); }
+    let mut compiled = at_fixed_places(report, shell)?;
+    compiled.issues.extend(misfits(report, &compiled.deck, compiled.deck.slides.iter()));
+    Ok(compiled)
 }
 
 /// How `compile_like` arranges the slides: as the deck asks for it, in the design of the deck in any case, or as if a text had no room in the layouts of that design, where somebody has
@@ -484,23 +489,11 @@ pub(crate) fn at_fixed_places(report: &ReportInput, shell: Deck) -> Result<Compi
     Ok(compiled)
 }
 
-/// Compiles a report for the pages of a deck that was made from an earlier state of it: in the design that the deck has by now, or in that of
-/// another `preset`, which leaves what was added to the master. Our designs are composed on the usual page, and the slides come from there to the page
-/// of the deck as with `resize_canvas`.
-pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&str>, arrangement: Arrangement) -> Result<CompiledReport> {
+/// Compiles a report for the pages of a deck that was made from an earlier state of it, in the design of `shell`: that of the deck, or another one that it is to get
+/// (`Setup::shell_like`). Our designs are composed on the usual page, and the slides come from there to the page of the deck as with `resize_canvas`.
+pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, shell: Deck, arrangement: Arrangement) -> Result<CompiledReport> {
     crate::report_pictures::require(report)?;
     let page = (deck.width, deck.height);
-    let mut shell = shell(deck);
-    if let Some(preset) = preset.filter(|preset| !deck.design.as_ref().is_some_and(|design| crate::design_presets::is_of(design, preset))) {
-        let mut chosen = crate::design_presets::preset(preset)?;
-        if deck.design.is_none() { crate::canvas::fit_templates(&mut chosen.design, page); shell.design = Some(chosen.design); }
-        else {
-            // A preset is applied to slides, of which this deck has none yet.
-            shell.slides.extend(report.sections.first().map(|section| Slide { title: "Blank".into(), notes: String::new(), ..slide(report, section) }));
-            shell = crate::design_presets::apply(shell, preset)?;
-            shell.slides.clear();
-        }
-    }
     // With a date, a number or a theme a deck without a design gets the starter design, and its slides stay where they are, on no layout. So do the new ones, unless the
     // report has got something that has no place there. In a file every slide has a layout, but only those of a design are called after it. A slide that somebody has added says
     // nothing about the others.
@@ -546,12 +539,8 @@ fn complete(deck: &mut Deck, before: &Deck) -> Result<()> {
     crate::fields::complete(deck, slides, |layout, template| !crate::fields::chosen(layout, template) || crate::fields::shows(before, template), true)
 }
 
-/// Compiles a report without a design, and says which of its texts have no room.
-pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {
-    let mut compiled = fixed(report)?;
-    compiled.issues.extend(misfits(&*crate::ids::filled(report)?, &compiled.deck, compiled.deck.slides.iter()));
-    Ok(compiled)
-}
+/// Compiles a report for which nobody has named a design.
+pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> { compile_report_with(report, &Setup::default()) }
 
 /// The texts of these slides of `deck` that have no room at their fixed places, each with its field in the report, or with its element where the slide has other words by hand. An export
 /// refuses such a text. Of a table the first cell is told, and what the slides have in common once.

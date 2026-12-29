@@ -176,8 +176,7 @@ pub fn recommend(intent: &RecipeIntent) -> Result<Vec<Recommendation>> {
 
 fn upper_source_is_larger(intent: &RecipeIntent) -> Result<bool> {
     let Some(size) = &intent.source_dimensions else { return Ok(false) };
-    let document = crate::editing::create("recipe-selection".into(), "Recipe layout assessment".into())?;
-    let tokens = crate::design_tokens::resolve_profile(&document.deck, Some(crate::design_tokens::ComponentProfile::TechnicalBriefing))?;
+    let tokens = crate::design_tokens::resolve_profile(&crate::editing::plain_deck("Recipe layout assessment".into()), Some(crate::design_tokens::ComponentProfile::TechnicalBriefing))?;
     let contained_width = |pattern: &str, count| -> Result<f64> {
         let options = crate::layout_patterns::ResolveOptions { message_band: true, count, ..Default::default() };
         let placed = crate::layout_patterns::placement(pattern, tokens.canvas, Some(tokens.frames.body), Some(tokens.gaps), &options)?;

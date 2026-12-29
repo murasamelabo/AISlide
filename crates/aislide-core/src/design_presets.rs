@@ -8,7 +8,12 @@ pub struct Region { pub layout_id: String, pub name: String, pub x: f64, pub y: 
 #[derive(Clone, Debug, Serialize)]
 pub struct Rules { pub margin: f64, pub gutter: f64, pub heading_size: f64, pub body_size: f64, pub regions: Vec<Region> }
 #[derive(Clone, Debug, Serialize)]
-pub struct Preset { pub id: String, pub name: String, pub rules: Rules, pub design: Design }
+pub struct Preset {
+    pub id: String, pub name: String,
+    /// Whether a new deck gets it for which no preset is named.
+    #[serde(skip_serializing_if = "std::ops::Not::not")] pub default: bool,
+    pub rules: Rules, pub design: Design,
+}
 
 /// Generation of the preset templates. A deck keeps the one it was made with until a preset is applied again; both are recognized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,8 +63,10 @@ fn style_of(design: &Design) -> Option<&'static Style> {
     STYLES.iter().find(|style| style.name == master.name)
 }
 
-/// Whether `design` is that of the preset `id`, also when a color or a template was changed since.
-pub(crate) fn is_of(design: &Design, id: &str) -> bool { style_of(design).is_some_and(|style| style.id == id) }
+pub(crate) fn is_of(design: &Design, id: &str) -> bool { name_of(design) == Some(id) }
+
+/// The preset that a design was made from, also when a color or a template was changed since.
+pub(crate) fn name_of(design: &Design) -> Option<&'static str> { style_of(design).map(|style| style.id) }
 
 /// The design of the preset that this one was made from, without what somebody has changed since.
 pub(crate) fn unchanged(design: &Design) -> Option<Design> { Some(build(style_of(design)?, Version::Second).ok()?.design) }
@@ -161,10 +168,7 @@ pub(crate) fn composing_page(deck: &Deck) -> Result<Option<(Deck, bool)>> {
     Ok(Some((usual, true)))
 }
 
-/// Catalog preset by ID.
-pub(crate) fn preset(id: &str) -> Result<Preset> {
-    build(STYLES.iter().find(|style| style.id == id).ok_or_else(|| Error::Invalid(format!("design preset {id} not found; call design_presets for preset IDs")))?, Version::Second)
-}
+fn style(id: &str) -> Result<&'static Style> { STYLES.iter().find(|style| style.id == id).ok_or_else(|| Error::Invalid(format!("design preset {id} not found; call design_presets for preset IDs"))) }
 
 /// Sizes of the slides that open, divide and close a deck. The caption is the date line of a cover; footers use the caption size of the tokens.
 pub(crate) fn voice(id: &str, margin: f64, heading: f64, body: f64) -> Voice {
@@ -338,7 +342,7 @@ fn build(style: &Style, version: Version) -> Result<Preset> {
             regions.push(Region { layout_id: format!("preset-{target}"), name: if target == "visual-content" { "Visual / chart / part".into() } else { format!("Content {}", index + 1) }, x: horizontal, y: body_top, width: region_width, height: body_height });
         }
     }
-    Ok(Preset { id: style.id.into(), name: style.name.into(), rules: Rules { margin, gutter: style.gutter, heading_size: style.heading, body_size: style.body, regions }, design })
+    Ok(Preset { id: style.id.into(), name: style.name.into(), default: crate::setup::DEFAULT == Some(style.id), rules: Rules { margin, gutter: style.gutter, heading_size: style.heading, body_size: style.body, regions }, design })
 }
 
 pub fn catalog() -> Result<Vec<Preset>> { STYLES.iter().map(|style| build(style, Version::Second)).collect() }
@@ -682,7 +686,7 @@ fn settle_templates(design: &mut Design, own: &Design, from: (u32, u32), to: (u3
 /// the warnings tell its sizes. `fields` stand on its master and its layouts where they were put (`fields::added`), and get their places in the preset. `moved` gets the
 /// templates that have other places then, for `fields::step_aside_from`.
 fn dress(deck: Deck, preset_id: &str, by: f64, fields: &BTreeSet<(Option<String>, String)>, moved: &mut BTreeSet<(String, u32)>) -> Result<(Deck, Vec<crate::export_static::RenderWarning>)> {
-    let style = STYLES.iter().find(|style| style.id == preset_id).ok_or_else(|| Error::Invalid("design preset not found".into()))?;
+    let style = style(preset_id)?;
     let mut preset = build(style, Version::Second)?;
     let previous_design = deck.design.clone().unwrap_or_default();
     let (previous_preset, version) = identify(&previous_design)?.unzip();

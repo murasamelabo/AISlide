@@ -284,7 +284,7 @@ fn reconcile_metadata(package: &mut Package, topology: &Topology, keep: &BTreeSe
 }
 
 fn blank_slide(package: &mut Package, main: &str, layout: &str) -> Result<()> {
-    let mut deck = crate::editing::create("template-blank".into(), "Template".into())?.deck;
+    let mut deck = crate::editing::plain_deck("Template".into());
     deck.slides[0].inherit_background = true;
     let generated = Package::open(crate::pptx::export_pptx(&deck)?)?;
     let path = (1..=8192).map(|number| format!("ppt/slides/aislide-template-blank-{number}.xml"))

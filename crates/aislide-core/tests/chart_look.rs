@@ -1,6 +1,6 @@
 ﻿//! The designed look of new charts (`options.style`): who fills it, what the file says, what comes back and what the preview promises.
 //! No test here depends on an installed font: texts are checked by what they say and where they are, never by their exact width.
-use aislide_core::{editing::{create_with_setup, PresentationSetup}, execute_request, package::Package};
+use aislide_core::{editing::create_with_setup, execute_request, package::Package, setup::Setup};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -12,7 +12,7 @@ const KINDS: [&str; 18] = ["column", "bar", "line", "pie", "doughnut", "area", "
 const EXTENDED: [&str; 6] = ["funnel", "waterfall", "histogram", "box_whisker", "treemap", "sunburst"];
 
 fn new_deck(preset: Option<&str>) -> Value {
-    let setup = PresentationSetup { design_preset: preset.map(String::from), ..Default::default() };
+    let setup = Setup { design_preset: preset.map(String::from), ..Default::default() };
     serde_json::to_value(create_with_setup("look".into(), "Synthetic charts".into(), &setup).unwrap()).unwrap()
 }
 

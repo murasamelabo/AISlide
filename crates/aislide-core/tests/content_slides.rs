@@ -1,11 +1,11 @@
 ﻿//! Slides between the opening and the end: what `compose_slide` makes of a layout pattern and its content, whoever writes them.
-use aislide_core::{editing::{create_with_setup, PresentationSetup}, execute_request};
+use aislide_core::{editing::create_with_setup, execute_request, setup::Setup};
 use serde_json::{json, Value};
 
 const DESIGNS: [Option<&str>; 8] = [None, Some("public"), Some("minimal"), Some("stylish"), Some("pop"), Some("dynamic"), Some("trust"), Some("luxury")];
 
 fn document(preset: Option<&str>) -> Value {
-    let setup = PresentationSetup { design_preset: preset.map(String::from), ..Default::default() };
+    let setup = Setup { design_preset: preset.map(String::from), ..Default::default() };
     serde_json::to_value(create_with_setup("content".into(), "Synthetic content".into(), &setup).unwrap()).unwrap()
 }
 

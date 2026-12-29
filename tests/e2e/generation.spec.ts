@@ -30,7 +30,7 @@ test('a design preset and output language reach generation and the draft keeps i
     if (route.request().postDataJSON().op !== 'generate') return route.fallback();
     const response = await route.fetch();
     const draft = await response.json();
-    draft.compiled.issues.push({ code: 'SECTION_ICONS_LEFT_OUT', severity: 'warning', message: 'report.sections[1].items: with icons the texts do not fit' });
+    draft.issues.push({ code: 'SECTION_ICONS_LEFT_OUT', severity: 'warning', message: 'report.sections[1].items: with icons the texts do not fit' });
     await route.fulfill({ response, json: draft });
   });
   await page.getByLabel('Brief', { exact: true }).fill('Prepare a concise data report');
@@ -106,10 +106,12 @@ test('a draft takes the place of the report and of a slide that was added to it,
 
 test('a draft becomes a new presentation where the report did not make the slides', async ({ page }) => {
   await page.route('**/api/core', async (route) => {
-    const body = route.request().postDataJSON();
-    if (body.op !== 'new_document') return route.fallback();
-    body.deck.slides.forEach((slide: { id: string }, index: number) => { slide.id = `slide-${index + 1}`; });
-    await route.continue({ postData: JSON.stringify(body) });
+    const { id, ...body } = route.request().postDataJSON();
+    if (body.op !== 'compile') return route.fallback();
+    const core = async (postData: object) => (await route.fetch({ postData })).json();
+    const { deck, report, issues } = await core(body);
+    deck.slides.forEach((slide: { id: string }, index: number) => { slide.id = `slide-${index + 1}`; });
+    await route.fulfill({ json: { document: await core({ op: 'new_document', id, deck, report }), issues } });
   });
   await openSample(page);
   await page.unroute('**/api/core');
@@ -121,6 +123,26 @@ test('a draft becomes a new presentation where the report did not make the slide
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(3);
   await expect(page.locator('.document-name strong')).toHaveText('Fixture-generated analysis');
   await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+});
+
+test('a diagram of a draft can be edited as one', async ({ page }) => {
+  await page.route('**/api/core', async (route) => {
+    const { op, id, input } = route.request().postDataJSON();
+    if (op !== 'generate') return route.fallback();
+    const steps = ['Collect', 'Sort', 'Choose'].map((label) => ({ label, detail: 'Synthetic step' }));
+    const report = { title: 'Synthetic draft', subtitle: '', period: '2026', source: 'Synthetic data', sections: [{ title: 'The way', layout: 'diagram', part: { preset: 'vertical-flow/rail', data: { kind: 'rail_steps', steps } } }] };
+    const response = await route.fetch({ postData: { op: 'compile', id, report, options: { design_preset: input.design_preset } } });
+    await route.fulfill({ response });
+  });
+  await page.getByLabel('Slide count', { exact: true }).fill('1');
+  await page.getByLabel('Brief', { exact: true }).fill('Prepare a concise data report');
+  await page.getByLabel('Design', { exact: true }).selectOption('trust');
+  await page.getByRole('button', { name: 'Generate draft', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
+  await expect(page.locator('.document-name strong')).toHaveText('Synthetic draft');
+  await page.getByRole('button', { name: 'Select s1-primary', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit part data', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Parts library', exact: true })).toBeVisible();
 });
 
 test('invalid model output preserves the existing presentation', async ({ page }) => {

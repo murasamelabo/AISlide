@@ -3,6 +3,7 @@
 //! makes a slide anew. What stays of such an edit on a slide that is made anew is the matter of `report_merge`.
 use crate::{
     document::Document,
+    export_static::RenderWarning,
     fields::has_fields,
     model::{element_list, Deck, Element, Issue, Slide},
     parts::state::PartInstance,
@@ -11,6 +12,8 @@ use crate::{
     report_names::words,
     report_reviews::{drawn, entitled, made, shown, slide_of, start},
     report_sources::without_files,
+    restage::WARNINGS,
+    setup::Setup,
     sources::SourceDocument,
     Result,
 };
@@ -88,14 +91,10 @@ fn drawing(compiled: &CompiledReport, id: &str) -> Option<Value> {
 
 fn said(text: &str) -> String { text.split_whitespace().collect() }
 
-pub(crate) fn has_design(document: &Document, preset: Option<&str>) -> bool {
-    preset.is_none_or(|preset| document.deck.design.as_ref().is_some_and(|design| crate::design_presets::is_of(design, preset)))
-}
-
 /// The slides of the report `before`, which `was` has as this program makes them, and what becomes of them with the report `after`, from which it has made `compiled`. Both reports name their
-/// pictures, and `whole` is the second one with the pictures themselves. In the design of another `preset` all slides are made anew.
-pub(crate) fn former<'a>(document: &'a Document, [before, after]: [&ReportInput; 2], whole: &ReportInput, was: Option<&CompiledReport>, compiled: &CompiledReport, preset: Option<&str>) -> Result<Vec<Former<'a>>> {
-    let was_drawn = was.filter(|_| has_design(document, preset));
+/// pictures, and `whole` is the second one with the pictures themselves. If the deck gets something of a `setup` that is new to it, all slides are made anew.
+pub(crate) fn former<'a>(document: &'a Document, [before, after]: [&ReportInput; 2], whole: &ReportInput, was: Option<&CompiledReport>, compiled: &CompiledReport, setup: &Setup) -> Result<Vec<Former<'a>>> {
+    let was_drawn = was.filter(|_| setup.says_nothing());
     // The arrangement of the changed report says nothing about its sections, so both reports are compared in one. One text without room in the changed layouts of the design gives all slides the
     // plain arrangement. A slide at the fixed places is compared there, though a deck that has got a design, or a section that needs one, has the slides that are made anew in that by now.
     let cramped = was_drawn.is_some_and(|was| was.cramped != compiled.cramped);
@@ -261,6 +260,16 @@ pub(crate) fn warn(before: &ReportInput, former: &[Former<'_>], made: Option<&Co
     }
 }
 
+/// Says what has too little room in the design that the presentation gets, and which texts could not get its look: on the slides that somebody has added, and of what somebody has drawn on the others.
+pub(crate) fn warn_dressed(document: &Document, former: &[Former<'_>], merged: &Merged, warnings: Vec<RenderWarning>, issues: &mut Vec<Issue>) {
+    issues.extend(warnings.into_iter().filter_map(|warning| {
+        let slide = &document.deck.slides.get(warning.page_index)?.id;
+        let of_report = former.iter().any(|former| former.at == warning.page_index);
+        let element = if of_report { merged.dressed.get(&(slide.clone(), warning.element_id))?.clone() } else { warning.element_id };
+        Some(Issue { severity: "warning".into(), code: warning.code, message: format!("slide_id {slide}, element {element}: {}", warning.message) })
+    }).take(WARNINGS));
+}
+
 /// A slide of the changed presentation: that of a section, by its place in the report, or one that somebody has added, by its place in the document.
 #[derive(Clone, Copy)]
 pub(crate) enum Stand { Section(usize), Own(usize) }
@@ -295,25 +304,15 @@ pub(crate) fn changes(document: &Document, after: &ReportInput, former: &[Former
     changes
 }
 
-/// The presentation with the slides of `compiled` where a section has changed, and with its own ones everywhere else. `renamed`: the report has another title. In the design of another `preset`
-/// the slides that somebody has added get that one too.
-pub(crate) fn assemble(document: &Document, compiled: &mut CompiledReport, former: &[Former<'_>], order: &[Stand], renamed: bool, preset: Option<&str>) -> Result<(Deck, Vec<PartInstance>)> {
+/// The presentation with the slides of `compiled` where a section has changed, and with its own ones everywhere else. `renamed`: the report has another title. `dressed`: the presentation as it
+/// was, in the design that it gets, if that is another one.
+pub(crate) fn assemble(document: &Document, compiled: &CompiledReport, former: &[Former<'_>], order: &[Stand], renamed: bool, dressed: Option<Deck>) -> Result<(Deck, Vec<PartInstance>)> {
     let own = &document.deck;
-    let another = preset.filter(|_| !has_design(document, preset));
-    let mut added: BTreeMap<usize, Slide> = order.iter().filter_map(|stand| match *stand { Stand::Own(at) => Some((at, own.slides[at].clone())), Stand::Section(_) => None }).collect();
-    if let Some(preset) = another.filter(|_| !added.is_empty()) {
-        let slides: Vec<Slide> = added.values().cloned().collect();
-        let (dressed, warnings) = crate::design_presets::apply_with_warnings(Deck { slides, ..own.clone() }, preset)?;
-        compiled.issues.extend(warnings.into_iter().map(|warning| {
-            let slide = dressed.slides.get(warning.page_index).map_or("", |slide| slide.id.as_str());
-            Issue { severity: "warning".into(), code: warning.code, message: format!("slide_id {slide}: {}", warning.message) }
-        }));
-        added = added.into_keys().zip(dressed.slides).collect();
-    }
+    let left = dressed.as_ref().unwrap_or(own);
     let mut slides = Vec::with_capacity(order.len());
     let mut anew = BTreeSet::new();
     for (place, stand) in order.iter().enumerate() {
-        let section = match *stand { Stand::Section(section) => section, Stand::Own(at) => { slides.extend(added.remove(&at)); continue; } };
+        let section = match *stand { Stand::Section(section) => section, Stand::Own(at) => { slides.push(left.slides[at].clone()); continue; } };
         let made = &compiled.deck.slides[section];
         let former = former.iter().find(|former| former.next == Some(section));
         if let Some(former) = former.filter(|former| former.stays) {
@@ -342,7 +341,7 @@ pub(crate) fn assemble(document: &Document, compiled: &mut CompiledReport, forme
         parts.sort_by_key(|part| places.get(part.slide_id.as_str()).copied());
     }
     let title = (if renamed { &compiled.deck.title } else { &own.title }).clone();
-    let design = (if another.is_some() { &compiled.deck.design } else { &own.design }).clone();
+    let design = (if dressed.is_some() { &compiled.deck.design } else { &own.design }).clone();
     let deck = Deck { version: own.version, title, width: own.width, height: own.height, slides, design, embedded_fonts: own.embedded_fonts.clone(), auxiliary_design: own.auxiliary_design.clone() };
     Ok((deck, parts))
 }

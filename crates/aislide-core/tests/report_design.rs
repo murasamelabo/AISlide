@@ -1,4 +1,4 @@
-﻿use aislide_core::{execute_request, report::{compile_report, compile_report_with, sample_report, CompileOptions, ReportInput}};
+﻿use aislide_core::{execute_request, report::{compile_report, compile_report_with, sample_report, ReportInput}, setup::Setup};
 use serde_json::{json, Value};
 
 const PRESETS: [&str; 7] = ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"];
@@ -44,7 +44,7 @@ fn run_languages(deck: &Value) -> Vec<String> {
 }
 
 fn compiled(report: &ReportInput, preset: &str) -> Value {
-    let compiled = compile_report_with(report, &CompileOptions { design_preset: Some(preset.into()) }).unwrap_or_else(|error| panic!("{preset}: {error}"));
+    let compiled = compile_report_with(report, &Setup { design_preset: Some(preset.into()), ..Default::default() }).unwrap_or_else(|error| panic!("{preset}: {error}"));
     serde_json::to_value(&compiled).unwrap()
 }
 
@@ -83,7 +83,7 @@ fn every_preset_compiles_the_english_sample_into_pattern_slides() {
         }
         // Wide letters, so that the title is too long in every font a machine may have.
         report.sections[0].title = "WWWWWWWWW ".repeat(9).trim().into();
-        let error = compile_report_with(&report, &CompileOptions { design_preset: Some(preset.into()) }).unwrap_err().to_string();
+        let error = compile_report_with(&report, &Setup { design_preset: Some(preset.into()), ..Default::default() }).unwrap_err().to_string();
         assert!(error.contains(&format!("report.sections[0].title does not fit the {preset} cover title")), "a cover title is never shrunk: {error}");
         // Each line of the body is a card of its own, and the three stand side by side.
         let cards: Vec<_> = deck["slides"][1]["elements"].as_array().unwrap().iter().filter(|element| element["id"].as_str().unwrap().ends_with(".card")).collect();
@@ -137,7 +137,7 @@ fn a_table_is_set_densely_only_where_it_has_no_room_as_usual() {
 fn legacy_compilation_is_unchanged_without_a_preset_and_preset_errors_are_actionable() {
     let report = sample_report();
     let legacy = serde_json::to_value(compile_report(&report).unwrap()).unwrap();
-    assert_eq!(serde_json::to_value(compile_report_with(&report, &CompileOptions::default()).unwrap()).unwrap(), legacy);
+    assert_eq!(serde_json::to_value(compile_report_with(&report, &Setup::default()).unwrap()).unwrap(), legacy);
     let mut compiled = execute_request(json!({"op":"compile","report":report})).unwrap();
     assert!(compiled.as_object_mut().unwrap().remove("report").is_some_and(|report| report["sections"][0]["id"] == "s1"));
     assert_eq!(compiled, legacy);
@@ -149,13 +149,13 @@ fn legacy_compilation_is_unchanged_without_a_preset_and_preset_errors_are_action
 
     let mut single = japanese_report();
     single.sections[8].body.clear();
-    let error = compile_report_with(&single, &CompileOptions { design_preset: Some("trust".into()) }).unwrap_err().to_string();
+    let error = compile_report_with(&single, &Setup { design_preset: Some("trust".into()), ..Default::default() }).unwrap_err().to_string();
     assert!(error.contains("report.sections[8].body") && error.contains("single metric"), "{error}");
     assert!(compile_report(&single).is_ok(), "the legacy layout still accepts it");
 
     let mut long = japanese_report();
     long.sections[6].body = vec!["\u{9577}\u{3044}\u{6587}\u{7ae0}\u{3002}".repeat(48); 4];
-    let error = compile_report_with(&long, &CompileOptions { design_preset: Some("luxury".into()) }).unwrap_err().to_string();
+    let error = compile_report_with(&long, &Setup { design_preset: Some("luxury".into()), ..Default::default() }).unwrap_err().to_string();
     assert!(error.contains("report.sections[6] does not fit the luxury design") && error.contains("text/reading"), "{error}");
 }
 

@@ -10,7 +10,7 @@ use crate::{
     document::Document,
     fields::has_fields,
     line_ends::{authored, rejoined},
-    model::{connects, element_list, Element, Slide, TextAlign},
+    model::{connects, element_list, Deck, Element, Slide, TextAlign},
     parts::{clearance::overlap, state::PartInstance},
     report::{designed, CompiledReport, Section},
     report_names::{self, kindred, Names, Side},
@@ -23,15 +23,17 @@ use crate::{
     table_format::replace_cell_text,
 };
 use serde_json::Value;
-use std::{cell::OnceCell, collections::BTreeSet, slice::from_ref};
+use std::{cell::OnceCell, collections::{BTreeMap, BTreeSet}, slice::from_ref};
 
 /// The edits that stay, by which their slides differ from the report, and those that are gone beside what `report_update` finds by itself. All is said about the elements in `told`.
-/// `over` has what somebody has drawn or moved and what lies over something new now. Both name the slide and the element.
+/// `over` has what somebody has drawn or moved and what lies over something new now. Both name the slide and the element. `dressed` has what stays as somebody has left it, in the look of another
+/// design: its slide and its ID there with the one that it has now.
 #[derive(Default)]
-pub(crate) struct Merged { pub(crate) kept: Vec<Edit>, pub(crate) lost: Vec<Edit>, pub(crate) told: BTreeSet<(String, String)>, pub(crate) over: Vec<(String, String)> }
+pub(crate) struct Merged { pub(crate) dressed: BTreeMap<(String, String), String>, pub(crate) kept: Vec<Edit>, pub(crate) lost: Vec<Edit>, pub(crate) told: BTreeSet<(String, String)>, pub(crate) over: Vec<(String, String)> }
 
-/// Puts what stays of the edits on the slides of changed sections into `compiled`. `redesigned`: the slides come to another design, which has another look for everything.
-pub(crate) fn merge(document: &Document, sections: [&[Section]; 2], former: &[Former<'_>], made: Option<&CompiledReport>, compiled: &mut CompiledReport, redesigned: bool) -> Merged {
+/// Puts what stays of the edits on the slides of changed sections into `compiled`. `dressed`: the deck of the document in another design, if it comes to one,
+/// which has another look for everything.
+pub(crate) fn merge(document: &Document, sections: [&[Section]; 2], former: &[Former<'_>], made: Option<&CompiledReport>, compiled: &mut CompiledReport, dressed: Option<&Deck>) -> Merged {
     let (mut merged, usual, first) = (Merged::default(), Theme::default(), OnceCell::new());
     let first = |slide: &str, name: &str| find(&element_list(&slide_of(first.get_or_init(|| made_at_first(document)).as_ref(), slide)?.elements), name).cloned();
     let plain = document.deck.design.as_ref().is_none_or(crate::design_presets::is_plain);
@@ -44,6 +46,7 @@ pub(crate) fn merge(document: &Document, sections: [&[Section]; 2], former: &[Fo
     for (at, former) in slides.iter().enumerate().filter(|(_, former)| !former.stays) {
         let Some(((made, next), was)) = made.zip(former.next).zip(slide_of(made, &former.slide.id)) else { continue; };
         let [own, was, now] = [former.slide, was, &compiled.deck.slides[next]].map(placeless);
+        let dressed = dressed.map(|deck| placeless(&deck.slides[former.at]));
         let others = slides.iter().zip(&placed).enumerate().filter(|(other, (entry, _))| *other != at && entry.slide.layout_id == former.slide.layout_id);
         let others: Vec<bool> = others.filter_map(|(_, (_, moved))| *moved).collect();
         // Somebody who changes a layout does that to all slides that have it.
@@ -52,7 +55,7 @@ pub(crate) fn merge(document: &Document, sections: [&[Section]; 2], former: &[Fo
         let (elements, own_ones) = {
             let names = Names::of(Side::of(&was, &sections[0][at], &made.parts), Side::of(&now, &sections[1][next], &compiled.parts), None);
             let theme = slide_theme(&now, compiled.deck.design.as_ref()).unwrap_or(&usual);
-            Join { own: &own, listed: element_list(&own.elements), names, parts: [&document.parts, &made.parts, &compiled.parts], sections, at: [at, next], theme, first: &first, opened: document.origin.is_some(), redesigned, rearranged, settled: !moved, tells: plain || designed(&own) }.slide(&mut merged)
+            Join { own: &own, listed: element_list(&own.elements), names, parts: [&document.parts, &made.parts, &compiled.parts], sections, at: [at, next], theme, first: &first, opened: document.origin.is_some(), dressed: dressed.as_ref(), rearranged, settled: !moved, tells: plain || designed(&own) }.slide(&mut merged)
         };
         let (there, slide): (BTreeSet<&str>, _) = (element_list(&elements).into_iter().map(id).collect(), &mut compiled.deck.slides[next]);
         if let Some(review) = &mut slide.review {
@@ -174,8 +177,8 @@ fn put<T: PartialEq + ToString>(own: &T, had: &T, now: Option<&T>) -> Result<boo
 /// One slide of a changed section. `parts` are the managed parts on the slide as it is, as its report makes it and as the changed one does, and `at` is the place of the section in both reports.
 /// `rearranged`: here and on the other slides of its layout most stands somewhere else than their report puts it. `settled`: on this slide most stands where the report puts it. `tells`: the report
 /// is drawn in the look of the slide, so that another color there is an edit. A design that somebody has put on a slide without one changes the look and leaves everything at its place. `first` gives
-/// an element of a slide as the preset of the design itself draws it.
-struct Join<'a> { own: &'a Slide, listed: Vec<&'a Element>, names: Names<'a>, parts: [&'a [PartInstance]; 3], sections: [&'a [Section]; 2], at: [usize; 2], theme: &'a Theme, first: &'a dyn Fn(&str, &str) -> Option<Element>, opened: bool, redesigned: bool, rearranged: bool, settled: bool, tells: bool }
+/// an element of a slide as the preset of the design itself draws it. `dressed` is the slide as it is in another design, if it comes to one.
+struct Join<'a> { own: &'a Slide, listed: Vec<&'a Element>, names: Names<'a>, parts: [&'a [PartInstance]; 3], sections: [&'a [Section]; 2], at: [usize; 2], theme: &'a Theme, first: &'a dyn Fn(&str, &str) -> Option<Element>, opened: bool, dressed: Option<&'a Slide>, rearranged: bool, settled: bool, tells: bool }
 
 impl Join<'_> {
     /// The elements of the new slide, and the names of those that are there as somebody has left them.
@@ -202,7 +205,7 @@ impl Join<'_> {
             // What it stands behind can have another name in another design.
             let next = |before: &Element| self.names.next(id(before)).map_or_else(|| id(before).to_owned(), |(next, _)| id(next).to_owned());
             let behind = self.own.elements[..at].iter().rev().find_map(|before| { let next = next(before); all.iter().position(|element| id(element) == next) }).map_or(0, |place| place + 1);
-            all.insert(behind, own.clone());
+            all.insert(behind, self.left(own, id(own), merged));
             own_ones.insert(id(own).to_owned());
         }
         // An arrow has no end any more where the box is gone that it led to.
@@ -220,6 +223,13 @@ impl Join<'_> {
             if all.iter().enumerate().any(covers) { merged.over.push((self.own.id.clone(), id(element).to_owned())); }
         }
         (all, own_ones)
+    }
+
+    /// An element that stays as somebody has left it, in the look of the design that its slide gets, under the ID that it has now.
+    fn left(&self, own: &Element, now: &str, merged: &mut Merged) -> Element {
+        let dressed = self.dressed.and_then(|slide| slide.elements.iter().find(|element| id(element) == id(own)));
+        if dressed.is_some() { merged.dressed.insert((self.own.id.clone(), id(own).to_owned()), now.to_owned()); }
+        dressed.unwrap_or(own).clone()
     }
 
     fn edit(&self, element: &Element, what: &'static str, was: String) -> Edit { Edit { slide_id: self.own.id.clone(), element_id: Some(id(element).to_owned()), what, was } }
@@ -316,13 +326,13 @@ impl Join<'_> {
             (_, Element::Group { .. }) => !whole && records[1].is_some(),
             _ => false,
         };
-        let drawn_alike = || content && !self.redesigned && !loose && !recolored && (!shifted || stands) && drawing(was) == drawing(now);
+        let drawn_alike = || content && self.dressed.is_none() && !loose && !recolored && (!shifted || stands) && drawing(was) == drawing(now);
         let renamed = id(was) != id(now);
         if !pieces.is_empty() && (drawn_alike() || whole && content && !(renamed && matches!(was, Element::Group { .. }))) {
             // Another picture on a slide that opens, divides or closes the deck goes along to the place that the report has for one now.
             let goes = (loose || !shifted && !close(frame(was), frame(now))) && crate::stage_picture::is_picture(was);
             places[at] = pieces.iter().map(|own| {
-                let mut own = (*own).clone();
+                let mut own = if goes { (*own).clone() } else { self.left(own, if renamed { id(now) } else { id(own) }, merged) };
                 if renamed { id(now).clone_into(geometry_mut(&mut own).0); }
                 if goes { crate::stage_picture::put(&mut own, was, now); }
                 own

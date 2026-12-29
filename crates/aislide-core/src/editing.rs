@@ -1,4 +1,4 @@
-﻿use crate::{document::{Document, Transaction, TransactionResult}, model::{Deck, Slide, Element, element_list, valid_text}, Error, Result};
+﻿use crate::{document::{Document, Transaction, TransactionResult}, model::{Deck, Slide, Element, element_list, valid_text}, setup::Setup, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -88,38 +88,22 @@ fn new_slide_id(id: Option<&str>, deck: &Deck, ids: &crate::ids::Ids) -> Result<
     Ok(id.to_owned())
 }
 
-fn blank(id: String, title: String, layout_id: Option<String>) -> Slide {
+pub(crate) fn blank(id: String, title: String, layout_id: Option<String>) -> Slide {
     Slide { id, title, background: "@lt1".into(), elements: Vec::new(), notes: String::new(), notes_paragraphs: Vec::new(), layout_id, inherit_background: false, hide_master_graphics: false, native_source_id: None, review: None }
 }
 
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct PresentationSetup {
-    pub design_preset: Option<String>,
-    pub theme: Option<crate::design::Theme>,
-    pub font_family: Option<String>,
-}
-
-pub fn create(id: String, title: String) -> Result<Document> {
-    create_with_setup(id, title, &PresentationSetup::default())
-}
-
-pub fn create_with_setup(id: String, title: String, setup: &PresentationSetup) -> Result<Document> {
-    valid_text(&title, 200)?;
+/// A deck with one empty slide in the plain design, for code that needs a deck and not a design.
+pub(crate) fn plain_deck(title: String) -> Deck {
     let design = crate::design::Design::default();
     let layout = design.layouts.iter().find(|layout| layout.is_blank()).map(|layout| layout.id.clone());
-    let mut deck = Deck { version: 1, title, width: 1280, height: 720, slides: vec![blank("slide-1".into(), "Slide 1".into(), layout)], design: Some(design), embedded_fonts: Vec::new(), auxiliary_design: None };
-    if let Some(preset) = &setup.design_preset { deck = crate::design_presets::apply(deck, preset)?; }
-    if setup.theme.is_some() || setup.font_family.is_some() {
-        let mut theme = setup.theme.clone().unwrap_or_else(|| deck.design.as_ref().map(|design| design.theme.clone()).unwrap_or_default());
-        if let Some(font) = &setup.font_family {
-            valid_text(font, 100)?;
-            if font.trim().is_empty() || font.chars().any(char::is_control) { return Err(Error::Invalid("initial font family must be a nonempty font name".into())); }
-            theme.fonts = crate::design::ThemeFonts::new(font.clone(), font.clone(), font.clone(), font.clone());
-        }
-        deck = crate::design::apply_theme(deck, theme)?;
-    }
-    crate::document::create(id, deck, Vec::new(), Vec::new(), None)
+    Deck { version: 1, title, width: 1280, height: 720, slides: vec![blank("slide-1".into(), "Slide 1".into(), layout)], design: Some(design), embedded_fonts: Vec::new(), auxiliary_design: None }
+}
+
+pub fn create(id: String, title: String) -> Result<Document> { create_with_setup(id, title, &Setup::default()) }
+
+pub fn create_with_setup(id: String, title: String, setup: &Setup) -> Result<Document> {
+    valid_text(&title, 200)?;
+    crate::document::create(id, setup.first_page(title)?, Vec::new(), Vec::new(), None)
 }
 
 pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOperation]) -> Result<TransactionResult> {

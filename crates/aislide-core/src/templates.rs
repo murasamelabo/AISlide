@@ -152,7 +152,7 @@ pub(crate) fn open_thmx(bytes: Vec<u8>, warnings: &mut Vec<String>) -> Result<Th
 
 pub fn export_thmx(theme: &Theme) -> Result<Vec<u8>> {
     crate::design::validate_theme(theme)?;
-    let mut deck = crate::editing::create("theme-export".into(), theme.name.clone())?.deck;
+    let mut deck = crate::editing::plain_deck(theme.name.clone());
     let mut design = Design::default(); design.layouts.truncate(1); design.theme = theme.clone(); deck.design = Some(design);
     let generated = Package::open(crate::pptx::export_pptx(&deck)?)?;
     let parts = BTreeMap::from([
