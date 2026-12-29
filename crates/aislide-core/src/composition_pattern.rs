@@ -140,14 +140,14 @@ pub(crate) fn advice(fallback: Option<&str>) -> String {
     fallback.map_or_else(|| "split the content or choose another pattern".into(), |pattern| format!("use fallback pattern {pattern}, split the content or choose another pattern"))
 }
 
-pub(crate) fn overflow(element: &str, fallback: Option<&str>) -> Error {
-    Error::Invalid(format!("composition text overflows {element} at design-token sizes; shorten the text, {}; font sizes are not reduced", advice(fallback)))
+pub(crate) fn overflow(elements: &[String], fallback: Option<&str>) -> Error {
+    Error::Invalid(format!("composition text overflows {} at design-token sizes; shorten the text, {}; font sizes are not reduced", elements.join(", "), advice(fallback)))
 }
 
-/// The text that an error of `overflow` is about.
+/// The first text that an error of `overflow` is about.
 pub(crate) fn overflowing(error: &Error) -> Option<&str> {
     let Error::Invalid(message) = error else { return None; };
-    message.strip_prefix("composition text overflows ")?.split_once(" at design-token sizes").map(|(element, _)| element)
+    message.strip_prefix("composition text overflows ")?.split_once(" at design-token sizes")?.0.split(", ").next()
 }
 
 fn frame_of(frame: Frame) -> [f64; 4] { [frame.x, frame.y, frame.width, frame.height] }
@@ -274,30 +274,48 @@ fn furniture(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_>
 
 /// Builds the slide content for a pattern composition and verifies that every text frame fits.
 pub(crate) fn build(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_>, choice: &PatternChoice, slots: &BTreeMap<String, CompositionBlock>) -> Result<Built> {
-    build_with(tokens, theme, id, chrome, choice, slots, true)
+    build_with(tokens, theme, id, chrome, choice, slots, &SPARE)
 }
 
-/// The same, where a table that has no room as usual is set densely only if `dense` says so.
-pub(crate) fn build_with(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_>, choice: &PatternChoice, slots: &BTreeMap<String, CompositionBlock>, dense: bool) -> Result<Built> {
+/// The same, where only these steps of `SPARE` give room to a table that has none.
+pub(crate) fn build_with(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_>, choice: &PatternChoice, slots: &BTreeMap<String, CompositionBlock>, spare: &[Spare]) -> Result<Built> {
     let once = |give: Give| build_once(tokens, theme, id, chrome, choice, slots, give);
     let refused = match once(Give::default()) { Err(error) => error, built => return built };
     let lanes = choice.id == "sequence/swimlane";
     let narrow = lanes && crate::design_tokens::scale(tokens.canvas) > 1.0;
-    let tables = dense && slots.values().any(|block| matches!(block, CompositionBlock::Table { .. }));
+    let tables = slots.values().any(|block| matches!(block, CompositionBlock::Table { .. }));
+    let steps: Vec<Spare> = std::iter::once(Spare::default()).chain(spare.iter().filter(|_| tables).map(|step| Spare { quiet: step.quiet && choice.lead, ..*step })).collect();
+    let (usual, last) = steps.split_at(steps.len().min(2));
     let mut ways = vec![Give::default()];
-    for small_names in 0..=if lanes { crate::composition_blocks::NAMES } else { 0 } {
-        for (narrow_names, dense_tables) in [(false, false), (narrow, false), (false, tables), (narrow, tables)] {
-            let give = Give { narrow_names, dense_tables, small_names };
-            if !ways.contains(&give) { ways.push(give); }
+    for steps in [usual, last] {
+        for small_names in 0..=if lanes { crate::composition_blocks::NAMES } else { 0 } {
+            for (spare, narrow_names) in steps.iter().flat_map(|spare| [(*spare, false), (*spare, narrow)]) {
+                let give = Give { narrow_names, spare, small_names };
+                if !ways.contains(&give) { ways.push(give); }
+            }
         }
     }
     ways.into_iter().skip(1).find_map(|give| once(give).ok()).ok_or(refused)
 }
 
-/// What a slide gives up that has no room otherwise: on a larger page the wider column with the names of its lanes, in a table the bold names and the
-/// columns that are as wide as their content asks, and after both the usual size of the names of its lanes, step by step.
+/// What a slide gives up for the room of its table.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Spare {
+    /// The bold names, and columns that are as wide as their content asks.
+    pub dense: bool,
+    /// The size of the line above the table, which gets that of the cells.
+    pub quiet: bool,
+    /// The size of captions: the cells have the smallest one that a slide may have.
+    pub least: bool,
+}
+
+/// The steps in which it does so. Only the first one is there for a table beside the names of lanes before these get smaller.
+pub(crate) const SPARE: [Spare; 4] = [Spare { dense: true, quiet: false, least: false }, Spare { dense: false, quiet: true, least: false }, Spare { dense: true, quiet: true, least: false }, Spare { dense: true, quiet: true, least: true }];
+
+/// What a slide gives up that has no room otherwise: on a larger page the wider column with the names of its lanes, the first of the steps of its table, and after
+/// both the usual size of the names of its lanes, step by step. The other steps of the table are the last.
 #[derive(Clone, Copy, Default, PartialEq)]
-struct Give { narrow_names: bool, dense_tables: bool, small_names: usize }
+struct Give { narrow_names: bool, spare: Spare, small_names: usize }
 
 fn build_once(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_>, choice: &PatternChoice, slots: &BTreeMap<String, CompositionBlock>, give: Give) -> Result<Built> {
     required(chrome.title, 120, "a pattern composition title")?;
@@ -363,7 +381,7 @@ fn build_once(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_
     let heights = match kind { None => Heights::Settled, Some(_) if tokens.setting == Setting::First => Heights::Given, Some(_) => Heights::Row };
     let (mut parts, mut decorative) = (Vec::new(), staged.decorative);
     if !staged.rest.is_empty() {
-        let body = Body { tokens, theme, id, choice, options: &options, frame: frame_of(body), blocks: &blocks, slots: &staged.rest, heights, fallback: traits.fallback, paired, attributed: attribution_slot, dense: give.dense_tables, small_names: give.small_names };
+        let body = Body { tokens, theme, id, choice, options: &options, frame: frame_of(body), blocks: &blocks, slots: &staged.rest, heights, fallback: traits.fallback, paired, attributed: attribution_slot, spare: give.spare, small_names: give.small_names };
         let (composed, declared) = crate::graphs::with_decorative_pictures(|| body.compose());
         let (drawn, managed) = composed?;
         // Ways to set the slide that were given up have noted their icons as well, under the same IDs.
@@ -375,7 +393,8 @@ fn build_once(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_
     if !traits.full_page { elements.extend(furniture(tokens, theme, id, chrome, layout, staged.foot)?); }
     else if tokens.setting == Setting::First { elements.extend(furniture(tokens, theme, id, &Chrome { number: None, ..*chrome }, layout, None)?); }
     crate::stage_picture::settle(&mut elements, theme);
-    if let Some(element) = crate::layout::first_overflow(&elements, theme)? { return Err(overflow(&element, traits.fallback)); }
+    let crowded = crate::layout::overflows(&elements, theme)?;
+    if !crowded.is_empty() { return Err(overflow(&crowded, traits.fallback)); }
     // Diagrams of the briefing profile have sizes of their own that its slides are planned for, and the names in a layer diagram keep the size of
     // the table that repeats them.
     let part_text = (tokens.source != "component:technical_briefing" && paired.is_none()).then_some(tokens.type_scale.body);

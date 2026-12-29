@@ -514,7 +514,9 @@ content decides the rest, and the same call always gives the same slide:
   right (`padding.right`) where its lines then end at a pause. The text itself gets
   no line breaks. The margin follows an edit of the words, the columns or the size
   until somebody sets another one. A table that is too dense for all of this has
-  columns of one width and only its header in bold before it is refused.
+  columns of one width and only its header in bold. If that is not enough, a
+  sentence above it (`lead`) gets the size of its cells, and at last these have
+  16 px, before the slide is refused.
 - **Pictures.** `fit:"auto"`, the default, lets a JPEG fill its slot when that
   cuts off at most 15% on each side, and shows any other picture whole, because
   a screenshot has words up to its edges. `contain` always shows the whole
@@ -2898,7 +2900,7 @@ Catalog SDK methods are `client.architectureIcons(options?)` and `client.archite
 
 `ingest` takes `input: {name, format, base64, ocr?, ocr_language?, attribution?}`. Formats are `csv`, `json`, `xlsx`, `markdown`, `text`, `pdf`, `png`, `jpeg`. Attribution fields are `citation`, `url`, `license`, optional `derived_from_sha256` and `transformation`. URLs are metadata only. The result preserves raw-byte identity and a separate extracted-content hash, source tables with exact locators, plain text, page/word evidence, and limitations.
 
-`data_report` takes a source document, `mapping: {title, period, table_index, category_column, value_columns, row_start, row_count, chart_kind}` and optional `options` and `id` as `compile` does. Indices are zero-based. It creates exactly twelve slides, native charts/tables/process graphics, and field bindings, which name the chart or the table that shows the value; it is deterministic source compilation, not AI generation. Missing/formula/nonnumeric selected cells fail rather than becoming zero.
+`data_report` takes a source document, `mapping: {title, period, table_index, category_column, value_columns, row_start, row_count, chart_kind}` and optional `options` and `id` as `compile` does. Indices are zero-based. It creates twelve slides, or more where the design has no room for the rows on three pages, with native charts/tables/process graphics, and field bindings, which name the chart or the table that shows the value; it is deterministic source compilation, not AI generation. Missing/formula/nonnumeric selected cells fail rather than becoming zero. An error names the cells, rows and columns of the file. A file name of more than 80 characters is shortened on the slides; the notes have all of it.
 
 MCP `compile_report` compiles a supplied `ReportInput` deterministically and
 answers the `slide_ids` to go on with, and in `sections` the ids of the report in its order,
@@ -2929,7 +2931,7 @@ each operation, source bindings, hashes, native origins and resource limits.
 Requests still serialize complete documents and start a core process;
 latency remains workload-dependent, not constant-time.
 
-`generate` takes `input: {prompt, source_text?, slide_count, allow_remote?, max_repairs?, outline?, design_preset?, theme?, font_family?, language?}` and an optional `id` as `compile` does. Each outline entry is `{title, layout}`. Model configuration comes only from the host environment. `max_repairs` accepts 0 or 1, default 0; repair is a separately authorized model call for report validation, not HTTP retry. Provenance includes model, local/remote mode, source hash, duration, attempts and `verified:false`. Model output never grants filesystem/network authority. `language` (`ja` or `en`) instructs the model to write all slide text in that language. `design_preset`, `theme` and `font_family` compile the draft as described for `compile`, and a preset adds a `layout_budget` with per-language section and cover title character budgets to the model request; a draft that still does not fit is a validation failure eligible for the single repair.
+`generate` takes `input: {prompt, source_text?, slide_count, allow_remote?, max_repairs?, outline?, design_preset?, theme?, font_family?, language?}` and an optional `id` as `compile` does. Each outline entry is `{title, layout}`. Model configuration comes only from the host environment. `max_repairs` accepts 0 or 1, default 0 and in the MCP tool `generate_report` 1; repair is a separately authorized model call for report validation, not HTTP retry. Provenance includes model, local/remote mode, source hash, duration, attempts and `verified:false`. Model output never grants filesystem/network authority. `language` (`ja` or `en`) instructs the model to write all slide text in that language. `design_preset`, `theme` and `font_family` compile the draft as described for `compile`, and a preset adds a `layout_budget` to the model request: per language the most characters of the titles, the subtitle and, for each layout, of the strings of `body`, with their number, and the shapes of tables. In schema mode the schema has the same limits. A text at a limit fits. A title of the outline without room is refused before the model is asked; a draft that does not fit is a validation failure eligible for the single repair, which gets the whole list.
 
 `compile` takes `report`, optional `options:{design_preset?,theme?,font_family?}` and an optional `id`. With an `id` it answers with the finished presentation, `{document,issues}`; `data_report` does so with the source and its links, and `generate` adds `provenance`. The SDK makes a session of that: `client.createReport(id,report,options?)`, `client.createDataReport(id,source,mapping,options?)` and `client.generateReport(id,input,options?)` answer with `{session,issues}`, and the first two take `setup` in their options. Without an `id` `compile` returns `{deck,issues,parts?,report}`; `parts` holds the definitions of the diagrams and `report` is the one that was given with an `id` for each section, item and metric, both for `new_document`. A picture that a slide shows is named in it by its hash. Without a preset the seven fixed layouts are produced unchanged, and a text without room at its place is an issue `TEXT_OVERFLOW` that names its field ([without a design](authoring/report-sections.md#without-a-design)). With a preset the deck carries only that preset's master and layouts; covers fill the title, subtitle and date line of `preset-cover` (the period and the first body line share the date line), and every other section becomes a composition in a [layout pattern](#layout-patterns):
 
@@ -2940,14 +2942,14 @@ latency remains workload-dependent, not constant-time.
 | `statement`, `quote` | `focus/statement` or `text/quote`, then `text/reading` |
 | `columns` | `split/1-1`, `columns/3`, `grid/2x2`, `columns/4` or `grid/3x2` for 2 to 6 cards, then rows: the part `list/icon-rows`, or `text/label-detail`. Five names take `columns/5-compact` where each has at most about six full-width characters, otherwise `grid/3x2`, and as sentences the rows |
 | `metrics` | `split/1-1`, `columns/3`, `grid/2x2`, `columns/4`, with a chart `compound/kpi-chart`; the body stands in the message band, for a single metric beside it |
-| `table` | `focus/full`, with a body `compare/table-full`, then `split/2-1` |
+| `table` | `focus/full`, with a body `compare/table-full`, then `split/2-1`. A table that needs the page has the body above it, in `focus/full` with `lead` |
 | `chart` | `focus/full`, with a body `split/2-1`, `stack/2-1`, `split/3-2`, with items `compound/main-stack` and `stack/2-1` first. Charts take the [look of new charts](authoring/chart-look.md) |
 | `process` | `sequence/steps-h`, `sequence/steps-v`; the list first where explanations are long. Longer ones stand beside their names in `text/label-detail`, and at last on the part `vertical-flow/rail` |
 | `timeline` | `focus/full` with the part `flow/milestones` |
 | `image` | By the form of the picture `split/2-1`, `split/3-2`, `split/1-1`, `compound/main-stack`, `stack/2-1`, `focus/full` or `focus/full-band` |
 | `diagram` | `focus/full`, with one sentence `focus/full-band`, with more `split/2-1`, `split/3-2`, `stack/2-1` |
 
-The first candidate whose slots and text fit at token sizes and whose diagram keeps its text at 14px or more wins. Without one the error names the field to shorten, or the section and the last candidate. CLI: `generate input.json out.pptx --design-preset <id>`; the diagrams stay managed parts in the file.
+The first candidate whose slots and text fit at token sizes and whose diagram keeps its text at 14px or more wins. Without one the report is refused, and the error lists every section that has no room, with its fields and the candidate that comes closest. CLI: `generate input.json out.pptx --design-preset <id>`; the diagrams stay managed parts in the file.
 
 The core's report schema is generated from Rust types in schema mode and further constrained by the requested count/outline. Not every OpenAI-compatible server supports every JSON Schema keyword; runtime validation remains authoritative. The pinned local llama.cpp qualification includes a regression for `items` masking `prefixItems`.
 

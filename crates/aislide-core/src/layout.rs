@@ -383,11 +383,14 @@ pub(crate) fn cells(table: &Element, theme: &Theme) -> Result<Vec<Measurement>> 
 }
 
 /// ID of the first text frame (including table cells and group children) that overflows.
-pub(crate) fn first_overflow(elements: &[Element], theme: &Theme) -> Result<Option<String>> {
+pub(crate) fn first_overflow(elements: &[Element], theme: &Theme) -> Result<Option<String>> { Ok(overflows(elements, theme)?.into_iter().next()) }
+
+/// The IDs of all of them.
+pub(crate) fn overflows(elements: &[Element], theme: &Theme) -> Result<Vec<String>> {
     let mut fonts = installed_fonts()?;
     let (mut measurements, mut characters) = (Vec::new(), 0);
     visit(&mut fonts, "probe", elements, &mut measurements, &mut characters, theme, false, SPARE)?;
-    Ok(measurements.into_iter().find(|measurement| measurement.overflow).map(|measurement| measurement.element_id))
+    Ok(measurements.into_iter().filter(|measurement| measurement.overflow).map(|measurement| measurement.element_id).collect())
 }
 
 /// A text of a part that does not fit its frame at `minimum`, the smallest size that its part may give it, or that the font cannot draw.

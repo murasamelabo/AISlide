@@ -176,6 +176,11 @@ pub struct TypeScale {
 #[derive(Clone, Debug, Serialize)]
 pub struct Script { pub language: &'static str, pub advance_em: f64, pub reading_measure: u32, pub title_line: u32, pub title_lines: u32 }
 
+impl Script {
+    /// The characters that have room on `lines` lines of `line` characters wherever a word ends.
+    pub(crate) fn room(&self, line: u32, lines: u32) -> u32 { line.saturating_sub(if self.advance_em < 1.0 { 5 } else { 1 }) * lines }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Scripts { pub latin: Script, pub east_asian: Script }
 

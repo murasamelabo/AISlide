@@ -975,7 +975,7 @@ fn a_report_without_room_in_changed_layouts_has_the_plain_arrangement() {
     let run = |request: Value| execute_request(request).map_err(|error| error.to_string());
     let bare = |text: &str| text.split_whitespace().collect::<String>();
     for title in ["Three measures that all warehouses start by next April to halve late deliveries, and what they cost", "配送の遅れを減らすために来年の四月までに全国の倉庫で始める三つの対策と費用の見通し"] {
-        let sections = json!([{"title": "Deliveries", "layout": "cover"}, {"title": title, "layout": "columns", "items": items(3, "One short sentence.")}]);
+        let sections = json!([{"title": "Deliveries", "layout": "cover"}, {"title": title, "layout": "columns", "items": items(3, "One short sentence.")}, {"title": title, "layout": "columns", "items": items(3, "Another one.")}]);
         let made = document(&compiled(sections.clone(), "trust"), &report(sections));
         for (field, value) in [("width", 700.0), ("font_size", 60.0)] {
             let mut design = made["deck"]["design"].clone();
@@ -986,7 +986,8 @@ fn a_report_without_room_in_changed_layouts_has_the_plain_arrangement() {
             let update = |report: &Value| run(json!({"op":"update_report","document":edited,"expected_revision":1,"report":report}));
             let output = renewed(&edited);
             let issue = output["issues"].as_array().unwrap().iter().find(|issue| issue["code"] == "DESIGN_ARRANGEMENT_PLAIN").unwrap_or_else(|| panic!("{field}: {}", output["issues"]));
-            assert!(issue["message"].as_str().unwrap().contains("(report.sections[1].title is too long for the trust design"), "{field}: {issue}");
+            let message = issue["message"].as_str().unwrap();
+            assert!(message.contains("(report.sections[1].title is too long for the trust design") && message.contains("; report.sections[2].title is too long for the trust design") && !message.contains("cannot be set"), "{field}: {issue}");
             assert!(bare(&words(&output["document"]["deck"]["slides"][1])).contains(&bare(title)), "{field}");
             // What is wrong in any arrangement is said as it is for the design.
             let mut wrong = edited["report"].clone();

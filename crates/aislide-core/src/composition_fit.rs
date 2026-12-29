@@ -7,7 +7,7 @@ use crate::{
     composition::{CompositionBlock, PatternChoice},
     composition_blocks::{check, disc, hairline, managed, role, visual, Asked, Blocks, Content, Page, Place, Shared, NAMES},
     composition_cards::{named, Marks},
-    composition_pattern::{advice, overflow},
+    composition_pattern::{advice, overflow, Spare},
     composition_rhythm::{east_asian, rhythms, Rhythm},
     design::Theme,
     design_tokens::{DesignTokens, Setting},
@@ -98,8 +98,8 @@ pub(crate) struct Body<'a> {
     pub paired: Option<f64>,
     /// Whether the source of a quotation has got a slot of its own.
     pub attributed: bool,
-    /// Tables take the least room, after everything else had too little of it.
-    pub dense: bool,
+    /// What gives way to a table, after everything else had too little room.
+    pub spare: Spare,
     /// By how many steps the names of lanes give way, after that did not help either.
     pub small_names: usize,
 }
@@ -150,7 +150,7 @@ impl Body<'_> {
         let tiles = self.heights != Heights::Given && !briefing && filled(self.slots, self.blocks).any(|(slot, block)| names(slot, block))
             && filled(self.slots, self.blocks).all(|(slot, block)| slot.kind == "band" || names(slot, block) || slot.kind == "tile" && matches!(block, CompositionBlock::Label { .. }));
         let marks = Marks::of(&self.choice.id, self.slots, self.blocks, self.tokens.setting != Setting::Foreign && !briefing);
-        let page = |rhythm: Rhythm, smaller: usize| Page { paired: self.paired, smaller, dense: self.dense, small_names: self.small_names, bare, tiles, ..Page::new(self.tokens, self.theme, self.id, rhythm, Content { slots: self.slots, blocks: self.blocks, pictures: &pictures, marks: &marks }) };
+        let page = |rhythm: Rhythm, smaller: usize| Page { paired: self.paired, smaller, spare: self.spare, small_names: self.small_names, bare, tiles, ..Page::new(self.tokens, self.theme, self.id, rhythm, Content { slots: self.slots, blocks: self.blocks, pictures: &pictures, marks: &marks }) };
         // An index that comes back on the next slides keeps its size, and so do references, which nobody reads from their seat. Text beside a
         // diagram has the size that the diagram takes at most, and text beside a chart, a picture or a table explains it and is not its rival.
         let enlarge = self.heights != Heights::Given && self.paired.is_none() && self.small_names == 0 && !briefing && !self.blocks.values().any(managed)
@@ -166,7 +166,7 @@ impl Body<'_> {
         let lowered = marks.lowered(self.blocks).filter(|_| self.heights == Heights::Settled && !briefing);
         // The last way is drawn even without the air that it asks for, but names of lanes that can still give way do that first.
         let (mut last, close) = (None, self.small_names == 0 || self.small_names == NAMES);
-        for (smaller, rhythm) in (if self.dense { tables - 1 } else { 0 }..tables).flat_map(|smaller| ways.iter().filter(move |rhythm| smaller == 0 || !rhythm.enlarged).map(move |rhythm| (smaller, *rhythm))) {
+        for (smaller, rhythm) in (if self.spare.dense { tables - 1 } else { 0 }..tables).flat_map(|smaller| ways.iter().filter(move |rhythm| smaller == 0 || !rhythm.enlarged).map(move |rhythm| (smaller, *rhythm))) {
             if rhythm.enlarged && base.is_none() { continue; }
             let final_try = close && smaller + 1 == tables && rhythm == ways[ways.len() - 1] && lowered.is_none();
             match self.attempt(&page(rhythm, smaller), base.as_ref(), LINE[usize::from(!east_asian)], final_try) {
@@ -177,7 +177,7 @@ impl Body<'_> {
         }
         if let Some(marks) = &lowered {
             for rhythm in ways.iter().filter(|rhythm| !rhythm.enlarged) {
-                let page = Page { paired: self.paired, smaller: tables - 1, dense: self.dense, small_names: self.small_names, bare, tiles, ..Page::new(self.tokens, self.theme, self.id, *rhythm, Content { slots: self.slots, blocks: self.blocks, pictures: &pictures, marks }) };
+                let page = Page { paired: self.paired, smaller: tables - 1, spare: self.spare, small_names: self.small_names, bare, tiles, ..Page::new(self.tokens, self.theme, self.id, *rhythm, Content { slots: self.slots, blocks: self.blocks, pictures: &pictures, marks }) };
                 match self.attempt(&page, None, 0.0, close && *rhythm == ways[ways.len() - 1]) {
                     Ok(Some(drawn)) => return Ok(drawn),
                     Ok(None) => {}
@@ -347,7 +347,8 @@ impl Body<'_> {
             elements.extend(drawn);
             parts.extend(part.map(|part| (name, part)));
         }
-        if let Some(element) = crate::layout::first_overflow(&elements, self.theme)? { return Err(overflow(&element, self.fallback)); }
+        let crowded = crate::layout::overflows(&elements, self.theme)?;
+        if !crowded.is_empty() { return Err(overflow(&crowded, self.fallback)); }
         Ok((elements, parts))
     }
 

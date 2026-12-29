@@ -642,12 +642,15 @@ pub fn validate_chart_kind(kind: ChartKind, categories: &[String], series: &[Cha
     chart_format::validate(kind, categories, series, &ChartOptions::default())
 }
 
+/// The most characters of a cell.
+pub(crate) const CELL: usize = 200;
+
 pub fn validate_rows(rows: &[Vec<String>]) -> Result<()> {
     let columns = rows.first().map_or(0, Vec::len);
     if rows.is_empty() || rows.len() > 12 || columns == 0 || columns > 8 || rows.iter().any(|row| row.len() != columns) {
         let uneven = rows.iter().position(|row| row.len() != columns).map(|row| format!("; rows[{row}] has {} cells and rows[0] {columns}", rows[row].len())).unwrap_or_default();
         return Err(Error::Invalid(format!("table must be rectangular, 1-12 rows, 1-8 columns, not {} rows of {columns}{uneven}", rows.len())));
     }
-    for cell in rows.iter().flatten() { valid_text(cell, 200)?; }
+    for cell in rows.iter().flatten() { valid_text(cell, CELL)?; }
     Ok(())
 }
