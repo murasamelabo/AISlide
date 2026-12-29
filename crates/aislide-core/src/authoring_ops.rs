@@ -41,7 +41,7 @@ pub(crate) fn review_transaction_verified(document: Verified<'_>, transaction: T
     settled_review_transaction(document, transaction, |_, _| {})
 }
 
-/// A transaction that a client sends: the `transaction` request of Studio, the SDK, and MCP `replace_deck` and `apply_transaction`.
+/// A transaction that a client sends: the `transaction` request of Studio, the SDK, and MCP `apply_transaction`.
 /// A description that it writes is the user's (`review::settle_client_accessibility`), and what it writes means more than it says
 /// (`document::complete_writing`). The core's own steps that write a slide through `review_transaction` (slide revisions) keep the
 /// descriptions that their part updates write.

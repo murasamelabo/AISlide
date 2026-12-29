@@ -109,7 +109,7 @@ test('one call of compile_report makes a slide of every layout, with icons by na
     assert.deepEqual(saved.warnings.map((warning) => warning.split(':')[0]), ['REPORT_IN_FILE']);
     const opened = await call('open_pptx', { base64: (await readFile(join(directory, 'report.pptx'))).toString('base64') });
     assert.deepEqual((await call('get_document', { deck_id: opened.deck_id })).parts.map(({ spec, stale }) => [spec.preset, stale]), parts.map(({ spec, stale }) => [spec.preset, stale]));
-    const { issues } = await call('measure_layout', { deck_id });
+    const { issues } = (await call('preflight_presentation', { deck_id, checks: ['measurements'] })).measurements;
     assert.deepEqual(issues.filter(({ code }) => code === 'TEXT_OVERFLOW'), []);
   });
 });
@@ -161,11 +161,11 @@ test('compile_report with a deck_id makes slides of that deck anew, in its color
     const steps = { title: 'Decide today', layout: 'closing', body: ['Then we start in March.'], items: [item('Approve the trial', { date: 'by 31 Jan' }), item('Name two teams', { date: 'by 15 Feb' })] };
     const { deck_id, sections: [{ id, items }] } = await call('compile_report', { report: { ...head, sections: [portal] }, design_preset: 'trust' });
     const kept = { ...portal, title: 'One portal for all requests', id, items: portal.items.map((entry, index) => ({ ...entry, id: items[index] })) };
-    const { theme } = (await call('get_deck', { deck_id })).design;
+    const { theme } = (await call('get_document', { deck_id })).deck.design;
     await call('apply_theme', { deck_id, expected_revision: 0, theme: { ...theme, colors: { ...theme.colors, accent1: '7A2E8C' } } });
 
     const again = (more) => ({ report: { ...head, sections: [kept, steps] }, deck_id, ...more });
-    const shown = async () => { const { design, slides } = await call('get_deck', { deck_id }); return [design.masters[0].name, design.theme.colors.accent1, slides.length, (await Promise.all(picturesIn(slides[0].elements).map(ink)))[0]]; };
+    const shown = async () => { const { design, slides } = (await call('get_document', { deck_id })).deck; return [design.masters[0].name, design.theme.colors.accent1, slides.length, (await Promise.all(picturesIn(slides[0].elements).map(ink)))[0]]; };
     // The deck keeps the accent that somebody chose, also where the call names its design as the first one did.
     const made = await call('compile_report', again({ expected_revision: 1, design_preset: 'trust' }));
     assert.deepEqual([made.changes, 'overwritten' in made], [{ kept: [], remade: ['s1'], added: ['s4'], removed: [], own: [] }, false]);
@@ -179,7 +179,7 @@ test('compile_report with a deck_id makes slides of that deck anew, in its color
     for (const _ of [1, 2]) await call('undo', { deck_id });
     // The icon of the first call was drawn before the theme changed.
     assert.deepEqual(await shown(), ['Trusted report', '7A2E8C', 1, theme.colors.accent1]);
-    assert.equal((await call('list_decks')).decks.length, 1);
+    assert.equal((await call('get_deck_summary')).decks.length, 1);
 
     assert.match(await refused('compile_report', again({})), /needs expected_revision with deck_id/);
     assert.match(await refused('compile_report', again({ expected_revision: 1 })), /Revision conflict/);
@@ -250,7 +250,7 @@ test('compile_report changes the report of an opened file, leaves the slides of 
     const changed = await call('compile_report', { deck_id, expected_revision: 2, report: { ...report, sections: [costs, { ...training, title: 'Two lessons' }] } });
     assert.deepEqual([changed.changes, changed.slides], [{ kept: ['s1'], remade: ['s2'], added: [], removed: [], own: [] }, 2]);
     const named = (edits) => edits?.map(({ slide_id, what, was }) => [slide_id, what, was]);
-    const byHand = async () => (await call('get_deck', { deck_id })).slides.map((slide, index) => JSON.stringify(slide).includes(`By hand on s${index + 1}`));
+    const byHand = async () => (await call('get_document', { deck_id })).deck.slides.map((slide, index) => JSON.stringify(slide).includes(`By hand on s${index + 1}`));
     // The report says about the lessons what it said before, so the words on the slide stay.
     assert.deepEqual([named(changed.kept_edits), 'overwritten' in changed, await byHand()], [[['s2', 'text', 'By hand on s2']], false, [true, true]]);
     assert.ok(changed.issues.some(({ code }) => code === 'SLIDE_EDITS_KEPT'));
@@ -292,7 +292,7 @@ test('a report that was read without the bytes of its pictures can be changed an
     const form = { title: 'The new form', layout: 'image', image: { asset_id, alt: 'The first page of the form' }, body: ['It has four fields.'] };
     const portal = { title: 'One portal', layout: 'columns', items: [item('One form', { detail: 'It asks for less.', ...icon('clipboard-list') }), item('One queue', { detail: 'Everybody sees it.', ...icon('list-checks') })] };
     const { deck_id } = await call('compile_report', { report: { ...head, sections: [form, portal] }, design_preset: 'public' });
-    const shown = async () => (await call('get_deck', { deck_id })).slides.map(({ elements }) => picturesIn(elements).map(({ base64 }) => base64));
+    const shown = async () => (await call('get_document', { deck_id })).deck.slides.map(({ elements }) => picturesIn(elements).map(({ base64 }) => base64));
     const drawn = await shown();
     assert.deepEqual([drawn.map(({ length }) => length), drawn[0][0] === picture.toString('base64')], [[1, 2], true]);
     // Reads the report, gives all of its sections another title and sends it back. Answers what was left out of it.
@@ -336,7 +336,7 @@ test('compile_report refuses by the path of the field, says what to do, and make
     assert.match(await attempt({ title: 'Highlight', layout: 'table', rows: [['', 'A'], ['x', '1']], highlight: 4 }), /report\.sections\[0\]\.highlight: 4 is not one of the 2 columns, which are counted from 0/);
     assert.match(await attempt({ title: 'Steps', layout: 'process', body: ['Only one'] }), /Process requires 2-6 items, or 2-4 steps in body; actual=1/);
     assert.match(await attempt({ title: 'Long', layout: 'columns', items: Array.from({ length: 6 }, (_, index) => item(`Topic ${index + 1}`, { detail: 'A detail that goes on and on. '.repeat(8).slice(0, 240) })), body: ['And a sentence below them.'] }), /report\.sections\[0\] does not fit the trust design .*shorten the text or split the section/);
-    assert.deepEqual((await call('list_decks')).decks, []);
+    assert.deepEqual((await call('get_deck_summary')).decks, []);
   });
 });
 
@@ -346,7 +346,7 @@ test('the first contact leads to the choice of photos, and the tool list names a
     assert.match(words, /^New deck: first choose photos that fit it \(preset_photos\), own ones or none, then compile_report/);
     assert.match(words, /Photos set a mood, prove nothing; fetch or generate one only with consent\./);
     const listed = await tools();
-    assert.equal(listed.length, 11);
+    assert.equal(listed.length, 10);
     const compile = listed.find(({ name }) => name === 'compile_report');
     assert.match(compile.description.slice(0, 340), /Choose its photos first: preset ones that fit the content, own ones \(the user's, or made or fetched with consent\), or none\./);
 
@@ -392,7 +392,7 @@ test('a preset photo goes in by its name, takes no place for assets, and is exch
     const columns = { version: 1, preset: 'list-horizontal/image-columns', title: 'Places', data: { kind: 'image_columns', items: ['sea', 'road'].map((name) => ({ label: name, ...photo(name, { alt: `The ${name}` }) })) } };
     const part = await call('create_part', { id: 'places', spec: columns });
     assert.equal(picturesIn(part.children ?? part.element.children).length, 2, 'the pictures of a part too');
-    const { assets } = await call('list_assets');
+    const { assets } = await call('get_deck_summary');
     assert.deepEqual(assets, []);
 
     const unknown = await refused('compile_report', { report: { ...head, sections: [{ title: 'Synthetic stock', layout: 'cover', ...photo('warehouse') }] }, design_preset: 'trust' });

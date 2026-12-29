@@ -11,7 +11,7 @@ A chart without `options.style` is unchanged. Its XML, preview and static export
 | `compose_slide`, chart parts, guided charts, `compile_report`, `compile_data_report` | Filled for every chart | Yes, see [Direct Labels](#direct-labels) |
 | `add_elements` and other typed operations, `add_object`, `create_object` | Filled for a new chart that has none | No |
 | `update_chart` | Kept. A chart without a style gets one only when the call sends `options.style`; `{}` is enough | Follow the new kind and data |
-| `replace_deck`, imported presentations, raw transactions | Never added | No |
+| Imported presentations, raw transactions (`apply_transaction`, SDK `replaceDeck`) | Never added | No |
 
 `apply_operations` answers `add_elements` and `update_chart` with `charts:[{slide_id,id,colors,style?}]`, so a caller sees the values that were filled in.
 

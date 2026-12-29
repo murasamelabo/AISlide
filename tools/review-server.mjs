@@ -1373,7 +1373,7 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	return {
 		async open(deck_id) {
 			// This answers the assistant, as other tools do for a deck that is not open.
-			const unknown = () => new ReviewError(404, 'Unknown deck handle; use list_decks to find an open deck, or create one');
+			const unknown = () => new ReviewError(404, 'Unknown deck handle; get_deck_summary lists the open decks');
 			if (!deck(deck_id)) throw unknown();
 			await listen();
 			// The deck may have been closed while the page server started: a review and its URL are only made for a deck that is open now.

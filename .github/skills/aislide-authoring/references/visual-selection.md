@@ -144,14 +144,14 @@ from legible, useful explanation and hierarchy, not a count of objects.
 
 The tools count for you, as information for review and never as a target:
 `validate_guided_presentation` returns `expression` and `preflight_presentation`
-returns `deck_composition` (slides per part preset, the longest runs of one
-preset, slides with a relationship diagram, and slides that hold no managed
+returns `layout.deck_composition` (slides per part preset, the longest runs of
+one preset, slides with a relationship diagram, and slides that hold no managed
 part). A deck of 49 slides with 27 `list/icon-rows` and no relationship diagram
 is a reason to reread the content: are those items equal peers, or do they
 relate, bound or hand off to one another? An explicit "no diagrams" request
 still wins, and hand-drawn or imported slides are not classified.
 
-The same report lists `design_advice`: what might make the deck better to look at,
+The same `layout` report lists `design_advice`: what might make the deck better to look at,
 such as a missing cover, three text slides in a row, boxes that are mostly empty,
 a second headline or a word divided at a line end. Take up what serves the reader,
 the pieces about the whole deck first. It is advice and never a finding: do not

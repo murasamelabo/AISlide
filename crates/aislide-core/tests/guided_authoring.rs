@@ -2708,7 +2708,7 @@ fn issue125_a_client_write_keeps_generated_only_on_the_descriptions_that_it_leav
     assert_eq!(entry(&doc, 1, &chart_id)["generated"], true);
     let transaction = |document: &Value, operations: Value| execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations}})).unwrap();
 
-    // 1. The deck as the document holds it (what MCP get_deck returns), sent back unchanged: nothing changes.
+    // 1. The deck as the document holds it (what MCP get_document returns), sent back unchanged: nothing changes.
     let same = transaction(&doc, json!([{"op":"replace","path":"/deck","value":doc["deck"]}]));
     assert_eq!((&same["document"]["revision"], &same["document"]["hash"]), (&doc["revision"], &doc["hash"]));
 

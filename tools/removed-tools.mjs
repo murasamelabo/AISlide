@@ -2,8 +2,12 @@
 // script that still has an old name, and docs/api.md prints it. An entry can go two releases after the tool went.
 
 // A call that a former tool is replaced by: the tool, the arguments that only the caller knows, and the others as an example. `only` names what
-// get_tool_schema shows of a long schema.
+// get_tool_schema shows of a long schema, and `note` says what an example cannot.
 const operation = (op, fields, more = []) => ({ tool: 'apply_operations', given: ['deck_id', 'expected_revision', 'expected_hash'], example: { operations: [{ op, slide_id: 's2', ...fields }, ...more] }, only: [op] });
+
+const tool = (tool, example = {}, note, given = ['deck_id']) => ({ tool, given, example, ...(note ? { note } : {}) });
+const check = name => tool('preflight_presentation', { checks: [name] });
+const picture = note => tool('preview_presentation', { options: { page_indices: [0] } }, note);
 
 const steps = { version: 1, preset: 'flow/open-steps', title: 'Steps', data: { kind: 'open_steps', steps: [{ label: 'Ask' }, { label: 'Decide' }] } };
 const graph = { version: 1, title: 'Request path', nodes: [{ id: 'app', label: 'App', x: 80, y: 200 }, { id: 'store', label: 'Store', x: 480, y: 200 }], edges: [{ id: 'saves', source: 'app', target: 'store', label: 'saves' }] };
@@ -34,15 +38,33 @@ export const removedTools = {
 	update_part: operation('update_part', { id: 'steps', spec: steps }),
 	add_graph: operation('add_graph', { id: 'map', spec: graph }),
 	update_graph: operation('update_graph', { id: 'map', spec: graph }),
+	replace_deck: tool('apply_transaction', { operations: [{ op: 'replace', path: '/deck', value: { version: 1, title: 'Synthetic', width: 1280, height: 720, slides: [{ id: 's1', title: 'New', background: '@lt1', notes: '', elements: [] }] } }] }, 'The value is the whole deck.', ['deck_id', 'expected_revision']),
+	list_decks: tool('get_deck_summary', {}, undefined, []),
+	list_assets: tool('get_deck_summary', {}, undefined, []),
+	get_deck: tool('get_document', {}, 'The scene is its field deck; slide_id reads one slide.'),
+	get_graph: tool('get_document', { slide_id: 's2', id: 'map' }, 'The graph is spec.data.graph.'),
+	get_session_recovery: tool('get_document', { history: true }),
+	recover_session: tool('recover_presentation', {}, undefined, ['document_json']),
+	verify_recovery: tool('recover_presentation', {}, 'It makes the same checks and opens a deck; close_deck releases it again.', ['document_json']),
+	set_capacity_profile: tool('open_pptx', { capacity_profile: 'standard' }, 'Choose the limits when a deck is opened or created; an open deck keeps them. The default is the largest.', ['asset_id']),
+	validate_deck: tool('preflight_presentation', { checks: ['layout', 'measurements'] }, 'Every edit and every opening checks the structure by itself.'),
+	measure_layout: check('measurements'),
+	check_accessibility: check('accessibility'),
+	inspect_document: check('personal_data'),
+	render_element_preview: picture(),
+	compute_chart_presentation: picture('The picture shows trend lines, error bars and axes; the SDK has their numbers (computeChartPresentation).'),
 };
 
-const example = ({ given, example }) => [...given, ...Object.entries(example).map(([name, value]) => `${name}:${JSON.stringify(value)}`)].join(', ');
+const call = ({ tool, given, example }) => {
+	const fields = [...given, ...Object.entries(example).map(([name, value]) => `${name}:${JSON.stringify(value)}`)].join(', ');
+	return `${tool}(${fields && `{${fields}}`})`;
+};
 
 /** What a call of a removed name is told, or nothing for any other name. */
 export const answerFor = name => {
 	const now = Object.hasOwn(removedTools, name) ? removedTools[name] : undefined;
-	return now && `${name} is no longer a tool; nothing was changed. Call ${now.tool}({${example(now)}}).${now.only ? ` get_tool_schema(${JSON.stringify({ name: now.tool, only: now.only })}) shows the fields.` : ''}`;
+	return now && `${name} is no longer a tool; nothing was changed. Call ${call(now)}.${now.note ? ` ${now.note}` : ''}${now.only ? ` get_tool_schema(${JSON.stringify({ name: now.tool, only: now.only })}) shows the fields.` : ''}`;
 };
 
 /** The table of docs/api.md. */
-export const tableForDocs = () => ['| Former tool | Now |', '| --- | --- |', ...Object.entries(removedTools).map(([name, now]) => `| \`${name}\` | \`${now.tool}({${example(now)}})\` |`)].join('\n');
+export const tableForDocs = () => ['| Former tool | Now |', '| --- | --- |', ...Object.entries(removedTools).map(([name, now]) => `| \`${name}\` | \`${call(now)}\`${now.note ? `. ${now.note}` : ''} |`)].join('\n');

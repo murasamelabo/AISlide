@@ -18,7 +18,7 @@ Skills do not connect MCP. Label synthetic data.
 
 1. Confirm audience, purpose, pages, evidence, images and notes.
 	Never invent data or redraw source images.
-2. IDs: `list_decks` / `get_deck_summary`. Expose any `loaded:false` tool in
+2. IDs: `get_deck_summary`. Expose any `loaded:false` tool in
 	`discover_tools` via `get_tool_schema({name})` right before use (compact mode
 	retains 4); schemas name what they leave out: `only:["table"]` shows it.
 3. New deck: first choose photos that fit (`preset_photos`), own ones or none, then

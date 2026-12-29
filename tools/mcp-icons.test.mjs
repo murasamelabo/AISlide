@@ -102,7 +102,7 @@ test('parts, composed slides and graphs get icons by name in the colors of their
     assert.doesNotMatch(JSON.stringify(document), allNames);
     assert.ok(document.parts.length === 3 && document.parts.every(({ stale }) => !stale));
 
-    const { issues } = await call('check_accessibility', { deck_id });
+    const { issues } = (await call('preflight_presentation', { deck_id, checks: ['accessibility'] })).accessibility;
     const drawn = new Set(document.deck.slides.flatMap(({ elements }) => picturesIn(elements)).map(({ id }) => id));
     const about = issues.filter((issue) => drawn.has(issue.element_id));
     assert.deepEqual(about.filter(({ status }) => status !== 'manual_review'), [], 'an icon by name is no finding');
@@ -137,7 +137,7 @@ test('steps and metrics of a composed slide get icons by name in a color that st
       }
       assert.deepEqual(picturesIn(deck.slides[0].elements).map(({ alt }) => alt), ['', 'A shield']);
       assert.equal(await ink(picturesIn(deck.slides[1].elements)[2]), theme.colors.dk1);
-      const { issues } = await call('check_accessibility', { deck_id });
+      const { issues } = (await call('preflight_presentation', { deck_id, checks: ['accessibility'] })).accessibility;
       assert.deepEqual(issues.filter(({ element_id, status }) => /-icon$/.test(element_id ?? '') && status !== 'manual_review'), [], 'an icon by name is no finding');
       assert.doesNotMatch(JSON.stringify(deck), allNames);
     }

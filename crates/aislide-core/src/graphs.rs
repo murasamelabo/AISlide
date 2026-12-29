@@ -2663,7 +2663,7 @@ fn selected<'a>(spec: &GraphSpec, ids: &'a [String]) -> Result<BTreeSet<&'a str>
     if ids.is_empty() || ids.len() > 120 { return Err(Error::Limit("select 1-120 graph entities".into())); }
     let selection: BTreeSet<_> = ids.iter().map(String::as_str).collect();
     if let Some(unknown) = selection.iter().find(|id| !spec.nodes.iter().any(|node| node.id == **id) && !spec.groups.iter().any(|group| group.id == **id) && !spec.edges.iter().any(|edge| edge.id == **id)) {
-        return Err(Error::Invalid(format!("selection contains duplicate or unknown graph IDs: '{unknown}' is not a node, edge or group of this diagram; get_graph lists them")));
+        return Err(Error::Invalid(format!("selection contains duplicate or unknown graph IDs: '{unknown}' is not a node, edge or group of this diagram; get_document with its slide_id and id shows them")));
     }
     if selection.len() != ids.len() { return Err(Error::Invalid("selection contains duplicate or unknown graph IDs: name each entity once".into())); }
     Ok(selection)

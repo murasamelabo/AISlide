@@ -89,9 +89,9 @@ try {
   assert.equal((await call('get_deck_summary', { deck_id })).hash, base.hash);
   await call('redo', { deck_id });
   assert.equal((await call('get_deck_summary', { deck_id })).hash, document.hash);
-  const measured = await call('measure_layout', { deck_id });
+  const measured = (await call('preflight_presentation', { deck_id, checks: ['measurements'] })).measurements;
   assert.ok(!measured.measurements.some(measurement => measurement.overflow || measurement.missing_glyphs), 'Text layout must fit with available glyphs');
-  const preflight = await call('preflight_presentation', { deck_id, options: { page_indices: [0], min_font_size: 10 } });
+  const { layout: preflight } = await call('preflight_presentation', { deck_id, options: { page_indices: [0], min_font_size: 10 } });
   assert.ok(!preflight.findings.some(finding => ['CONTAINER_PADDING', 'IMAGE_ASPECT_DISTORTED', 'TEXT_OVERFLOW', 'TEXT_CLIPPED', 'MISSING_GLYPHS'].includes(finding.code)), 'Comparison geometry and text must pass preflight');
   if (values['font-family']) assert.ok(!preflight.findings.some(finding => finding.code === 'FONT_FALLBACK'), 'Use an installed font that covers all text');
   const preview = await invoke('preview_presentation', { deck_id, options: { page_indices: [0], format: 'png', max_dimension: 1280, overflow: 'error' } });

@@ -97,7 +97,7 @@ test('MCP expanded authoring exposes strict APIs, revisions and create-new templ
     await mutate('format_text', { slide_id: 'slide-1', id: 'text', start: 0, end: 5, style: { italic: true } });
     await mutate('update_paragraphs', { slide_id: 'slide-1', id: 'text', paragraphs: [{ runs: [{ text: 'Rich', style: { bold: true } }], line_spacing: { kind: 'percent', value: 120000 }, tabs: [{ position: 1000 }] }] });
     await mutate('update_text', { slide_id: 'slide-1', element_id: 'text', text: 'Rich preserved' });
-    assert.equal((await call('get_deck', { deck_id })).slides[0].elements[0].format.paragraphs[0].runs[0].style.bold, true);
+    assert.equal((await call('get_document', { deck_id })).deck.slides[0].elements[0].format.paragraphs[0].runs[0].style.bold, true);
     const before = await call('get_document', { deck_id });
     const copied = await mutate('edit_selection', { slide_id: 'slide-1', operation: { op: 'copy', ids: ['text'], format: 'keep_source_formatting' } });
     assert.equal(revision, before.revision);
@@ -113,7 +113,7 @@ test('MCP expanded authoring exposes strict APIs, revisions and create-new templ
     await mutate('add_object', { slide_id: 'slide-1', id: 'table', kind: 'table', rows: 2, columns: 2 });
     await mutate('edit_table', { slide_id: 'slide-1', id: 'table', operations: [{ op: 'set_cell_style', row: 1, column: 1, style: { fill: '00FF00', text_style: { italic: true } } }] });
     await mutate('resize_canvas', { width: 1600, height: 900, mode: 'keep' });
-    assert.equal((await call('get_deck', { deck_id })).width, 1600);
+    assert.equal((await call('get_document', { deck_id })).deck.width, 1600);
     for (const kind of ['potx', 'thmx']) {
       await call('export_template', { deck_id, kind, filename: `synthetic.${kind}` });
       const bytes = await readFile(join(directory, `synthetic.${kind}`));
@@ -128,13 +128,13 @@ test('MCP expanded authoring exposes strict APIs, revisions and create-new templ
     }
     const report = { title: 'Synthetic chart', subtitle: '', period: '', source: 'Synthetic fixture', sections: [{ title: 'Bubble', layout: 'chart', chart: { kind: 'bubble', categories: ['1', '2'], series: [{ name: 'Synthetic', values: [2, 3], color: '0017C1', bubble_sizes: [1, 2] }] } }] };
     const chart = await call('compile_report', { report });
-    const chartDeck = await call('get_deck', { deck_id: chart.deck_id });
+    const chartDeck = (await call('get_document', { deck_id: chart.deck_id })).deck;
     const chartIndex = chartDeck.slides[0].elements.findIndex((element) => element.type === 'chart');
     assert.equal(chartDeck.slides[0].elements[chartIndex].kind, 'bubble');
     for (const kind of ['funnel', 'waterfall']) {
       const created = await call('create_presentation', { title: 'Synthetic chartEx' });
       await call('add_object', { deck_id: created.deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'extended-chart', kind: 'chart', preset: kind });
-      const content = (await call('get_deck', { deck_id: created.deck_id })).slides[0].elements.find((element) => element.type === 'chart');
+      const content = (await call('get_document', { deck_id: created.deck_id })).deck.slides[0].elements.find((element) => element.type === 'chart');
       assert.equal(content.kind, kind);
       const copied = await call('edit_selection', { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', operation: { op: 'copy', ids: [content.id], format: 'keep_source_formatting' } });
       await call('edit_selection', { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', operation: { op: 'paste', id_prefix: 'extended-copy', dx: 0, dy: 0 }, clipboard: copied.clipboard });
@@ -148,7 +148,7 @@ test('MCP expanded authoring exposes strict APIs, revisions and create-new templ
       } else {
         const extended = { ...report, sections: [{ title: kind, layout: 'chart', chart: { kind, categories: ['Start', 'End'], series: [{ name: 'Synthetic native', values: [120,40], color: '087F73' }] } }] };
         const compiled = await call('compile_report', { report: extended });
-        assert.equal((await call('get_deck', { deck_id: compiled.deck_id })).slides[0].elements.find((element) => element.type === 'chart').kind, kind);
+        assert.equal((await call('get_document', { deck_id: compiled.deck_id })).deck.slides[0].elements.find((element) => element.type === 'chart').kind, kind);
       }
     }
     const options = { primary_axis: { min: 0 }, legend: 'top', data_labels: { show_value: true } };
@@ -224,10 +224,10 @@ test('MCP design presets share the native catalog and guarded application', asyn
     assert.deepEqual([complete.length, complete[0].id, complete[0].design.layouts.every((layout) => Array.isArray(layout.elements))], [1, 'trust', true]);
     const { deck_id } = await call('create_presentation', { title: 'Preset fixture' });
     await call('apply_design_preset', { deck_id, expected_revision: 0, preset_id: 'trust' });
-    assert.equal((await call('get_deck', { deck_id })).design.theme.name, 'Trusted report');
+    assert.equal((await call('get_document', { deck_id })).deck.design.theme.name, 'Trusted report');
     assert.equal((await client.callTool({ name: 'apply_design_preset', arguments: { deck_id, expected_revision: 0, preset_id: 'minimal' } })).isError, true);
     await call('undo', { deck_id });
-    assert.equal((await call('get_deck', { deck_id })).design.masters.length, 1);
+    assert.equal((await call('get_document', { deck_id })).deck.design.masters.length, 1);
     // The answer names a text for which the next preset has too little room.
     const long = await call('create_presentation', { title: 'Long title', setup: { design_preset: 'trust' } });
     const spec = { title: '全社の問い合わせ対応を一つの窓口にまとめ、回答までの時間を半分に減らすための三年間の刷新計画と、来年度に必要な体制と費用についてのご説明とお願い', pattern: { id: 'structure/cover' }, slots: { subtitle: { kind: 'text', paragraphs: [{ runs: [{ text: '承認のお願い' }] }] } } };
@@ -239,7 +239,7 @@ test('MCP design presets share the native catalog and guarded application', asyn
     const metric = (value, label) => ({ kind: 'metric', value, label, detail: '' });
     const slots = { 'column-1': metric('1,200万円', '節約した額'), 'column-2': metric('94%', '見つかった割合'), 'column-3': metric('45,900 時間', '減った時間') };
     let { revision } = await edit(call, 'compose_slide', { deck_id: figures, expected_revision: 0, slide_id: 'slide-1', id: 'c', spec: { title: '数字で見る', pattern: { id: 'columns/3' }, slots } });
-    const { design } = await call('get_deck', { deck_id: figures });
+    const { design } = (await call('get_document', { deck_id: figures })).deck;
     const theme = { ...design.theme, fonts: { ...design.theme.fonts, major: 'Verdana', minor: 'Verdana' } };
     for (const [name, input] of [['apply_theme', { theme }], ['set_master_theme', { master_id: 'preset-master', theme }], ['update_design', { design: { ...design, theme } }]]) {
       const answer = await call(name, { deck_id: figures, expected_revision: revision, ...input });
@@ -295,24 +295,24 @@ test('MCP graph tools share native editing, revision guards and standalone PPTX'
     const deck_id = created.deck_id;
     await edit(call, 'add_graph', { deck_id, expected_revision: 0, slide_id: 's1', id: 'network', spec });
     await call('apply_graph', { deck_id, expected_revision: 1, slide_id: 's1', id: 'network', operations: [{ op: 'move', ids: ['private'], dx: 16, dy: 16 }] });
-    const graph = await call('get_graph', { deck_id, slide_id: 's1', id: 'network' });
-    assert.equal(graph.spec.nodes[1].x, 446);
+    const graph = await call('get_document', { deck_id, slide_id: 's1', id: 'network' });
+    assert.equal(graph.spec.data.graph.nodes[1].x, 446);
     assert.equal(graph.stale, false);
-    assert.deepEqual(graph.spec.nodes[1].icon, spec.nodes[1].icon);
+    assert.deepEqual(graph.spec.data.graph.nodes[1].icon, spec.nodes[1].icon);
     const stale = await client.callTool({ name: 'apply_graph', arguments: { deck_id, expected_revision: 1, slide_id: 's1', id: 'network', operations: [{ op: 'remove', ids: ['client'] }] } });
     assert.equal(stale.isError, true);
     await call('export_pptx', { deck_id, filename: 'graph.pptx' });
     const bytes = await readFile(join(directory, 'graph.pptx'));
     const reopened = await call('open_pptx', { base64: bytes.toString('base64') });
-    const restored = await call('get_graph', { deck_id: reopened.deck_id, slide_id: 's1', id: 'network' });
+    const restored = await call('get_document', { deck_id: reopened.deck_id, slide_id: 's1', id: 'network' });
     assert.equal(restored.stale, false);
-    assert.deepEqual(restored.spec.nodes[1].icon, spec.nodes[1].icon);
+    assert.deepEqual(restored.spec.data.graph.nodes[1].icon, spec.nodes[1].icon);
     await call('undo', { deck_id });
-    assert.equal((await call('get_graph', { deck_id, slide_id: 's1', id: 'network' })).spec.nodes[1].x, 430);
+    assert.equal((await call('get_document', { deck_id, slide_id: 's1', id: 'network' })).spec.data.graph.nodes[1].x, 430);
     await call('apply_graph', { deck_id, expected_revision: 3, slide_id: 's1', id: 'network', operations: [{ op: 'put_node', node: { ...spec.nodes[1], icon: null } }] });
-    assert.equal((await call('get_graph', { deck_id, slide_id: 's1', id: 'network' })).spec.nodes[1].icon, undefined);
+    assert.equal((await call('get_document', { deck_id, slide_id: 's1', id: 'network' })).spec.data.graph.nodes[1].icon, undefined);
     await call('undo', { deck_id });
-    assert.deepEqual((await call('get_graph', { deck_id, slide_id: 's1', id: 'network' })).spec.nodes[1].icon, spec.nodes[1].icon);
+    assert.deepEqual((await call('get_document', { deck_id, slide_id: 's1', id: 'network' })).spec.data.graph.nodes[1].icon, spec.nodes[1].icon);
     const unsupported = structuredClone(spec); unsupported.nodes[1].icon.mime_type = 'image/svg+xml';
     assert.equal((await client.callTool({ name: 'create_graph', arguments: { id: 'unsupported', spec: unsupported } })).isError, true);
     assert.deepEqual(await readFile(join(directory, 'graph.pptx')), bytes);
@@ -339,10 +339,10 @@ test('MCP authoring tools insert objects and edit master theme with transactiona
     await call('update_text', { deck_id, expected_revision: 3, slide_id: 's1', element_id: 'native-shape', text: 'Shape through MCP' });
     const theme = structuredClone(design.theme); theme.colors.accent1 = 'B53055';
     await call('apply_theme', { deck_id, expected_revision: 4, theme });
-    let deck = await call('get_deck', { deck_id });
+    let deck = (await call('get_document', { deck_id })).deck;
     assert.equal(deck.design.theme.colors.accent1, 'B53055');
     assert.equal(deck.slides[0].elements.at(-1).text, 'Shape through MCP');
-    await call('undo', { deck_id }); deck = await call('get_deck', { deck_id });
+    await call('undo', { deck_id }); deck = (await call('get_document', { deck_id })).deck;
     assert.equal(deck.design.theme.colors.accent1, design.theme.colors.accent1);
     const stale = await client.callTool({ name: 'assign_layout', arguments: { deck_id, expected_revision: 0, slide_id: 's1', layout_id: 'blank' } });
     assert.equal(stale.isError, true);
@@ -416,9 +416,9 @@ test('phase6 MCP modern threads and masked manual candidates use strict typed op
     const { deck_id } = await call('create_presentation', { title: 'Synthetic Phase 6' });
     const draft = { author_name: 'Local', created: '2026-09-19T10:00:00Z', body: [{ runs: [{ text: 'SENTINEL@example.invalid' }] }] };
     const result = await call('modern_comment', { deck_id, slide_id: 'slide-1', expected_revision: 0, operation: { type: 'create', draft, anchor: { kind: 'unknown' } } });
-    const deck = await call('get_deck', { deck_id });
+    const deck = (await call('get_document', { deck_id })).deck;
     assert.equal(deck.slides[0].review.modern_threads[0].status, 'active');
-    const inspection = await call('inspect_document', { deck_id });
+    const inspection = (await call('preflight_presentation', { deck_id, checks: ['personal_data'] })).personal_data;
     assert.ok(inspection.candidates.some(candidate => candidate.rule === 'email_candidate'));
     assert.equal(JSON.stringify(inspection).includes('SENTINEL'), false);
     assert.equal((await client.callTool({ name: 'modern_comment', arguments: { deck_id, slide_id: 'slide-1', expected_revision: result.revision, operation: { type: 'create', draft: { ...draft, raw_xml: '<x/>' }, anchor: { kind: 'unknown' } } } })).isError, true);
@@ -435,8 +435,8 @@ test('MCP review schema and local lifecycle preserve native visuals and explicit
   try {
     await client.connect(transport);
     const tools = (await client.listTools()).tools;
-    for (const name of ['format_text_element', 'replace_element_text', 'check_accessibility', 'inspect_document']) assert.equal(tools.find((tool) => tool.name === name)?.annotations.readOnlyHint, true);
-    for (const name of ['add_comment', 'reply_comment', 'resolve_comment', 'remove_comment', 'refresh_fields', 'apply_operations', 'set_reading_order', 'export_clean_copy', 'replace_deck']) assert.equal(tools.find((tool) => tool.name === name)?.annotations.readOnlyHint, false);
+    for (const name of ['format_text_element', 'replace_element_text', 'preflight_presentation', 'get_document']) assert.equal(tools.find((tool) => tool.name === name)?.annotations.readOnlyHint, true);
+    for (const name of ['add_comment', 'reply_comment', 'resolve_comment', 'remove_comment', 'refresh_fields', 'apply_operations', 'set_reading_order', 'export_clean_copy', 'apply_transaction']) assert.equal(tools.find((tool) => tool.name === name)?.annotations.readOnlyHint, false);
     const capabilities = await call('authoring_capabilities');
     assert.equal(capabilities.review.modern_powerpoint_threads, true);
     assert.equal(capabilities.review.authenticated_authors, false);
@@ -447,14 +447,14 @@ test('MCP review schema and local lifecycle preserve native visuals and explicit
     const change = async (op, input) => { revision = (await edit(call, op, { deck_id, expected_revision: revision, ...input })).revision; };
     const picture = await call('create_asset', { id: 'vector', mime_type: 'image/svg+xml', size: 64, alt: 'Synthetic red square', base64: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>').toString('base64'), detail: 'full' });
     assert.equal(typeof picture.svg, 'string');
-    const deck = await call('get_deck', { deck_id });
+    const deck = (await call('get_document', { deck_id })).deck;
     const text = { type: 'text', id: 'text', x: 40, y: 40, width: 800, height: 80, text: 'Alpha Beta', font_size: 24, color: '000000', bold: false };
     const gradient = { kind: 'linear', angle: 45, stops: [{ offset: 0, color: 'FF0000', opacity: 1 }, { offset: 1, color: '0000FF', opacity: 0.5 }] };
     const shape = { type: 'rect', id: 'gradient', x: 40, y: 180, width: 200, height: 100, fill: 'FF0000', visual: { gradient } };
     const curve = { type: 'polygon', id: 'curve', x: 300, y: 200, width: 200, height: 100, points: [[0, 0], [0.5, 1], [1, 0]], fill: '00FF00', stroke: '000000', stroke_width: 1, visual: { path: { commands: [{ op: 'move', point: [0, 0] }, { op: 'quadratic', control: [0.5, 1], point: [1, 0] }, { op: 'close' }] } } };
     deck.slides[0].elements = [text, shape, picture, curve];
     deck.slides[0].review = { accessibility: { gradient: { decorative: true } } };
-    await mutate('replace_deck', { deck });
+    await mutate('apply_transaction', { operations: [{ op: 'replace', path: '/deck', value: deck }] });
     const immutable = await call('format_text_element', { element: text, start: 0, end: 5, style: { italic: true } });
     assert.equal((await call('replace_element_text', { element: immutable, text: 'Alpha Gamma' })).format.paragraphs[0].runs[0].style.italic, true);
     assert.equal((await call('get_document', { deck_id })).revision, revision);
@@ -463,7 +463,7 @@ test('MCP review schema and local lifecycle preserve native visuals and explicit
       { ...deck, slides: [{ ...deck.slides[0], review: { invented: true } }] },
       { ...deck, slides: [{ ...deck.slides[0], elements: [{ ...shape, visual: { gradient, script: 'not-executed' } }] }] },
       { ...deck, slides: [{ ...deck.slides[0], elements: [{ ...picture, svg: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>not-executed</script></svg>').toString('base64') }] }] },
-    ]) await rejected('replace_deck', { deck_id, expected_revision: revision, deck: invalid });
+    ]) await rejected('apply_transaction', { deck_id, expected_revision: revision, operations: [{ op: 'replace', path: '/deck', value: invalid }] });
     const field = { id: '{00112233-4455-6677-8899-aabbccddeeff}', kind: 'slidenum' };
     const paragraphs = [{ runs: [{ text: 'Page ' }, { text: '9', field }] }];
     for (const invalidField of [{ ...field, kind: '' }, { ...field, kind: 'invalid\u0000kind' }, { ...field, kind: 'x'.repeat(129) }, { ...field, id: '00112233-4455-6677-8899-aabbccddeefx' }, { ...field, extension: true }]) {
@@ -474,13 +474,13 @@ test('MCP review schema and local lifecycle preserve native visuals and explicit
     const beforeUnknown = await call('get_document', { deck_id });
     await mutate('refresh_fields', { reference_date: '2026-09-17' });
     assert.equal((await call('get_document', { deck_id })).hash, beforeUnknown.hash);
-    assert.equal((await call('get_deck', { deck_id })).slides[0].elements[0].text, 'Unchanged cache');
-    assert.deepEqual((await call('get_deck', { deck_id })).slides[0].elements[0].format.paragraphs[0].runs[0].field, unknownField);
+    assert.equal((await call('get_document', { deck_id })).deck.slides[0].elements[0].text, 'Unchanged cache');
+    assert.deepEqual((await call('get_document', { deck_id })).deck.slides[0].elements[0].format.paragraphs[0].runs[0].field, unknownField);
     await mutate('update_paragraphs', { slide_id: 'slide-1', id: 'text', paragraphs });
     const beforeField = await call('get_document', { deck_id });
     await mutate('refresh_fields', { reference_date: '2026-09-17' });
-    assert.equal((await call('get_deck', { deck_id })).slides[0].elements[0].text, 'Page 1');
-    assert.deepEqual((await call('get_deck', { deck_id })).slides[0].elements[0].format.paragraphs[0].runs[1].field, field);
+    assert.equal((await call('get_document', { deck_id })).deck.slides[0].elements[0].text, 'Page 1');
+    assert.deepEqual((await call('get_document', { deck_id })).deck.slides[0].elements[0].format.paragraphs[0].runs[1].field, field);
     revision = (await call('undo', { deck_id })).revision;
     assert.equal((await call('get_document', { deck_id })).hash, beforeField.hash);
     await mutate('refresh_fields', { reference_date: '2026-09-17' });
@@ -492,21 +492,21 @@ test('MCP review schema and local lifecycle preserve native visuals and explicit
     await change('set_accessibility', { slide_id: 'slide-1', element_id: 'text', metadata: { title: 'Synthetic title', description: 'Synthetic description' } });
     const ordered = await mutate('set_reading_order', { slide_id: 'slide-1', order: ['gradient', 'text', 'vector', 'curve'] });
     assert.match(ordered.warnings.join(' '), /z-order/);
-    assert.equal((await call('check_accessibility', { deck_id })).wcag_certified, false);
-    const inspection = await call('inspect_document', { deck_id });
+    assert.equal((await call('preflight_presentation', { deck_id, checks: ['accessibility'] })).accessibility.wcag_certified, false);
+    const inspection = (await call('preflight_presentation', { deck_id, checks: ['personal_data'] })).personal_data;
     assert.equal(inspection.complete_personal_data_detection, false);
     assert.equal(JSON.stringify(inspection).includes('PRIVATE_SYNTHETIC'), false);
     await call('export_pptx', { deck_id, filename: 'review-source.pptx' });
     const sourceBytes = await readFile(join(directory, 'review-source.pptx'));
     const opened = await call('open_pptx', { base64: sourceBytes.toString('base64') });
-    const restored = await call('get_deck', { deck_id: opened.deck_id });
+    const restored = (await call('get_document', { deck_id: opened.deck_id })).deck;
     assert.deepEqual(restored.slides[0].elements.find((element) => element.id === 'gradient').visual.gradient, gradient);
     assert.equal(restored.slides[0].elements.find((element) => element.id === 'vector').svg, picture.svg);
     assert.deepEqual(restored.slides[0].elements.find((element) => element.id === 'curve').visual.path, curve.visual.path);
     assert.equal(restored.slides[0].review.comments[1].parent_id, 'first');
     assert.equal(restored.slides[0].review.comments[0].resolved, true);
     await call('resolve_comment', { deck_id: opened.deck_id, expected_revision: 0, slide_id: 'slide-1', comment_id: 'first', resolved: false });
-    assert.equal((await call('get_deck', { deck_id: opened.deck_id })).slides[0].review.comments[0].resolved, false);
+    assert.equal((await call('get_document', { deck_id: opened.deck_id })).deck.slides[0].review.comments[0].resolved, false);
     const sourceState = await call('get_document', { deck_id });
     const cleanInput = { deck_id, expected_revision: revision, categories: ['notes'], confirmed: true, filename: 'review-clean.pptx' };
     for (const invalid of [{ ...cleanInput, confirmed: false }, { ...cleanInput, categories: [] }, { ...cleanInput, categories: ['unknown'] }, { ...cleanInput, filename: '../outside.pptx' }, { ...cleanInput, expected_revision: revision - 1 }]) await rejected('export_clean_copy', invalid);
@@ -520,10 +520,10 @@ test('MCP review schema and local lifecycle preserve native visuals and explicit
     assert.equal((await call('get_document', { deck_id })).hash, sourceState.hash);
     assert.equal((await call('get_document', { deck_id })).revision, sourceState.revision);
     const cleanOpened = await call('open_pptx', { base64: cleanBytes.toString('base64') });
-    const cleanDeck = await call('get_deck', { deck_id: cleanOpened.deck_id });
+    const cleanDeck = (await call('get_document', { deck_id: cleanOpened.deck_id })).deck;
     assert.equal(cleanDeck.slides[0].notes, '');
     assert.equal(cleanDeck.slides[0].review.comments.length, 2);
     await mutate('remove_comment', { slide_id: 'slide-1', comment_id: 'first' });
-    assert.equal((await call('get_deck', { deck_id })).slides[0].review.comments, undefined);
+    assert.equal((await call('get_document', { deck_id })).deck.slides[0].review.comments, undefined);
   } finally { await client.close(); await rm(directory, { recursive: true, force: true }); }
 });
