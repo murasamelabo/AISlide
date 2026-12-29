@@ -13,6 +13,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { guidedExamples } from './guided-demo.mjs';
 import { DRAWN_SLIDE_FIELDS, REVIEW_ATTACHMENTS, REVIEW_LIMITS, REVIEW_PREVIEW, createReviewService, reviewText, slideElements, slideFingerprints, slideGeometry, sniffImage, svgText } from './review-server.mjs';
 import { ROLES, elementPath, isTitled, pointNow, targetOf } from './review/places.mjs';
+import { edit } from './testing/edits.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 const reviewTools = ['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review', 'get_review_attachments', 'register_review_attachments'];
@@ -478,15 +479,15 @@ test('the review follows the deck and slide fields and the element limit of the 
 });
 
 test('review mode is off by default: no review tools, no page and no instruction', async () => {
-  const { client, call } = await connect(['--tool-profile', 'full']);
+  const { client, call, refusal } = await connect(['--tool-profile', 'full']);
   try {
     const names = (await client.listTools()).tools.map(tool => tool.name);
     for (const name of reviewTools) assert.ok(!names.includes(name), name);
     assert.doesNotMatch(client.getInstructions(), /[Rr]eview mode/);
     const found = await call('discover_tools', { query: 'review' });
     assert.ok(!found.tools.some(tool => reviewTools.includes(tool.name)));
-    const refused = await client.callTool({ name: 'open_review', arguments: { deck_id: randomUUID() } }).then(result => result.isError === true, () => true);
-    assert.equal(refused, true, 'open_review is not callable while review mode is off');
+    for (const name of reviewTools) assert.match(await refusal(name, { deck_id: randomUUID() }), new RegExp(`^${name} belongs to review mode, which is off: .*--review-mode on`));
+    assert.match(await refusal('get_tool_schema', { name: 'open_review' }), /--review-mode on/);
   } finally { await client.close(); }
   await assert.rejects(connect(['--review-mode', 'yes']), 'an unknown value stops the server at startup');
 });
@@ -763,7 +764,7 @@ test('a new title or new notes of a slide do not refuse a comment whose target w
     const [slide] = (await deck.read('/layout')).slides;
     // The assistant writes notes, then rich ones, and renames the slide while the user writes a comment on its box.
     let state = await deck.read();
-    await deck.call('update_notes', { deck_id: deck.deck_id, expected_revision: state.revision, slide_id: slide.id, notes: 'Synthetic speaker notes' });
+    await edit(deck.call, 'update_notes', { deck_id: deck.deck_id, expected_revision: state.revision, slide_id: slide.id, notes: 'Synthetic speaker notes' });
     state = await deck.read();
     await deck.call('update_rich_notes', { deck_id: deck.deck_id, expected_revision: state.revision, slide_id: slide.id, paragraphs: [{ runs: [{ text: 'Longer synthetic speaker notes' }] }] });
     state = await deck.read();
@@ -975,7 +976,7 @@ test('a comment on a node of a diagram stays on that node when apply_graph and u
   const spec = { version: 1, title: 'Search', show_title: false, nodes: [node('docs', 'Documents', 40), node('index', 'Index', 400)], edges: [{ id: 'feed', source: 'docs', target: 'index', source_port: 'right', target_port: 'left' }] };
   const deck = await reviewedDeck({ outputDirectory: false, create: async session => {
     const { deck_id } = await session.call('create_presentation', { title: 'Synthetic diagram deck' });
-    await session.call('add_graph', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'flow', spec });
+    await edit(session.call, 'add_graph', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'flow', spec });
     return { deck_id };
   } });
   try {
@@ -984,12 +985,12 @@ test('a comment on a node of a diagram stays on that node when apply_graph and u
     assert.deepEqual(created.element_path, ['flow', element_id]);
     const read = async () => (await deck.call('list_review_comments', { deck_id: deck.deck_id })).comments[0].element;
     const before = await read();
-    const change = async (tool, input) => deck.call(tool, { deck_id: deck.deck_id, expected_revision: (await deck.read('')).revision, slide_id: 'slide-1', id: 'flow', ...input });
-    await change('apply_graph', { operations: [{ op: 'put_node', node: node('index', 'Search index', 440) }, { op: 'put_node', node: node('people', 'People', 800) }] });
+    const at = async () => ({ deck_id: deck.deck_id, expected_revision: (await deck.read('')).revision, slide_id: 'slide-1', id: 'flow' });
+    await deck.call('apply_graph', { ...await at(), operations: [{ op: 'put_node', node: node('index', 'Search index', 440) }, { op: 'put_node', node: node('people', 'People', 800) }] });
     const moved = await read();
     assert.deepEqual([moved.path, moved.exists], [['flow', element_id], true]);
     assert.ok(moved.frame.x > before.frame.x, `${JSON.stringify(before.frame)} -> ${JSON.stringify(moved.frame)}`);
-    await change('update_graph', { spec: { ...spec, nodes: [spec.nodes[0]], edges: [] } });
+    await edit(deck.call, 'update_graph', { ...await at(), spec: { ...spec, nodes: [spec.nodes[0]], edges: [] } });
     assert.equal((await read()).exists, false);
   } finally { await deck.close(); }
 });
@@ -2091,18 +2092,18 @@ test('an SVG image is registered for add_asset when the core keeps it as a vecto
     assert.equal((await deck.post('/comments', { target: 'deck', text: 'And these', attachments: [declared.id, entity.id] })).status, 201);
     const registered = await deck.call('register_review_attachments', { deck_id: deck.deck_id, attachment_ids: [plain.id, styled.id, shot.id, declared.id, entity.id] });
     assert.deepEqual(registered.assets.map(asset => [asset.attachment_id, asset.format, asset.place_with, asset.source_mime_type]),
-      [[plain.id, 'svg', 'add_asset', undefined], [styled.id, 'png', 'add_picture', 'image/svg+xml'], [shot.id, 'png', 'add_picture', undefined],
-        [declared.id, 'png', 'add_picture', 'image/svg+xml'], [entity.id, 'png', 'add_picture', 'image/svg+xml']]);
+      [[plain.id, 'svg', 'add_asset', undefined], [styled.id, 'png', 'apply_operations: add_picture', 'image/svg+xml'], [shot.id, 'png', 'apply_operations: add_picture', undefined],
+        [declared.id, 'png', 'apply_operations: add_picture', 'image/svg+xml'], [entity.id, 'png', 'apply_operations: add_picture', 'image/svg+xml']]);
     assert.deepEqual([registered.assets[1].width, registered.assets[1].height], [64, 48]);
     assert.match(registered.next_action, /place_with/);
-    // Each asset goes in the deck with the tool that its place_with names.
+    // Each asset goes in the deck with the call that its place_with names.
     const slide_id = (await deck.read('/layout')).slides.at(-1).id;
     const { revision } = await deck.call('get_deck_summary', { deck_id: deck.deck_id });
     const vector = await deck.call('add_asset', { deck_id: deck.deck_id, expected_revision: revision, slide_id, id: 'review-plain', alt: 'Plain drawing', size: 120, asset_id: registered.assets[0].asset_id });
-    const raster = await deck.call('add_picture', { deck_id: deck.deck_id, expected_revision: vector.revision, slide_id, id: 'review-styled', alt: 'Styled drawing', asset_id: registered.assets[1].asset_id, frame: { x: 400, y: 200, width: 128, height: 96 }, fit: 'contain' });
+    const raster = await edit(deck.call, 'add_picture', { deck_id: deck.deck_id, expected_revision: vector.revision, slide_id, id: 'review-styled', alt: 'Styled drawing', asset_id: registered.assets[1].asset_id, frame: { x: 400, y: 200, width: 128, height: 96 }, fit: 'contain' });
     assert.equal(raster.revision, vector.revision + 1);
     // add_picture takes PNG and JPEG only: an SVG asset is refused there.
-    assert.match(await deck.refusal('add_picture', { deck_id: deck.deck_id, expected_revision: raster.revision, slide_id, id: 'review-wrong', alt: 'Wrong tool', asset_id: registered.assets[0].asset_id }), /image\/png|PNG/);
+    assert.match(await edit(deck.call, 'add_picture', { deck_id: deck.deck_id, expected_revision: raster.revision, slide_id, id: 'review-wrong', alt: 'Wrong call', asset_id: registered.assets[0].asset_id }, deck.refusal), /image\/png|PNG/);
   } finally { await deck.close(); }
 });
 

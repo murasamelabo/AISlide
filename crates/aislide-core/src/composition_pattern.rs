@@ -65,7 +65,7 @@ pub(crate) fn tagged(paragraphs: &[RichParagraph]) -> Result<Vec<RichParagraph>>
     crate::rich_text::validate_paragraphs(paragraphs)?;
     let mut paragraphs = paragraphs.to_vec();
     for run in paragraphs.iter_mut().flat_map(|paragraph| paragraph.runs.iter_mut()) {
-        if run.field.is_some() { return Err(Error::Unsupported("composition text cannot contain dynamic fields; use dedicated field operations after composing".into())); }
+        if run.field.is_some() { return Err(Error::Unsupported("composition text cannot contain dynamic fields; use refresh_fields or set_design_field after composing".into())); }
         if run.style.language.is_none() { run.style.language = Some(language(&run.text).into()); }
     }
     Ok(paragraphs)

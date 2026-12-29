@@ -14,6 +14,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { coreLanes, requestCore } from './core-client.mjs';
+import { batch, edit, editSchema } from './testing/edits.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
@@ -105,9 +106,8 @@ async function feedbackMcpFixture(run, args = ['--tool-profile', 'full']) {
 }
 
 test('issue35 paragraph schemas expose OOXML spacing and coordinate units', async () => {
-  await feedbackMcpFixture(async ({ registrations }) => {
-    const schema = z.toJSONSchema(registrations.get('set_rich_text').config.inputSchema, { io: 'input' });
-    const serialized = JSON.stringify(schema);
+  await feedbackMcpFixture(async ({ call }) => {
+    const serialized = JSON.stringify(await call('get_tool_schema', { name: 'apply_operations', only: ['set_rich_text'] }));
     for (const unit of ['1/100 pt', '1200 = 12 pt', '1/1000 percent', '100000 = 100%', 'EMU', '1 px = 9525', '1 pt = 12700']) {
       assert.ok(serialized.includes(unit), `Missing rich paragraph unit: ${unit}`);
     }
@@ -469,7 +469,7 @@ test('issue60 compose_slide part blocks accept show_title in block and pattern m
       title: 'Slide Title',
       blocks: [{ kind: 'part', show_title: false, spec: partSpecValue }],
     };
-    await call('compose_slide', { deck_id: created.deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'block-part', spec: blockSpec });
+    await edit(call, 'compose_slide', { deck_id: created.deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'block-part', spec: blockSpec });
     assert.deepEqual(calls.at(-1).request.operations, [{ op: 'compose_slide', slide_id: 'slide-1', id: 'block-part', spec: blockSpec }]);
 
     const patternSpec = {
@@ -477,10 +477,10 @@ test('issue60 compose_slide part blocks accept show_title in block and pattern m
       pattern: { id: 'focus/full' },
       slots: { primary: { kind: 'part', show_title: false, spec: partSpecValue } },
     };
-    await call('compose_slide', { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', id: 'pattern-part', spec: patternSpec });
+    await edit(call, 'compose_slide', { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', id: 'pattern-part', spec: patternSpec });
     assert.deepEqual(calls.at(-1).request.operations, [{ op: 'compose_slide', slide_id: 'slide-1', id: 'pattern-part', spec: patternSpec }]);
 
-    const composeSchema = registrations.get('compose_slide').config.inputSchema;
+    const composeSchema = editSchema(registrations, 'compose_slide');
     const accepted = spec => composeSchema.safeParse({ deck_id: created.deck_id, expected_revision: 2, slide_id: 'slide-1', id: 'checked-part', spec }).success;
     assert.equal(accepted({ title: 'Slide', blocks: [{ kind: 'part', show_title: false, spec: partSpecValue }] }), true);
     assert.equal(accepted({ title: 'Slide', blocks: [{ kind: 'part', show_title: 'no', spec: partSpecValue }] }), false);
@@ -599,7 +599,7 @@ test('issue61 part_catalog schema matches MCP input validation and core constrai
     assert.equal(withIconHandles.type, 'group');
 
     const created = await call('create_presentation', { title: 'Live compose part show_title' });
-    await call('compose_slide', {
+    await edit(call, 'compose_slide', {
       deck_id: created.deck_id,
       expected_revision: 0,
       slide_id: 'slide-1',
@@ -1187,11 +1187,11 @@ test('MCP answers of all kinds of edits carry what the core said about the edit'
     const graph = { version: 1, title: '', show_title: false, columns: 2, nodes: [{ id: 'source', label: 'Source' }, { id: 'target', label: 'Target' }], edges: [{ id: 'flow', source: 'source', target: 'target' }] };
     let revision = 0;
     for (const [tool, input] of [
-      ['compose_slide', { slide_id: 'slide-1', id: 'c', spec: { title: 'Synthetic flow', blocks: [{ kind: 'graph', input: graph }] } }],
+      ['apply_operations', { expected_hash: 'a'.repeat(64), operations: [{ op: 'compose_slide', slide_id: 'slide-1', id: 'c', spec: { title: 'Synthetic flow', blocks: [{ kind: 'graph', input: graph }] } }] }],
       ['apply_text_assist', { slide_id: 'slide-1', id: 'text', expected_text: 'Before', candidate: { text: 'After', source_sha256: 'c'.repeat(64) } }],
       ['apply_transaction', { operations: [{ op: 'replace', path: '/deck/title', value: 'Other' }] }],
       ['edit_elements', { slide_id: 'slide-1', operations: [{ op: 'remove', id: 'shape' }] }],
-      ['update_notes', { slide_id: 'slide-1', notes: 'Synthetic notes' }],
+      ['apply_operations', { expected_hash: 'b'.repeat(64), operations: [{ op: 'update_notes', slide_id: 'slide-1', notes: 'Synthetic notes' }] }],
     ]) {
       const answer = await call(tool, { deck_id, expected_revision: revision++, ...input });
       const at = { revision, hash: 'b'.repeat(64), status: 'complete' };
@@ -1199,7 +1199,7 @@ test('MCP answers of all kinds of edits carry what the core said about the edit'
       assert.deepEqual([answer.renderWarnings, answer.graphDiagnostics, answer.removedElements, answer.droppedReview], [{ ...at, warnings }, { ...at, findings: [] }, { ...at, removed }, { ...at, dropped }], tool);
     }
     delete said.render_warnings; delete said.diagnostics; delete said.removed; delete said.dropped_review;
-    assert.deepEqual(Object.keys(await call('update_notes', { deck_id, expected_revision: revision, slide_id: 'slide-1', notes: 'Other notes' })), ['deck_id', 'revision', 'hash']);
+    assert.deepEqual(Object.keys(await edit(call, 'update_notes', { deck_id, expected_revision: revision, slide_id: 'slide-1', notes: 'Other notes' })), ['deck_id', 'revision', 'hash', 'can_undo']);
   });
 });
 
@@ -1208,12 +1208,12 @@ test('issue16 MCP returns creation effect warnings outside graph diagnostics', a
     const created = await call('create_presentation', { title: 'Synthetic effects' });
     const warning = { code: 'EFFECT_APPROXIMATION', page_index: 0, element_id: 'soft-0', message: 'Synthetic budget warning' };
     fixture.onRequest = async request => ({ document: { ...request.document, revision: request.document.revision + 1, hash: 'b'.repeat(64) }, receipt: { inverse: [] }, render_warnings: [warning] });
-    const added = await call('add_elements', { deck_id: created.deck_id, expected_revision: 0, slide_id: 'slide-1', elements: [{ type: 'text', id: 'soft-0', x: 20, y: 20, width: 200, height: 100, text: 'Synthetic', font_size: 24, color: '000000', bold: false }] });
+    const added = await edit(call, 'add_elements', { deck_id: created.deck_id, expected_revision: 0, slide_id: 'slide-1', elements: [{ type: 'text', id: 'soft-0', x: 20, y: 20, width: 200, height: 100, text: 'Synthetic', font_size: 24, color: '000000', bold: false }] });
     assert.deepEqual(added.renderWarnings, { revision: 1, hash: 'b'.repeat(64), status: 'complete', warnings: [warning] });
     assert.equal(added.graphDiagnostics, undefined);
     const changed = await call('apply_operations', { deck_id: created.deck_id, expected_revision: 1, expected_hash: 'b'.repeat(64), operations: [{ op: 'set_slide_background', slide_id: 'slide-1', color: 'FFFFFF' }] });
     assert.equal(changed.renderWarnings.revision, 2);
-    const resized = await call('set_frames', { deck_id: created.deck_id, expected_revision: 2, slide_id: 'slide-1', frames: [{ id: 'soft-0', frame: { x: 20, y: 20, width: 640, height: 390 } }] });
+    const resized = await edit(call, 'set_frame', { deck_id: created.deck_id, expected_revision: 2, slide_id: 'slide-1', id: 'soft-0', frame: { x: 20, y: 20, width: 640, height: 390 } });
     assert.equal(resized.renderWarnings.revision, 3);
   });
 });
@@ -1241,21 +1241,21 @@ test('issue36 MCP mutation warnings distinguish matching IDs in different owners
   });
 });
 
-test('issue58 MCP returns cascaded removals from apply_operations and remove_elements', async () => {
+test('issue58 MCP returns the cascaded removals of a batch, and of each batch its own', async () => {
   await feedbackMcpFixture(async ({ call, registrations, fixture }) => {
     const created = await call('create_presentation', { title: 'Synthetic cascade' });
     const removal = { slide_id: 'slide-1', requested: ['rect'], cascaded: ['connector'] };
     fixture.onRequest = async request => ({ document: { ...request.document, revision: request.document.revision + 1, hash: 'b'.repeat(64) }, receipt: { inverse: [] }, removed: [removal] });
-    const batch = await call('apply_operations', { deck_id: created.deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), operations: [{ op: 'remove_elements', slide_id: 'slide-1', ids: ['rect'] }] });
-    assert.deepEqual(batch.removedElements, { revision: 1, hash: 'b'.repeat(64), status: 'complete', removed: [removal] });
-    const single = await call('remove_elements', { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', ids: ['rect'] });
-    assert.equal(single.removedElements.revision, 2);
-    assert.deepEqual(single.removedElements.removed, [removal]);
+    const first = await edit(call, 'remove_elements', { deck_id: created.deck_id, expected_revision: 0, slide_id: 'slide-1', ids: ['rect'] });
+    assert.deepEqual(first.removedElements, { revision: 1, hash: 'b'.repeat(64), status: 'complete', removed: [removal] });
+    const second = await edit(call, 'remove_elements', { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', ids: ['rect'] });
+    assert.equal(second.removedElements.revision, 2);
+    assert.deepEqual(second.removedElements.removed, [removal]);
     fixture.onRequest = async request => ({ document: { ...request.document, revision: request.document.revision + 1, hash: 'c'.repeat(64) }, receipt: { inverse: [] } });
     const untouched = await call('apply_operations', { deck_id: created.deck_id, expected_revision: 2, expected_hash: 'b'.repeat(64), operations: [{ op: 'set_slide_background', slide_id: 'slide-1', color: 'FFFFFF' }] });
     assert.equal(untouched.removedElements, undefined);
-    for (const name of ['apply_operations', 'remove_elements']) assert.match(registrations.get(name).config.description, /removedElements/);
-    assert.match(registrations.get('remove_elements').config.description, /children of a removed group.*connectors attached/);
+    assert.match(registrations.get('apply_operations').config.description, /removedElements/);
+    assert.match(JSON.stringify(await call('get_tool_schema', { name: 'apply_operations', only: ['remove_elements'] })), /children of a removed group.*connectors attached.*removedElements/);
   });
 });
 
@@ -1389,15 +1389,15 @@ test('issue29 MCP exposes non-destructive partial surface and effects operations
     const created = await call('create_presentation', { title: 'Synthetic appearance' });
     const input = { deck_id: created.deck_id, expected_revision: 0, slide_id: 'slide-1', ids: ['rich'] };
     const surface = { fill: '225566', opacity: null, gradient: null };
-    await call('set_surface', { ...input, surface });
+    await edit(call, 'set_surface', { ...input, surface });
     assert.deepEqual(calls.at(-1).request.operations, [{ op: 'set_surface', slide_id: 'slide-1', ids: ['rich'], surface }]);
-    await call('set_effects', { ...input, expected_revision: 1, effects: { glow: null } });
+    await edit(call, 'set_effects', { ...input, expected_revision: 1, effects: { glow: null } });
     assert.deepEqual(calls.at(-1).request.operations, [{ op: 'set_effects', slide_id: 'slide-1', ids: ['rich'], effects: { glow: null } }]);
     for (const surface of [{}, { fill: null }, { stroke: null }, { opacity: -1 }, { unknown: true }]) {
-      assert.equal(registrations.get('set_surface').config.inputSchema.safeParse({ ...input, surface }).success, false);
+      assert.equal(editSchema(registrations, 'set_surface').safeParse({ ...input, surface }).success, false);
     }
     for (const effects of [{}, { soft_edge: 101 }, { unknown: true }]) {
-      assert.equal(registrations.get('set_effects').config.inputSchema.safeParse({ ...input, effects }).success, false);
+      assert.equal(editSchema(registrations, 'set_effects').safeParse({ ...input, effects }).success, false);
     }
     assert.match(registrations.get('apply_format').config.description, /kind:"filled"/);
     const table = registrations.get('edit_table').config.inputSchema;
@@ -1555,7 +1555,7 @@ test('comparison panels MCP keeps strict paired rows and expands reusable image 
       assert.equal(operation.spec.data.panels[0].items[0].icon.mime_type, 'image/png');
       assert.equal(operation.spec.data.panels[0].items[0].icon.base64, Buffer.from('Synthetic raster fixture').toString('base64'));
       assert.equal(operation.spec.data.panels[0].items[0].icon.asset_id, undefined);
-      const schema = registrations.get('add_part').config.inputSchema;
+      const schema = editSchema(registrations, 'add_part');
       const individual = { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', id: 'comparison', spec };
       for (const panels of [spec.data.panels.slice(0, 1), [...spec.data.panels, spec.data.panels[0]], [{ ...spec.data.panels[0], items: [] }, spec.data.panels[1]], [{ ...spec.data.panels[0], items: [...spec.data.panels[0].items, ...spec.data.panels[0].items] }, spec.data.panels[1]], [{ ...spec.data.panels[0], body_size: 8 }, spec.data.panels[1]], [{ ...spec.data.panels[0], invented: true }, spec.data.panels[1]]]) assert.equal(schema.safeParse({ ...individual, spec: { ...spec, data: { ...spec.data, panels } } }).success, false);
     }, ['--tool-profile', 'full', '--asset-dir', directory]);
@@ -1609,7 +1609,7 @@ test('briefing parts MCP keeps strict data and Lucide assets return reusable ico
     assert.equal(forwarded.asset_id, undefined);
     assert.equal(forwarded.mime_type, 'image/png');
     assert.ok(forwarded.base64.length > 0);
-    const schema = registrations.get('add_part').config.inputSchema;
+    const schema = editSchema(registrations, 'add_part');
     const input = { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', id: 'briefing', spec };
     const valid = [
       spec,
@@ -1718,17 +1718,17 @@ test('semantic authoring MCP forwards composition and single-source text with st
   await feedbackMcpFixture(async ({ call, calls, registrations }) => {
     const created = await call('create_presentation', { title: 'Synthetic semantic input' });
     const spec = { title: 'Synthetic', footer: 'Example', blocks: [{ kind: 'cards', items: [{ label: 'First', detail: 'Detail' }, { label: 'Second' }] }] };
-    await call('compose_slide', { deck_id: created.deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'content', spec });
+    await edit(call, 'compose_slide', { deck_id: created.deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'content', spec });
     assert.deepEqual(calls.at(-1).request.operations, [{ op: 'compose_slide', slide_id: 'slide-1', id: 'content', spec }]);
     const paragraphs = [{ runs: [{ text: 'Single source', style: { bold: true, alternative_language: 'ja-JP' } }] }];
-    await call('set_rich_text', { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', id: 'content-b0-c0', paragraphs });
+    await edit(call, 'set_rich_text', { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', id: 'content-b0-c0', paragraphs });
     assert.deepEqual(calls.at(-1).request.operations, [{ op: 'set_rich_text', slide_id: 'slide-1', id: 'content-b0-c0', paragraphs }]);
-    const schema = registrations.get('compose_slide').config.inputSchema;
+    const schema = editSchema(registrations, 'compose_slide');
     const input = { deck_id: created.deck_id, expected_revision: 2, slide_id: 'slide-1', id: 'content', spec };
     for (const invalid of [{ ...spec, unknown: true }, { ...spec, blocks: [] }, { ...spec, style: { padding: 0 } }, { ...spec, blocks: [{ kind: 'cards', items: [{ label: 'First' }], x: 10 }] }]) assert.equal(schema.safeParse({ ...input, spec: invalid }).success, false);
-    assert.equal(registrations.get('set_rich_text').config.inputSchema.safeParse({ deck_id: created.deck_id, expected_revision: 2, slide_id: 'slide-1', id: 'text', text: 'Duplicate source', paragraphs }).success, false);
+    assert.equal(editSchema(registrations, 'set_rich_text').safeParse({ deck_id: created.deck_id, expected_revision: 2, slide_id: 'slide-1', id: 'text', text: 'Duplicate source', paragraphs }).success, false);
     for (const language of ['', 'ja_JP', 'a'.repeat(65)]) {
-      assert.equal(registrations.get('set_rich_text').config.inputSchema.safeParse({ deck_id: created.deck_id, expected_revision: 2, slide_id: 'slide-1', id: 'text', paragraphs: [{ runs: [{ text: 'Invalid', style: { alternative_language: language } }] }] }).success, false);
+      assert.equal(editSchema(registrations, 'set_rich_text').safeParse({ deck_id: created.deck_id, expected_revision: 2, slide_id: 'slide-1', id: 'text', paragraphs: [{ runs: [{ text: 'Invalid', style: { alternative_language: language } }] }] }).success, false);
     }
   });
 });
@@ -1741,9 +1741,9 @@ test('semantic authoring MCP forwards pattern compositions, design tokens and pr
       'column-2': { kind: 'metric', value: '42%', label: 'Synthetic share' },
       'column-3': { kind: 'text', paragraphs: [{ runs: [{ text: '\u5408\u6210\u30c7\u30fc\u30bf' }] }] },
     } };
-    await call('compose_slide', { deck_id: created.deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'pattern', spec });
+    await edit(call, 'compose_slide', { deck_id: created.deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'pattern', spec });
     assert.deepEqual(calls.at(-1).request.operations, [{ op: 'compose_slide', slide_id: 'slide-1', id: 'pattern', spec }]);
-    const schema = registrations.get('compose_slide').config.inputSchema;
+    const schema = editSchema(registrations, 'compose_slide');
     const input = { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', id: 'pattern', spec };
     for (const valid of [
       { title: 'Quote', pattern: { id: 'text/quote' }, slots: { quote: { kind: 'quote', text: 'Synthetic words.', attribution: 'Synthetic source' } } },
@@ -1814,14 +1814,14 @@ test('semantic authoring MCP exposes strict text padding in elements and batches
     const created = await call('create_presentation', { title: 'Synthetic padding' });
     const padding = { left: 24, right: 24, top: 16, bottom: 16 };
     const input = { deck_id: created.deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), slide_id: 'slide-1', ids: ['card'], padding };
-    await call('set_text_padding', input);
+    await edit(call, 'set_text_padding', input);
     assert.deepEqual(calls.at(-1).request.operations, [{ op: 'set_text_padding', slide_id: 'slide-1', ids: ['card'], padding }]);
-    const schema = registrations.get('set_text_padding').config.inputSchema;
+    const schema = editSchema(registrations, 'set_text_padding');
     assert.equal(schema.safeParse({ ...input, padding: null }).success, true);
     assert.equal(schema.safeParse({ ...input, padding: { left: -1 } }).success, false);
     assert.equal(schema.safeParse({ ...input, padding: { left: 16, unknown: true } }).success, false);
     const element = { type: 'text', id: 'text', x: 0, y: 0, width: 300, height: 200, text: 'Synthetic', font_size: 24, color: '@dk1', bold: false, format: { padding } };
-    assert.equal(registrations.get('add_elements').config.inputSchema.safeParse({ deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', elements: [element] }).success, true);
+    assert.equal(editSchema(registrations, 'add_elements').safeParse({ deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', elements: [element] }).success, true);
   });
 });
 
@@ -1876,7 +1876,6 @@ test('roundtrip feedback MCP sends notes headers and accessibility in one guarde
       { op: 'set_accessibility', slide_id: 'slide-1', element_id: 'picture', metadata: { unknown: true } },
     ]) assert.equal(schema.safeParse({ deck_id, expected_revision: 1, expected_hash: result.hash, operations: [operation] }).success, false);
     assert.equal(schema.safeParse({ deck_id, expected_revision: 1, expected_hash: result.hash, operations: [{ op: 'update_notes', slide_id: 'slide-1', notes: '\u{1f680}'.repeat(8000) }, { op: 'set_accessibility', slide_id: 'slide-1', element_id: 'picture', metadata: null }] }).success, true);
-    for (const name of ['update_notes', 'set_table_headers', 'set_accessibility']) assert.ok(registrations.has(name));
   });
 });
 
@@ -2020,10 +2019,10 @@ test('retest registered rasters expose validated dimensions and preserve image f
       fixture.onRequest = undefined;
       for (const fit of ['contain', 'cover', 'stretch']) {
         const input = { deck_id: created.deck_id, expected_revision: calls.filter(call => call.request.op === 'apply_operations').length, slide_id: 'slide-1', id: fit, asset_id: asset.asset_id, alt: 'Synthetic', frame: { x: 100, y: 100, width: 300, height: 200 }, fit };
-        await call('add_picture', input);
+        await edit(call, 'add_picture', input);
         assert.equal(calls.at(-1).request.operations[0].fit, fit);
         assert.equal(calls.at(-1).request.operations[0].base64, bytes.toString('base64'));
-        assert.equal(registrations.get('add_picture').config.inputSchema.safeParse({ ...input, fit: 'fill' }).success, false);
+        assert.equal(editSchema(registrations, 'add_picture').safeParse({ ...input, fit: 'fill' }).success, false);
       }
     }, ['--asset-dir', directory]);
   } finally { await rm(directory, { recursive: true, force: true }); }
@@ -2095,12 +2094,12 @@ test('lightweight MCP publishes deduplicated local schema references without wea
       await McpServer.prototype.connect.call(fixture.instance, serverTransport);
       await client.connect(clientTransport);
       const listed = await client.listTools();
-      const schema = listed.tools.find(tool => tool.name === 'add_elements').inputSchema;
-      const original = z.toJSONSchema(registrations.get('add_elements').config.inputSchema, { target: 'draft-7', io: 'input' });
+      const schema = listed.tools.find(tool => tool.name === 'apply_operations').inputSchema;
+      const original = z.toJSONSchema(registrations.get('apply_operations').config.inputSchema, { target: 'draft-7', io: 'input' });
       const originalBytes = Buffer.byteLength(JSON.stringify(original));
       const publishedBytes = Buffer.byteLength(JSON.stringify(schema));
-      const expandedList = { tools: [...registrations].map(([name, { config }]) => ({ name, description: config.description, inputSchema: z.toJSONSchema(config.inputSchema, { target: 'draft-7', io: 'input' }), annotations: config.annotations })) };
-      context.diagnostic(JSON.stringify({ tool: 'add_elements', expanded_bytes: originalBytes, compact_bytes: publishedBytes, expanded_full_list_bytes: Buffer.byteLength(JSON.stringify(expandedList)), full_list_bytes: Buffer.byteLength(JSON.stringify(listed)), tool_count: listed.tools.length }));
+      const expandedList = { tools: [...registrations].filter(([, { config }]) => config.inputSchema).map(([name, { config }]) => ({ name, description: config.description, inputSchema: z.toJSONSchema(config.inputSchema, { target: 'draft-7', io: 'input' }), annotations: config.annotations })) };
+      context.diagnostic(JSON.stringify({ tool: 'apply_operations', expanded_bytes: originalBytes, compact_bytes: publishedBytes, expanded_full_list_bytes: Buffer.byteLength(JSON.stringify(expandedList)), full_list_bytes: Buffer.byteLength(JSON.stringify(listed)), tool_count: listed.tools.length }));
       assert.ok(publishedBytes < originalBytes * 0.6, `Published schema ${publishedBytes} bytes versus expanded ${originalBytes}`);
       const refs = [];
       const visit = value => {
@@ -2117,8 +2116,9 @@ test('lightweight MCP publishes deduplicated local schema references without wea
         assert.ok(value, `Unresolved local schema reference: ${ref}`);
       }
       const before = calls.length;
-      const invalid = await client.callTool({ name: 'add_elements', arguments: { deck_id: randomUUID(), expected_revision: 0, expected_hash: 'a'.repeat(64), slide_id: 'slide-1', elements: [{ type: 'text', id: 'invalid', x: 0, y: 0, width: 20, height: 20, text: 'Synthetic', font_size: 20, color: 'not-a-color', bold: false }] } });
+      const invalid = await client.callTool({ name: 'apply_operations', arguments: batch('add_elements', { deck_id: randomUUID(), expected_revision: 0, slide_id: 'slide-1', elements: [{ type: 'text', id: 'invalid', x: 0, y: 0, width: 20, height: 20, text: 'Synthetic', font_size: 20, color: 'not-a-color', bold: false }] }) });
       assert.equal(invalid.isError, true);
+      assert.match(invalid.content[0].text, /color/);
       assert.equal(calls.length, before);
     } finally { await client.close(); }
   });
@@ -2144,13 +2144,13 @@ test('lightweight MCP defaults to a bounded tool surface with on-demand schemas'
       assert.equal(catalog.tools.some(tool => Object.hasOwn(tool, 'inputSchema')), false);
       assert.match(catalog.next_action, /get_tool_schema.*4 most recent/);
       assert.match(catalog.hint, /loaded:false.*get_tool_schema/);
-      assert.ok(catalog.tools.filter(tool => !tool.loaded).every(tool => tool.expose_with?.tool === 'get_tool_schema' && tool.expose_with?.arguments?.name === tool.name));
+      assert.ok(catalog.tools.filter(tool => tool.loaded === false).every(tool => tool.expose_with?.tool === 'get_tool_schema' && tool.expose_with?.arguments?.name === tool.name));
       assert.ok(Buffer.byteLength(JSON.stringify(search)) < 4096);
-      const detail = await client.callTool({ name: 'get_tool_schema', arguments: { name: 'add_graph' } });
+      const detail = await client.callTool({ name: 'get_tool_schema', arguments: { name: 'apply_graph' } });
       const definition = JSON.parse(detail.content[0].text);
-      assert.equal(definition.name, 'add_graph');
+      assert.equal(definition.name, 'apply_graph');
       assert.equal(definition.inputSchema.type, 'object');
-      assert.ok((await client.listTools()).tools.some(tool => tool.name === 'add_graph'));
+      assert.ok((await client.listTools()).tools.some(tool => tool.name === 'apply_graph'));
       for (const name of ['get_document', 'undo', 'redo', 'get_graph', 'apply_theme']) {
         const result = await client.callTool({ name: 'get_tool_schema', arguments: { name } });
         assert.equal(result.isError, undefined);
@@ -2237,13 +2237,11 @@ test('lightweight MCP reuses bounded approved local assets without round-trippin
         const result = await assetTool.callback(assetTool.config.inputSchema.parse(input), { signal: new AbortController().signal });
         assert.equal(result.isError, true, JSON.stringify(input));
       }
-      const picture = registrations.get('add_picture');
-      const invalidBoth = picture.config.inputSchema.safeParse({ deck_id: created.deck_id, expected_revision: added.revision, slide_id: 'slide-1', id: 'invalid', alt: '', base64: image.toString('base64'), mime_type: 'image/png', asset_id: asset.asset_id });
+      const invalidBoth = editSchema(registrations, 'add_picture').safeParse({ deck_id: created.deck_id, expected_revision: added.revision, slide_id: 'slide-1', id: 'invalid', alt: '', base64: image.toString('base64'), mime_type: 'image/png', asset_id: asset.asset_id });
       assert.equal(invalidBoth.success, false);
       await call('close_asset', { asset_id: asset.asset_id });
       const before = calls.length;
-      const missing = await picture.callback(picture.config.inputSchema.parse({ deck_id: created.deck_id, expected_revision: added.revision, slide_id: 'slide-1', id: 'missing', alt: '', asset_id: asset.asset_id }), { signal: new AbortController().signal });
-      assert.equal(missing.isError, true);
+      await assert.rejects(() => edit(call, 'add_picture', { deck_id: created.deck_id, expected_revision: added.revision, slide_id: 'slide-1', id: 'missing', alt: '', asset_id: asset.asset_id }), /asset/i);
       assert.equal(calls.length, before);
       assert.deepEqual((await call('list_assets')).assets, []);
       await call('close_deck', { deck_id: created.deck_id });
@@ -2907,7 +2905,7 @@ test('graph feedback MCP schemas and committed diagnostics stay bounded and sing
     let noOp = false;
     fixture.onRequest = async request => {
       if (request.op === 'create_graph') return request.include_diagnostics ? { element, diagnostics } : element;
-      assert.ok(['insert_graph', 'update_graph', 'apply_graph', 'insert_part', 'update_part', 'apply_operations'].includes(request.op), `Unexpected post-commit request: ${request.op}`);
+      assert.ok(['apply_graph', 'apply_operations'].includes(request.op), `Unexpected post-commit request: ${request.op}`);
       return { document: noOp ? request.document : { ...request.document, revision: request.document.revision + 1, hash: 'b'.repeat(64) }, receipt: noOp ? null : { inverse: [] }, ...(supplied === undefined ? {} : { diagnostics: supplied }) };
     };
     assert.deepEqual(await call('create_graph', { id: 'graph', spec }), element);
@@ -2926,11 +2924,11 @@ test('graph feedback MCP schemas and committed diagnostics stay bounded and sing
     assert.ok(registrations.get('create_part').config.inputSchema.safeParse({ id: 'part', spec: part }).success);
     assert.ok(registrations.get('preview_slide_revision').config.inputSchema.safeParse({ deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), slide_id: 'slide-1', edits: [{ op: 'update_graph', id: 'graph', spec }, { op: 'update_part', id: 'part', spec: part }] }).success);
     let revision = 0;
-    for (const name of ['add_graph', 'update_graph', 'apply_graph', 'add_part', 'update_part', 'apply_operations']) {
+    for (const name of ['apply_graph', 'apply_operations']) {
       const input = name === 'apply_operations' ? { expected_hash: 'b'.repeat(64), operations: [
         { op: 'add_graph', slide_id: 'slide-1', id: 'graph', spec }, { op: 'update_graph', slide_id: 'slide-1', id: 'graph', spec },
         { op: 'add_part', slide_id: 'slide-1', id: 'part', spec: part }, { op: 'update_part', slide_id: 'slide-1', id: 'part', spec: part },
-      ] } : { slide_id: 'slide-1', id: 'graph', ...(name === 'apply_graph' ? { operations: [{ op: 'put_node', node }, { op: 'put_group', group }] } : { spec: name.endsWith('part') ? part : spec }) };
+      ] } : { slide_id: 'slide-1', id: 'graph', operations: [{ op: 'put_node', node }, { op: 'put_group', group }] };
       const count = calls.length;
       const result = await call(name, { deck_id, expected_revision: revision, ...input });
       revision += 1;
@@ -2948,16 +2946,16 @@ test('graph feedback MCP schemas and committed diagnostics stay bounded and sing
     assert.deepEqual(unchanged.graphDiagnostics, { revision, hash: 'b'.repeat(64), ...supplied });
     noOp = false;
     supplied = { status: 'complete', findings: Array(65).fill(diagnostics.findings[0]) };
-    const malformed = await call('update_graph', { deck_id, expected_revision: revision++, slide_id: 'slide-1', id: 'graph', spec });
+    const malformed = await edit(call, 'update_graph', { deck_id, expected_revision: revision++, slide_id: 'slide-1', id: 'graph', spec });
     assert.deepEqual(malformed.graphDiagnostics, { revision, hash: 'b'.repeat(64), status: 'unavailable', findings: [] });
     supplied = undefined;
-    const legacy = await call('update_part', { deck_id, expected_revision: revision++, slide_id: 'slide-1', id: 'part', spec: part });
+    const legacy = await edit(call, 'update_part', { deck_id, expected_revision: revision++, slide_id: 'slide-1', id: 'part', spec: part });
     assert.equal(Object.hasOwn(legacy, 'graphDiagnostics'), false);
     const recovery = await call('get_session_recovery', { deck_id });
     assert.equal(JSON.stringify(recovery).includes('diagnostics'), false);
     assert.equal(recovery.document.revision, revision);
     assert.match(registrations.get('create_graph').config.description, /include_diagnostics.*64.*32 KiB/);
-    assert.match(registrations.get('add_graph').config.description, /graphDiagnostics/);
+    assert.match(registrations.get('apply_operations').config.description, /graphDiagnostics/);
   });
 });
 
@@ -2989,9 +2987,9 @@ test('graph authoring MCP preserves manual routes and waypoints', async () => {
       assert.equal(schema.safeParse({ id: 'graph', spec: { ...spec, groups: [{ ...group, ...patch }] } }).success, false, JSON.stringify(patch));
     }
     assert.ok(schema.safeParse({ id: 'graph', spec: { ...spec, edges: [{ ...edge, stroke_width: null, label_color: null, label_font_size: null, source_offset: null, target_offset: null, label_placement: null, badge: null }], groups: [{ ...group, padding: null, header_height: null, header_font_size: null }] } }).success);
-    const nativeSchema = registrations.get('add_elements').config.inputSchema;
+    const nativeSchema = editSchema(registrations, 'add_elements');
     const input = { deck_id: randomUUID(), expected_revision: 0, slide_id: 'slide-1', elements: [{ type: 'connector', id: 'edge', x: 0, y: 0, width: 100, height: 100, color: '@dk1', stroke_width: 4, arrow: true, routing: { custom: true, points: Array.from({ length: 18 }, (_, index) => [index / 17, index % 2]) }, visual: { connection_sites: [{ x: 0.25, y: 1, angle: 90 }] } }] };
-    assert.deepEqual(nativeSchema.parse(input), input);
+    assert.deepEqual(nativeSchema.safeParse(input).data, batch('add_elements', input));
     for (const patch of [{ custom: false }, { custom: undefined }, { custom: null }, { points: Array(19).fill([0, 0]) }]) {
       const invalid = structuredClone(input);
       Object.assign(invalid.elements[0].routing, patch);
@@ -3032,7 +3030,7 @@ function assertFeedbackWorkflow(prompt, resource) {
     /No manual progress file or full-document read/, /last successful compact mutation response or get_deck_summary/,
     /Pass asset_id instead of base64/, /page_scope reports unselected pages/,
     /typed_authoring/, /freeform.*high-volume/, /apply_operations.*complete add_elements/,
-    /1\.\.128.*one Undo/, /expected_revision and expected_hash/, /set_frame\/set_frames change geometry only/,
+    /1\.\.128.*one Undo/, /expected_revision and expected_hash/, /set_frame changes geometry only/,
     /set_text_style, set_surface and set_effects are partial updates.*apply_format copies/,
     /kind:"filled".*preserves rich text/, /options\.page_indices.*options:\{page_indices:\[0\]\}/,
     /Do not force a preview_slide_revision candidate for every frame/,
@@ -3044,9 +3042,9 @@ function assertFeedbackWorkflow(prompt, resource) {
     /does not support arbitrary native cross-package/, /compile_report.*fixed structured-layout shortcut.*not the best path for exact recreation/,
     /prefer apply_operations with add_part\/add_graph and explicit layouts/, /create_part\/create_graph plus add_elements ONLY as an explicit unmanaged choice/,
     /never automatically fall back.*timeout/, /128 metadata entries.*capacity limits/, /Reduce chunk size for progress and cancellation/,
-    /batch update_graph has no layout field and preserves the existing PartLayout/, /corner_label.*48 Unicode scalars.*default empty/,
+    /update_graph has no layout field and preserves the existing PartLayout/, /corner_label.*48 Unicode scalars.*default empty/,
     /Set the theme before you add icons/, /parts and graphs go along with a theme.*stay current/,
-    /set_accessibility after its target exists.*same apply_operations batch/, /at least 65 seconds.*size-aware.*180 seconds.*opt-in MCP progress/,
+    /set_accessibility after its target exists.*same apply_operations batch/, /at least 65 seconds.*large document.*300 seconds.*opt-in MCP progress/,
     /Batch update_notes.*set_table_headers.*set_accessibility across slides in one Undo/, /Serialize core-backed AISlide calls/,
     /compile_report section says what its slide is about.*items.*highlight.*part or graph.*asset_id.*agenda/, /_meta.aislide_timing.*handler_elapsed_ms.*core_calls.*core_roundtrip_ms/,
     /disclose substitutions and unmet requirements/,
@@ -3143,8 +3141,8 @@ test('accessibility MCP progress stops on cancellation without changing the docu
         started.resolve();
         return pending.promise;
       };
-      const tool = registrations.get('set_accessibility');
-      const input = tool.config.inputSchema.parse({ deck_id, expected_revision: 0, slide_id: 'slide-1', element_id: 'diagram', metadata: { description: 'Synthetic diagram' } });
+      const tool = registrations.get('apply_operations');
+      const input = tool.config.inputSchema.parse(batch('set_accessibility', { deck_id, expected_revision: 0, expected_hash: before.document.hash, slide_id: 'slide-1', element_id: 'diagram', metadata: { description: 'Synthetic diagram' } }));
       const result = tool.callback(input, { signal: controller.signal, _meta: { progressToken: 0 }, sendNotification: async notification => notifications.push(notification) });
       await started.promise;
       await new Promise(resolve => setImmediate(resolve));
@@ -3173,9 +3171,7 @@ test('ordinary writes imports and previews emit requested progress and stop afte
       const cases = [
         ['apply_operations', { deck_id, expected_revision: 0, expected_hash: before.document.hash, operations: [{ op: 'set_slide_background', slide_id: 'slide-1', color: 'FFFFFF' }] }],
         ['apply_transaction', { deck_id, expected_revision: 0, operations: [{ op: 'replace', path: '/deck/title', value: 'Private title' }] }],
-        ['update_notes', { deck_id, expected_revision: 0, slide_id: 'slide-1', notes: 'Private notes' }],
-        ['set_frame', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'shape', frame: { x: 20, y: 20, width: 100, height: 80 } }],
-        ['add_elements', { deck_id, expected_revision: 0, slide_id: 'slide-1', elements: [{ type: 'rect', id: 'shape', x: 20, y: 20, width: 100, height: 80, fill: 'FFFFFF' }] }],
+        ['apply_operations', batch('update_notes', { deck_id, expected_revision: 0, expected_hash: before.document.hash, slide_id: 'slide-1', notes: 'Private notes' })],
         ['open_pptx', { base64: 'UEsDBA==' }],
         ['preview_presentation', { deck_id, options: { page_indices: [0] } }],
       ];
@@ -3266,7 +3262,7 @@ test('feedback MCP stub discovery shares reasoned authoring choices without core
 
 test('feedback MCP stub schemas expose bounded typed authoring and source handles', async () => {
   await feedbackMcpFixture(async ({ registrations, calls, call }) => {
-    for (const name of ['apply_operations', 'add_elements', 'set_frames', 'set_text_style', 'set_slide_background', 'set_connector', 'set_picture_crop', 'set_hyperlink', 'set_shape_adjustment', 'import_slides', 'create_object']) {
+    for (const name of ['apply_operations', 'import_slides', 'create_object']) {
       const tool = registrations.get(name);
       assert.ok(tool, name);
       assert.equal(tool.config.annotations.openWorldHint, false);
@@ -3289,10 +3285,10 @@ test('feedback MCP stub schemas expose bounded typed authoring and source handle
       { op: 'add_picture', slide_id: 'slide-1', id: 'image', base64: 'c3ludGhldGlj', mime_type: 'image/png', alt: 'Synthetic', frame },
     ];
     const guarded = { deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), operations };
-    const batch = registrations.get('apply_operations').config.inputSchema;
-    assert.deepEqual(batch.parse(guarded), guarded);
+    const { inputSchema } = registrations.get('apply_operations').config;
+    assert.deepEqual(inputSchema.parse(guarded), guarded);
     for (const change of [{ operations: [] }, { operations: Array(129).fill(operations[3]) }, { expected_revision: -1 }, { expected_hash: 'invalid' }, { shell: 'no' }, { operations: [{ op: 'replace', path: '/deck', value: {} }] }]) {
-      assert.equal(batch.safeParse({ ...guarded, ...change }).success, false, JSON.stringify(change).slice(0, 100));
+      assert.equal(inputSchema.safeParse({ ...guarded, ...change }).success, false, JSON.stringify(change).slice(0, 100));
     }
     for (const operation of [
       { ...operations[0], elements: [{ ...text, unknown: true }] },
@@ -3307,7 +3303,7 @@ test('feedback MCP stub schemas expose bounded typed authoring and source handle
       { ...operations[6], link: undefined },
       { ...operations[7], adjustment: { name: 'unsupported', value: 2 } },
       { ...operations[8], mime_type: 'image/svg+xml' },
-    ]) assert.equal(batch.safeParse({ ...guarded, operations: [operation] }).success, false, operation.op);
+    ]) assert.equal(inputSchema.safeParse({ ...guarded, operations: [operation] }).success, false, operation.op);
     const beforeCalls = calls.length;
     const updated = await call('apply_operations', guarded);
     assert.equal(updated.revision, 1);
@@ -3549,7 +3545,6 @@ test('managed batch MCP stub matrix corner labels share Unicode bounds and defau
       const spec = { ...base, preset: `matrix/${variant}` };
       const inputs = [
         ['create_part', part => ({ id: 'part', spec: part })],
-        ...['add_part', 'update_part'].map(name => [name, part => ({ deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'part', spec: part })]),
         ...['add_part', 'update_part'].map(op => ['apply_operations', part => ({ deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), operations: [{ op, slide_id: 'slide-1', id: 'part', spec: part }] })]),
         ...['validate_guided_presentation', 'create_guided_presentation'].map(name => [name, part => ({ input: { ...guided, slides: [{ ...guided.slides[0], part }] } })]),
       ];
@@ -3567,11 +3562,11 @@ test('managed batch MCP stub matrix corner labels share Unicode bounds and defau
     }
     assert.equal(calls.length, count);
     for (const name of ['add_graph', 'update_graph']) {
-      const schema = registrations.get(name).config.inputSchema;
+      const schema = editSchema(registrations, name);
       const spec = { version: 1, title: 'Legacy', nodes: [{ id: 'node', label: 'Node', x: 0, y: 88 }] };
       const input = { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'graph', spec };
-      assert.deepEqual(schema.parse(input), input);
-      assert.equal(schema.safeParse({ ...input, layout: null }).success, false, name);
+      assert.deepEqual(schema.safeParse(input).data, batch(name, input));
+      assert.equal(schema.safeParse({ ...input, layout: null }).success, name === 'add_graph', name);
       assert.equal(schema.safeParse({ ...input, expected_revision: undefined }).success, false, name);
     }
   });
@@ -3615,7 +3610,7 @@ test('feedback MCP stub guided graph and part schemas preserve optional field se
   });
 });
 
-test('feedback MCP stub complete elements and ergonomic tools retain strict nested types', async () => {
+test('feedback MCP stub complete elements and the operations of one object retain strict nested types', async () => {
   await feedbackMcpFixture(async ({ registrations, calls, call }) => {
     const { deck_id } = await call('create_presentation', { title: 'Synthetic elements' });
     const frame = { x: 20, y: 20, width: 300, height: 150 };
@@ -3631,9 +3626,9 @@ test('feedback MCP stub complete elements and ergonomic tools retain strict nest
       { id: 'edge', type: 'connector', ...frame, color: '@dk1', stroke_width: 1, arrow: true, start: { element_id: 'rect', site: 0 }, routing: { points: [[0, 0], [1, 1]] } },
       { id: 'group', type: 'group', ...frame, view_width: 300, view_height: 150, children: [{ ...text, id: 'child' }] },
     ];
-    const schema = registrations.get('add_elements').config.inputSchema;
+    const schema = editSchema(registrations, 'add_elements');
     const guarded = { deck_id, expected_revision: 0, slide_id: 'slide-1', elements };
-    assert.deepEqual(schema.parse(guarded), guarded);
+    assert.deepEqual(schema.safeParse(guarded).data, batch('add_elements', guarded));
     const invalid = structuredClone(guarded);
     invalid.elements[8].children[0].format.paragraphs[0].runs[0].style.execute = 'no';
     assert.equal(schema.safeParse(invalid).success, false);
@@ -3651,18 +3646,16 @@ test('feedback MCP stub complete elements and ergonomic tools retain strict nest
     ];
     for (const [index, [name, input]] of operations.entries()) {
       const count = calls.length;
-      await call(name, { deck_id, expected_revision: index, slide_id: 'slide-1', ...input });
+      await edit(call, name, { deck_id, expected_revision: index, slide_id: 'slide-1', ...input });
       assert.equal(calls.length, count + 1, name);
       assert.equal(calls.at(-1).request.op, 'apply_operations');
       assert.deepEqual(calls.at(-1).request.operations, [{ ...input, op: name, slide_id: 'slide-1' }]);
     }
-    await call('set_frames', { deck_id, expected_revision: 9, slide_id: 'slide-1', frames: [{ id: 'rect', frame }, { id: 'text', frame }] });
-    assert.deepEqual(calls.at(-1).request.operations, ['rect', 'text'].map(id => ({ op: 'set_frame', slide_id: 'slide-1', id, frame })));
-    await call('add_picture', { deck_id, slide_id: 'slide-1', id: 'legacy', base64: 'c3ludGhldGlj', mime_type: 'image/png', alt: 'Synthetic' });
-    assert.equal(calls.at(-1).request.expected_revision, 10);
+    await edit(call, 'add_picture', { deck_id, expected_revision: 9, slide_id: 'slide-1', id: 'unplaced', base64: 'c3ludGhldGlj', mime_type: 'image/png', alt: 'Synthetic' });
     assert.equal(calls.at(-1).request.operations[0].frame, undefined);
+    assert.equal(schema.safeParse({ ...guarded, expected_revision: undefined }).success, false, 'the revision is never optional');
     const count = calls.length;
-    await assert.rejects(() => call('set_slide_background', { deck_id, expected_revision: 0, slide_id: 'slide-1', color: 'FFFFFF' }), /Revision conflict/);
+    await assert.rejects(() => edit(call, 'set_slide_background', { deck_id, expected_revision: 0, slide_id: 'slide-1', color: 'FFFFFF' }), /Revision conflict/);
     assert.equal(calls.length, count);
   });
 });
@@ -3717,6 +3710,7 @@ test('managed batch MCP live 39 slides and 21 managed roots retain metadata thro
     for (const name of ['set_surface', 'set_effects', 'update_chart', 'remove_elements']) assert.ok(operations.includes(name));
     const capabilities = await call('authoring_capabilities');
     assert.deepEqual([...capabilities.typed_authoring.operations].sort(), operations);
+    assert.deepEqual(capabilities.operations.filter(name => operations.includes(name)), [], 'an operation of a batch does not stand among the calls');
     assert.equal(capabilities.typed_authoring.batch_limit, 128);
     assert.equal(capabilities.typed_authoring.one_undo, true);
     const { deck_id } = await call('create_presentation', { title: 'Synthetic managed assembly' });
@@ -3863,14 +3857,14 @@ test('feedback MCP live typed batches and authored slide import preserve content
   try {
     await client.connect(transport);
     const tools = (await client.listTools()).tools;
-    for (const name of ['apply_operations', 'add_elements', 'set_frame', 'set_frames', 'set_text_style', 'set_slide_background', 'set_connector', 'set_picture_crop', 'set_hyperlink', 'set_shape_adjustment', 'import_slides', 'create_object']) {
+    for (const name of ['apply_operations', 'import_slides', 'create_object']) {
       const tool = tools.find(tool => tool.name === name);
       assert.ok(tool, name);
       assert.equal(tool.annotations.openWorldHint, false, name);
       assert.equal(tool.annotations.readOnlyHint, name === 'create_object', name);
       assert.equal(tool.inputSchema.additionalProperties, false, name);
     }
-    for (const [name, property] of [['apply_operations', 'operations'], ['add_elements', 'elements'], ['import_slides', 'source_slide_ids']]) {
+    for (const [name, property] of [['apply_operations', 'operations'], ['import_slides', 'source_slide_ids']]) {
       const schema = tools.find(tool => tool.name === name).inputSchema;
       assert.equal(schema.properties[property].minItems, 1);
       assert.equal(schema.properties[property].maxItems, 128);
@@ -4109,13 +4103,13 @@ test('feedback MCP live guided keyword opt-in and titleless graph part layouts s
       const detailSize = detail[0].runs[0].style.font_size;
       assert.ok(detailSize >= 12 && detailSize <= heading.runs[0].style.font_size);
     };
-    const inserted = await call('add_graph', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'direct', spec: graph });
+    const inserted = await edit(call, 'add_graph', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'direct', spec: graph });
     let current = await call('get_document', { deck_id });
     assert.equal(inserted.revision, 1);
     assertDetails(current.deck.slides[0].elements[0], graph.nodes[0].detail);
     assert.equal(current.deck.slides[0].elements[0].children.find(child => child.id.endsWith('-n-client')).y, 0);
     graph.nodes[0].detail = 'Updated direct detail';
-    await call('update_graph', { deck_id, expected_revision: current.revision, slide_id: 'slide-1', id: 'direct', spec: graph });
+    await edit(call, 'update_graph', { deck_id, expected_revision: current.revision, slide_id: 'slide-1', id: 'direct', spec: graph });
     current = await call('get_document', { deck_id });
     assertDetails(current.deck.slides[0].elements[0], graph.nodes[0].detail);
     assert.equal((await call('get_graph', { deck_id, slide_id: 'slide-1', id: 'direct' })).spec.show_title, false);
@@ -4126,7 +4120,7 @@ test('feedback MCP live guided keyword opt-in and titleless graph part layouts s
     bodyGraph.nodes[0].y = 120;
     const layout = { x: 24, y: 36, width: 1152, height: 424, show_title: false };
     const part = { version: 1, preset: 'diagram/custom', title: bodyGraph.title, subtitle: bodyGraph.subtitle, data: { kind: 'diagram', graph: bodyGraph }, layout };
-    await call('add_part', { deck_id, expected_revision: current.revision, slide_id: 'part-slide', id: 'bounded', spec: part });
+    await edit(call, 'add_part', { deck_id, expected_revision: current.revision, slide_id: 'part-slide', id: 'bounded', spec: part });
     const snapshot = await call('get_session_recovery', { deck_id });
     const assertLayout = document => {
       const metadata = document.parts.find(entry => entry.element_id === 'bounded');
@@ -4140,15 +4134,16 @@ test('feedback MCP live guided keyword opt-in and titleless graph part layouts s
       return group;
     };
     assertLayout(snapshot.document);
-    for (const [name, args] of [
-      ['update_graph', { spec: bodyGraph }],
-      ['apply_graph', { operations: [{ op: 'move', ids: ['client'], dx: 0, dy: 0 }] }],
+    const bounded = { deck_id, expected_revision: snapshot.document.revision, slide_id: 'part-slide', id: 'bounded' };
+    for (const [name, change] of [
+      ['update_graph', () => edit(call, 'update_graph', { ...bounded, spec: bodyGraph })],
+      ['apply_graph', () => call('apply_graph', { ...bounded, operations: [{ op: 'move', ids: ['client'], dx: 0, dy: 0 }] })],
     ]) {
-      await call(name, { deck_id, expected_revision: snapshot.document.revision, slide_id: 'part-slide', id: 'bounded', ...args });
+      await change();
       assert.deepEqual(await call('get_session_recovery', { deck_id }), snapshot, `${name} must preserve layout, hash and both histories`);
     }
     part.data.graph.nodes[0].detail = 'Updated part detail';
-    await call('update_part', { deck_id, expected_revision: snapshot.document.revision, slide_id: 'part-slide', id: 'bounded', spec: part });
+    await edit(call, 'update_part', { deck_id, expected_revision: snapshot.document.revision, slide_id: 'part-slide', id: 'bounded', spec: part });
     current = await call('get_document', { deck_id });
     assert.equal(current.revision, snapshot.document.revision + 1);
     assertLayout(current);
@@ -4157,11 +4152,10 @@ test('feedback MCP live guided keyword opt-in and titleless graph part layouts s
     assert.equal(assertLayout(current).children.find(child => child.id.endsWith('-n-client')).x, 56);
     const updatedGraph = (await call('get_graph', { deck_id, slide_id: 'part-slide', id: 'bounded' })).spec;
     updatedGraph.nodes[0].detail = 'Updated through graph API';
-    await call('update_graph', { deck_id, expected_revision: current.revision, slide_id: 'part-slide', id: 'bounded', spec: updatedGraph });
+    await edit(call, 'update_graph', { deck_id, expected_revision: current.revision, slide_id: 'part-slide', id: 'bounded', spec: updatedGraph });
     const beforeReject = await call('get_session_recovery', { deck_id });
     assertLayout(beforeReject.document);
-    const rejected = await client.callTool({ name: 'update_part', arguments: { deck_id, expected_revision: beforeReject.document.revision, slide_id: 'part-slide', id: 'bounded', spec: { ...part, layout: { ...layout, width: 20, height: 20 } } } });
-    assert.equal(rejected.isError, true);
+    await assert.rejects(() => edit(call, 'update_part', { ...bounded, expected_revision: beforeReject.document.revision, spec: { ...part, layout: { ...layout, width: 20, height: 20 } } }), /label does not fit at 12px/);
     assert.deepEqual(await call('get_session_recovery', { deck_id }), beforeReject);
     await call('undo', { deck_id });
     const restored = await call('get_session_recovery', { deck_id });
@@ -4265,7 +4259,7 @@ test('master import MCP POTX inspection, preview, apply and one Undo preserve th
     assert.ok(master, JSON.stringify(catalog));
     assert.equal(master.reason, null);
     const { deck_id } = await call('create_presentation', { title: 'Synthetic target', capacity_profile: 'standard' });
-    await call('update_notes', { deck_id, expected_revision: 0, slide_id: 'slide-1', notes: 'Retain target notes' });
+    await edit(call, 'update_notes', { deck_id, expected_revision: 0, slide_id: 'slide-1', notes: 'Retain target notes' });
     const before = await call('get_session_recovery', { deck_id });
     const input = { kind: 'potx', base64: exported.base64, source_sha256: catalog.source_sha256, mode: 'masters', ids: [master.id], prefix: 'brand', name: 'Imported brand' };
     const args = { deck_id, expected_revision: before.document.revision, expected_hash: before.document.hash, input };
@@ -4331,8 +4325,8 @@ test('P1 MCP finalization publishes a traceable new bundle without changing the 
   const metadata = result => JSON.parse(result.content[0].text);
   try {
     await client.connect(transport);
-    const { deck_id } = metadata(await call('create_presentation', { title: 'Synthetic delivery' }));
-    await call('update_notes', { deck_id, expected_revision: 0, slide_id: 'slide-1', notes: 'User supplied delivery notes.' });
+    const { deck_id, hash } = metadata(await call('create_presentation', { title: 'Synthetic delivery' }));
+    await edit(call, 'update_notes', { deck_id, expected_revision: 0, expected_hash: hash, slide_id: 'slide-1', notes: 'User supplied delivery notes.' });
     const before = metadata(await call('get_session_recovery', { deck_id }));
     const request = { deck_id, expected_revision: before.document.revision, expected_hash: before.document.hash, name: 'delivery', options: { page_indices: [0], pdf: true, preview: 'contact_sheet', notes: true, source_report: true, preflight: true, max_dimension: 640 } };
     const response = await call('finalize_presentation', request);
@@ -4421,7 +4415,7 @@ test('MCP PowerPoint content export publishes add-in and integrity manifests las
     const { deck_id } = await call('create_presentation', { title: 'Synthetic Office component' });
     const catalog = await call('part_catalog', { preset_id: 'interactive/dashboard', detail: 'full' });
     const spec = catalog.presets[0].example;
-    await call('add_part', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'office', spec });
+    await edit(call, 'add_part', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'office', spec });
     const before = await call('get_document', { deck_id });
     const options = { runtime_url: 'https://localhost:4198/office.html', catalog: { kind: 'file_system', location: '\\\\localhost\\AISlideAddins' } };
     assert.ok((await call('compile_interactive', { id: 'office', spec })).views.length > 1);
@@ -4480,7 +4474,7 @@ test('MCP interactive prototypes validate typed data and preview without documen
     }
     const spec = catalog.presets.find(entry => entry.id === 'interactive/dashboard').example;
     const { deck_id } = await call('create_presentation', { title: 'Synthetic interactive example' });
-    await call('add_part', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'interactive', spec });
+    await edit(call, 'add_part', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'interactive', spec });
     const before = await call('get_document', { deck_id });
     await call('preview_interactive', { id: 'interactive', spec, state: { selected_id: 'resource', group_id: 'after' } });
     assert.deepEqual(await call('get_document', { deck_id }), before);
@@ -4524,13 +4518,11 @@ test('MCP open list recommendations render native text and keep failed edits ato
     const { deck_id } = await call('create_presentation', { title: 'Synthetic open lists' });
     const original = await call('get_document', { deck_id });
     const spec = catalog.presets.find(entry => entry.id === 'list/rows').example;
-    await call('add_part', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'open-list', spec });
+    await edit(call, 'add_part', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'open-list', spec });
     const before = await call('get_document', { deck_id });
     assert.equal(before.parts[0].spec.preset, 'list/rows');
     const invalid = structuredClone(spec); invalid.preset = 'list-horizontal/columns'; invalid.data.items.push({ label: 'Excess topic', detail: 'Synthetic' });
-    const rejected = await client.callTool({ name: 'update_part', arguments: { deck_id, expected_revision: before.revision, slide_id: 'slide-1', id: 'open-list', spec: invalid } });
-    assert.equal(rejected.isError, true);
-    assert.match(JSON.stringify(rejected.content), /2-4 items/);
+    await assert.rejects(() => edit(call, 'update_part', { deck_id, expected_revision: before.revision, slide_id: 'slide-1', id: 'open-list', spec: invalid }), /2-4 items/);
     assert.deepEqual(await call('get_document', { deck_id }), before);
     await call('undo', { deck_id });
     assert.equal((await call('get_document', { deck_id })).hash, original.hash);
@@ -4791,7 +4783,7 @@ test('P0 MCP guided options, diagnostics and staged revisions form a guarded vis
     assert.equal((await call('get_document', { deck_id })).hash, before.document.hash);
     const current = await call('get_document', { deck_id });
     const stale = await call('preview_slide_revision', { ...args, expected_revision: current.revision });
-    await call('update_notes', { deck_id, expected_revision: current.revision, slide_id: slide.id, notes: 'Later edit' });
+    await edit(call, 'update_notes', { deck_id, expected_revision: current.revision, slide_id: slide.id, notes: 'Later edit' });
     assert.equal((await client.callTool({ name: 'apply_slide_revision', arguments: { ...apply, candidate_id: stale.candidate_id, expected_revision: current.revision } })).isError, true);
     for (const invalid of [{ authoring: { body_font_min: 41 } }, { authoring: { unknown: true } }]) {
       assert.equal((await client.callTool({ name: 'create_guided_presentation', arguments: { input: { ...input, ...invalid } } })).isError, true);
@@ -5085,7 +5077,7 @@ test('issues 97-105 MCP preserves paragraph styles, rehomes or reports dropped t
     const { deck_id } = await call('create_presentation', { title: 'Issues 97-105' });
 
     // #104: replace_text_content preserves paragraph 2's style even when neither prefix nor suffix matches.
-    let step = await call('add_elements', {
+    let step = await edit(call, 'add_elements', {
       deck_id, expected_revision: 0, slide_id: 'slide-1',
       elements: [{
         type: 'text', id: 'cite', x: 64, y: 40, width: 800, height: 80, text: '見出しA\nhttps://example.com/a',
@@ -5113,22 +5105,19 @@ test('issues 97-105 MCP preserves paragraph styles, rehomes or reports dropped t
         cells: [['値 1A', '値 1B', '値 1C'], [Array.from({ length: 24 }, (_, index) => String.fromCharCode(65 + index)).join('\n'), '値 2B', '値 2C'], ['値 3A', '値 3B', '値 3C'], ['値 4A', '値 4B', '値 4C']],
       },
     };
-    const rejectedAdd = await client.callTool({ name: 'add_part', arguments: { deck_id, expected_revision: step.revision, slide_id: 'slide-1', id: 'mx', spec: overflowingMatrix } });
-    assert.equal(rejectedAdd.isError, true);
-    assert.match(rejectedAdd.content[0].text, /cells\[1\]\[0\]/);
+    await assert.rejects(() => edit(call, 'add_part', { deck_id, expected_revision: step.revision, slide_id: 'slide-1', id: 'mx', spec: overflowingMatrix }), /cells\[1\]\[0\]/);
 
     const validMatrix = {
       version: 1, preset: 'matrix/labeled', title: '比較',
       data: { kind: 'matrix', rows: ['行 1', '行 2'], columns: ['列 A', '列 B'], corner_label: '観点', cells: [['短 A', '短 B'], ['短 C', '短 D']] },
     };
-    step = await call('add_part', { deck_id, expected_revision: step.revision, slide_id: 'slide-1', id: 'mx', spec: validMatrix });
+    step = await edit(call, 'add_part', { deck_id, expected_revision: step.revision, slide_id: 'slide-1', id: 'mx', spec: validMatrix });
     const a11y = await call('check_accessibility', { deck_id });
     assert.ok(a11y.issues.every(issue => issue.code !== 'table_headers_unknown'), JSON.stringify(a11y.issues));
 
-    const rejectedUpdate = await client.callTool({ name: 'update_part', arguments: { deck_id, expected_revision: step.revision, slide_id: 'slide-1', id: 'mx', spec: overflowingMatrix } });
-    assert.equal(rejectedUpdate.isError, true);
+    await assert.rejects(() => edit(call, 'update_part', { deck_id, expected_revision: step.revision, slide_id: 'slide-1', id: 'mx', spec: overflowingMatrix }), /cells\[1\]\[0\]/);
 
-    step = await call('update_part', {
+    step = await edit(call, 'update_part', {
       deck_id, expected_revision: step.revision, slide_id: 'slide-1', id: 'mx',
       spec: { ...validMatrix, preset: 'matrix/balanced' },
     });
@@ -5217,7 +5206,7 @@ test('P0 MCP revision capacity rejects the seventeenth candidate and releases st
     const rejected = await client.callTool({ name: 'preview_slide_revision', arguments: request });
     assert.equal(rejected.isError, true); assert.match(rejected.content[0].text, /16 live/);
     assert.deepEqual(await call('get_session_recovery', { deck_id }), before);
-    await call('update_notes', { deck_id, expected_revision: before.document.revision, slide_id: 'slide-1', notes: 'New base' });
+    await edit(call, 'update_notes', { deck_id, expected_revision: before.document.revision, slide_id: 'slide-1', notes: 'New base' });
     const current = await call('get_document', { deck_id });
     const fresh = await call('preview_slide_revision', { ...request, expected_revision: current.revision, expected_hash: current.hash });
     assert.ok(fresh.candidate_id);
@@ -5278,7 +5267,7 @@ test('a new chart gets its look through MCP and the answer says what was filled 
     await call('replace_deck', { deck_id, expected_revision, deck });
     const plain = async () => (await call('get_document', { deck_id })).deck.slides[0].elements[0];
     assert.deepEqual([(await plain()).series[0].color, (await plain()).options?.style], ['@accent1', undefined]);
-    const single = async options => call('update_chart', { ...await guard(), slide_id: 'slide-1', id: 'plain', ...options });
+    const single = async options => edit(call, 'update_chart', { ...await guard(), slide_id: 'slide-1', id: 'plain', ...options });
     assert.deepEqual((await single({ series: [{ ...sales, values: [6, 5, 4] }] })).charts, [{ slide_id: 'slide-1', id: 'plain', colors: ['@accent1'] }]);
     assert.deepEqual((await single({ options: { style: {} } })).charts[0].style, { text_size: 16 });
     await single({ options: { primary_axis: { max: 50 } } });
@@ -5362,20 +5351,20 @@ test('MCP takes the frame of a turned object that begins beyond the edge of the 
     await client.connect(transport);
     const { deck_id } = JSON.parse((await run('create_presentation', { title: 'A turned object' })).content[0].text);
     let revision = 0;
-    const edit = async (name, args) => {
-      const result = await run(name, { deck_id, expected_revision: revision, ...args });
+    const call = async (name, args) => JSON.parse((await run(name, args)).content[0].text);
+    const change = async (name, args) => {
+      const result = await (name === 'edit_selection' ? run(name, { deck_id, expected_revision: revision, ...args }) : edit(call, name, { deck_id, expected_revision: revision, ...args }, run));
       assert.ok(!result.isError, `${name}: ${JSON.stringify(result.content)}`); revision++;
       const { deck } = JSON.parse((await run('get_document', { deck_id })).content[0].text);
       return deck.slides[0].elements.find(element => element.id === 'date');
     };
     const frame = ({ x, y, width, height }) => ({ x, y, width, height });
-    assert.deepEqual(frame(await edit('add_elements', { slide_id: 'slide-1', elements: [date, upright] })), frame(date));
-    assert.deepEqual(frame(await edit('set_frame', { slide_id: 'slide-1', id: 'date', frame: { x: -120, y: 280, width: 300, height: 40 } })), { x: -120, y: 280, width: 300, height: 40 });
-    assert.deepEqual(frame(await edit('set_frames', { slide_id: 'slide-1', frames: [{ id: 'date', frame: { x: -125, y: 300, width: 300, height: 40 } }] })), { x: -125, y: 300, width: 300, height: 40 });
-    assert.deepEqual(frame(await edit('edit_selection', { slide_id: 'slide-1', operation: { op: 'resize', ids: ['date'], x: -60, y: 300, width: 150, height: 20 } })), { x: -60, y: 300, width: 150, height: 20 });
+    assert.deepEqual(frame(await change('add_elements', { slide_id: 'slide-1', elements: [date, upright] })), frame(date));
+    assert.deepEqual(frame(await change('set_frame', { slide_id: 'slide-1', id: 'date', frame: { x: -120, y: 280, width: 300, height: 40 } })), { x: -120, y: 280, width: 300, height: 40 });
+    assert.deepEqual(frame(await change('edit_selection', { slide_id: 'slide-1', operation: { op: 'resize', ids: ['date'], x: -60, y: 300, width: 150, height: 20 } })), { x: -60, y: 300, width: 150, height: 20 });
     // The object itself stays on the page, and so does an upright one.
     for (const [id, x] of [['date', -300], ['note', -10]]) {
-      const refused = await run('set_frame', { deck_id, expected_revision: revision, slide_id: 'slide-1', id, frame: { x, y: 300, width: 150, height: 20 } });
+      const refused = await edit(call, 'set_frame', { deck_id, expected_revision: revision, slide_id: 'slide-1', id, frame: { x, y: 300, width: 150, height: 20 } }, run);
       assert.ok(refused.isError && /below 0|must lie inside|frame/i.test(refused.content[0].text), refused.content[0].text);
     }
   } finally { await client.close(); }
@@ -6463,16 +6452,9 @@ test('a guided deck that get_deck returned goes back through replace_deck, and a
     const after = await call('get_deck', { deck_id });
     assert.deepEqual(after.slides.find(slide => slide.id === slide_id).review.accessibility[element_id], { title: entry.title, description: entry.description });
     assert.deepEqual(marked(after), generated.slice(1));
-    // set_accessibility writes the user's description, alone or in apply_operations, so it takes no generated.
+    // set_accessibility writes the user's description, so it takes no generated.
     const metadata = { description: 'Synthetic.', generated: true };
-    for (const [name, args] of [
-      ['set_accessibility', { deck_id, expected_revision: changed.revision, slide_id, element_id, metadata }],
-      ['apply_operations', { deck_id, expected_revision: changed.revision, expected_hash: changed.hash, operations: [{ op: 'set_accessibility', slide_id, element_id, metadata }] }],
-    ]) {
-      const refused = await client.callTool({ name, arguments: args });
-      assert.ok(refused.isError, name);
-      assert.match(refused.content[0].text, /Unrecognized key: "generated"/, name);
-    }
+    await assert.rejects(() => edit(call, 'set_accessibility', { deck_id, expected_revision: changed.revision, slide_id, element_id, metadata }), /Unrecognized key: .*generated/);
   } finally {
     await client.close();
   }
@@ -6551,7 +6533,7 @@ test('an answer above the size of one MCP message is an error that keeps the ser
     const small = await call('create_presentation', { title: 'Synthetic small' });
     const tiny = noisePng(8, 8);
     const page = (await call('get_deck_summary', { deck_id: small.deck_id })).slides[0].id;
-    await call('add_picture', { deck_id: small.deck_id, slide_id: page, id: 'tiny', base64: tiny.toString('base64'), mime_type: 'image/png', alt: 'Synthetic tiny' });
+    await edit(call, 'add_picture', { deck_id: small.deck_id, expected_revision: 0, slide_id: page, id: 'tiny', base64: tiny.toString('base64'), mime_type: 'image/png', alt: 'Synthetic tiny' });
     // A vector picture keeps its SVG source beside the PNG that stands in for it.
     const vector = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#087F73"/></svg>';
     await call('add_asset', { deck_id: small.deck_id, expected_revision: 1, slide_id: page, id: 'vector', size: 64, alt: 'Synthetic vector', mime_type: 'image/svg+xml', base64: Buffer.from(vector).toString('base64') });

@@ -2,6 +2,7 @@
 // published one is for reading, and whoever reads it pays for every byte. So a definition stands where it is used unless a reference is
 // shorter, and what few calls need shows only its name until it is asked for: mcp.mjs marks it with onRequest.
 const MARK = 'x-on-request';
+const HELP = 'x-help';
 const DEFINITIONS = '#/$defs/';
 // The property that tells the variants of a union apart.
 const KEYS = ['op', 'type', 'kind', 'rule'];
@@ -18,6 +19,9 @@ export const onRequest = (note, names, { brief } = {}) => ({ [MARK]: { note, ...
  * `names`, which all of them share, asks for them.
  */
 export const seldom = (...names) => ({ [MARK]: { names, field: true } });
+
+/** Metadata for the text about a schema that is given to whoever asks for it with `only` or `complete`, as its description in place of a shorter one. */
+export const help = text => ({ [HELP]: text });
 
 const bytes = value => Buffer.byteLength(JSON.stringify(value));
 const nameIn = reference => reference.slice(DEFINITIONS.length);
@@ -65,9 +69,9 @@ export const askableNames = schema => reader(schema).namesBelow(schema);
 /**
  * The schema as it is published for `tool`. `only` names variants of unions and what is left out until it is asked for; with `narrow` a union
  * shows just the variants that are named, and those that lead to a name which these do not have. What a union does not show it lists by name, so
- * that no valid call contradicts the published schema. `complete` leaves nothing out.
+ * that no valid call contradicts the published schema. `complete` leaves nothing out. `listed`, the form of the tool list, leaves out the texts of `help`.
  */
-export function publishedSchema(schema, { tool, only = [], narrow = false, complete = false } = {}) {
+export function publishedSchema(schema, { tool, only = [], narrow = false, complete = false, listed = false } = {}) {
 	const wanted = new Set(only);
 	const { definitions, unionOf, namesBelow, subjects } = reader(schema);
 	// A marked union shows the names of its variants, but none of their fields, also where it is the subject.
@@ -93,7 +97,8 @@ export function publishedSchema(schema, { tool, only = [], narrow = false, compl
 	const change = node => {
 		if (Array.isArray(node)) return node.map(change);
 		if (!node || typeof node !== 'object') return node;
-		const { [MARK]: found, ...own } = node;
+		const { [MARK]: found, [HELP]: text, ...own } = node;
+		if (text && !listed) own.description = text;
 		// The format of a UUID says what its pattern says, in a tenth of the bytes.
 		if (own.format === 'uuid') delete own.pattern;
 		// A field that few calls need is left out by its object, so what stands here was asked for.

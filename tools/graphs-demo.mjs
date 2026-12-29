@@ -8,6 +8,7 @@ import { Users, Server, Database, ShieldCheck, Cloud, Router } from 'lucide-reac
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { unzipSync } from 'fflate';
+import { edit } from './testing/edits.mjs';
 
 const withIcons = process.argv.includes('--icons');
 const withCloudIcons = process.argv.includes('--cloud-icons');
@@ -275,7 +276,7 @@ try {
   await call('apply_transaction', { deck_id: created.deck_id, expected_revision: document.revision, operations: document.deck.slides.map((_, index) => ({ op: 'replace', path: `/deck/slides/${index}/elements`, value: [] })) });
   for (const [index, spec] of specs.entries()) {
     document = await call('get_document', { deck_id: created.deck_id });
-    await call('add_graph', { deck_id: created.deck_id, expected_revision: document.revision, slide_id: created.slide_ids[index], id: `graph-${index + 1}`, spec });
+    await edit(call, 'add_graph', { deck_id: created.deck_id, expected_revision: document.revision, expected_hash: document.hash, slide_id: created.slide_ids[index], id: `graph-${index + 1}`, spec });
   }
   document = await call('get_document', { deck_id: created.deck_id });
   const counts = {};

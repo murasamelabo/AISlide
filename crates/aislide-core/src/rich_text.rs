@@ -414,7 +414,7 @@ pub fn replace_paragraphs(mut element: Element, mut paragraphs: Vec<RichParagrap
     let (text, format) = editable(&mut element)?;
     if format.paragraphs == paragraphs && *text == plain_text(&paragraphs) { return Ok(element); }
     if had_fields || paragraphs.iter().flat_map(|paragraph| &paragraph.runs).any(|run| run.field.is_some()) {
-        return Err(Error::Unsupported("use dedicated field operations to change dynamic field content".into()));
+        return Err(Error::Unsupported("text with dynamic fields cannot be replaced; use refresh_fields or set_design_field for the fields".into()));
     }
     preserve_alternative_languages(&format.paragraphs, &mut paragraphs)?;
     *text = plain_text(&paragraphs);

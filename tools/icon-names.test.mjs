@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { z } from 'zod';
 import { contrastRatio, defaultThemeColors } from '../packages/client/index.mjs';
 import { catalogIcon, catalogPicture, createIconNames, guidedNotes, guidedThemeColors, iconSchemas, pictureOnly, withExampleIcons } from './icon-names.mjs';
+import { batch } from './testing/edits.mjs';
 
 const metadata = JSON.parse(await readFile(new URL('../apps/studio/src/lucide-categories.json', import.meta.url), 'utf8'));
 const library = async () => ({ icons: lucideExports.icons, exports: lucideExports, createElement, render: renderToStaticMarkup, metadata });
@@ -59,20 +60,20 @@ test('every tool that takes a part or a graph gets a picture for an icon by name
   const { shown, resolve, drawn } = fixture();
   const deck_id = 'open';
   for (const [tool, input, ...expected] of [
-    ['add_part', { deck_id, slide_id: 'blue', id: 'p', spec: cards() }, 'shield-check 0033AA 1.8'],
-    ['update_part', { deck_id, slide_id: 'red', id: 'p', spec: part({ kind: 'icon_rows', rows: [{ label: 'A', icon }] }) }, 'shield-check AA0011 1.8'],
-    ['add_part', { deck_id, slide_id: 'none', id: 'p', spec: part({ kind: 'icon_columns', items: [{ label: 'A', icon }] }) }, 'shield-check 0033AA 1.8'],
+    ['apply_operations', batch('add_part', { deck_id, slide_id: 'blue', id: 'p', spec: cards() }), 'shield-check 0033AA 1.8'],
+    ['apply_operations', batch('update_part', { deck_id, slide_id: 'red', id: 'p', spec: part({ kind: 'icon_rows', rows: [{ label: 'A', icon }] }) }), 'shield-check AA0011 1.8'],
+    ['apply_operations', batch('add_part', { deck_id, slide_id: 'none', id: 'p', spec: part({ kind: 'icon_columns', items: [{ label: 'A', icon }] }) }), 'shield-check 0033AA 1.8'],
     ['create_part', { id: 'p', spec: part({ kind: 'step_cards', steps: [{ label: 'A', icon }], accent: '@accent3' }), theme: theme('123456', '654321', { accent3: '7711AA' }) }, 'shield-check 7711AA 1.8'],
     ['create_part', { id: 'p', spec: cards() }, `shield-check ${defaultThemeColors.accent1} 1.8`],
     ['create_part', { id: 'p', spec: part({ kind: 'comparison_panels', panels: [{ items: [{ text: 'A', icon }] }, { items: [{ text: 'B', icon }] }] }) }, `shield-check ${defaultThemeColors.dk2} 1.8`, `shield-check ${defaultThemeColors.accent1} 1.8`],
     ['create_part', { id: 'p', spec: part({ kind: 'diagram', graph: graph() }) }, `shield-check ${defaultThemeColors.accent1} 1.8`],
     ['create_graph', { id: 'g', spec: graph({}, { icon: { name: 'cloud', color: '@accent2' } }), theme: theme('123456', '654321') }, 'shield-check 123456 1.8', 'cloud 654321 1.8'],
-    ['add_graph', { deck_id, slide_id: 'red', id: 'g', spec: graph() }, 'shield-check AA0011 1.8'],
-    ['update_graph', { deck_id, slide_id: 'red', id: 'g', spec: graph({ stroke: '@accent2' }) }, 'shield-check 664400 1.8'],
+    ['apply_operations', batch('add_graph', { deck_id, slide_id: 'red', id: 'g', spec: graph() }), 'shield-check AA0011 1.8'],
+    ['apply_operations', batch('update_graph', { deck_id, slide_id: 'red', id: 'g', spec: graph({ stroke: '@accent2' }) }), 'shield-check 664400 1.8'],
     ['apply_graph', { deck_id, slide_id: 'red', id: 'g', operations: [{ op: 'put_node', node: graph().nodes[0] }, { op: 'put_group', group: { id: 'g', label: 'G', icon } }] }, 'shield-check AA0011 1.8', 'shield-check AA0011 1.8'],
     ['apply_operations', { deck_id, operations: [{ op: 'add_part', slide_id: 'blue', id: 'p', spec: cards() }, { op: 'add_graph', slide_id: 'red', id: 'g', spec: graph() }, { op: 'compose_slide', slide_id: 'none', id: 'c', spec: { title: 'T', blocks: [{ kind: 'part', spec: cards() }] } }] }, 'shield-check 0033AA 1.8', 'shield-check AA0011 1.8', 'shield-check 0033AA 1.8'],
-    ['compose_slide', { deck_id, slide_id: 'red', id: 'c', spec: { title: 'T', blocks: [{ kind: 'part', spec: cards() }, { kind: 'graph', input: graph() }] } }, 'shield-check 0033AA 1.8', 'shield-check 0033AA 1.8'],
-    ['compose_slide', { deck_id, slide_id: 'red', id: 'c', spec: { title: 'T', pattern: { id: 'focus/full' }, slots: { primary: { kind: 'part', spec: cards({ accent: '@accent2' }) } } } }, 'shield-check 005544 1.8'],
+    ['apply_operations', batch('compose_slide', { deck_id, slide_id: 'red', id: 'c', spec: { title: 'T', blocks: [{ kind: 'part', spec: cards() }, { kind: 'graph', input: graph() }] } }), 'shield-check 0033AA 1.8', 'shield-check 0033AA 1.8'],
+    ['apply_operations', batch('compose_slide', { deck_id, slide_id: 'red', id: 'c', spec: { title: 'T', pattern: { id: 'focus/full' }, slots: { primary: { kind: 'part', spec: cards({ accent: '@accent2' }) } } } }), 'shield-check 005544 1.8'],
     ['preview_recipe', { deck_id, slide_id: 'red', id: 'r', variant: 'icon-rows', input: { data: { kind: 'peer_concepts', peers: [{ label: 'A', icon }] } } }, 'shield-check 0033AA 1.8'],
     ['validate_guided_presentation', { input: { brand_color: 'AA0011', slides: [{ id: 'one', part: cards() }] } }, 'shield-check AA0011 1.8'],
     ['validate_guided_presentation', { input_id: 'gi-stored', replace_slides: [{ id: 'one', part: cards() }] }, 'shield-check 7A1FA2 1.8'],
@@ -83,7 +84,7 @@ test('every tool that takes a part or a graph gets a picture for an icon by name
   // What stands beside the icon stays, the alt of the core's picture does not, and the input of the call is not changed.
   const input = { deck_id, slide_id: 'blue', id: 'p', spec: cards({ detail: 'Kept' }) };
   const before = structuredClone(input);
-  const { spec } = await resolve('add_part', input, signal);
+  const { operations: [{ spec }] } = await resolve('apply_operations', batch('add_part', input), signal);
   assert.deepEqual(input, before);
   assert.deepEqual(spec, { ...input.spec, data: { ...input.spec.data, cards: [{ label: 'A', icon: { base64: spec.data.cards[0].icon.base64, mime_type: 'image/png', alt: '', decorative: true }, detail: 'Kept' }, { label: 'B', icon: null }] } });
   assert.equal(new Set(drawn).size, drawn.length, 'equal icons are drawn once');
@@ -92,16 +93,17 @@ test('every tool that takes a part or a graph gets a picture for an icon by name
 test('an input without a name is passed on as it is, without loading the library', async () => {
   const { resolve } = fixture({ library: () => assert.fail('The library was loaded') });
   const input = { deck_id: 'open', slide_id: 'blue', spec: cards({ icon: { asset_id: 'handle' } }) };
-  assert.equal(await resolve('add_part', input, signal), input);
+  const call = batch('add_part', input);
+  assert.equal(await resolve('apply_operations', call, signal), call);
 });
 
 test('name, color and stroke width are taken in every spelling, and prepared pictures stay beside them', async () => {
   const { shown, resolve } = fixture();
-  const input = (icons) => ({ deck_id: 'open', slide_id: 'blue', spec: part({ kind: 'icon_cards', cards: icons.map((value) => ({ label: 'A', icon: value })) }) });
-  assert.deepEqual(await shown('add_part', input([{ name: 'shield_check', color: 'abcdef' }, { name: 'ShieldCheck', color: '@accent2', stroke_width: 2.5 }, { name: 'fingerprint', color: '@hlink' }])),
+  const input = (icons) => batch('add_part', { deck_id: 'open', slide_id: 'blue', spec: part({ kind: 'icon_cards', cards: icons.map((value) => ({ label: 'A', icon: value })) }) });
+  assert.deepEqual(await shown('apply_operations', input([{ name: 'shield_check', color: 'abcdef' }, { name: 'ShieldCheck', color: '@accent2', stroke_width: 2.5 }, { name: 'fingerprint', color: '@hlink' }])),
     ['shield-check ABCDEF 1.8', 'shield-check 005544 2.5', `fingerprint-pattern ${defaultThemeColors.hlink} 1.8`]);
   const prepared = { base64: 'AAAA', mime_type: 'image/png', alt: 'Kept' };
-  const icons = iconsIn(await resolve('add_part', input([prepared, icon, { asset_id: 'handle' }]), signal));
+  const icons = iconsIn(await resolve('apply_operations', input([prepared, icon, { asset_id: 'handle' }]), signal));
   assert.deepEqual([icons[0], icons[2]], [prepared, { asset_id: 'handle' }]);
   assert.equal(shows(icons[1]), 'shield-check 0033AA 1.8');
 });
@@ -121,7 +123,7 @@ test('an icon by name is decorative unless it has a description or the client sa
 
 test('an icon without a color takes one from its surroundings that is readable where it stands', async () => {
   const { shown } = fixture();
-  const colorOf = async (slide_id, spec) => (await shown('add_graph', { deck_id: 'open', slide_id, spec }))[0].split(' ')[1];
+  const colorOf = async (slide_id, spec) => (await shown('apply_operations', batch('add_graph', { deck_id: 'open', slide_id, spec })))[0].split(' ')[1];
   const { lt1 } = defaultThemeColors;
   for (const [what, node, group, expected, slide_id = 'blue'] of [
     ['the outline of a node', { stroke: '@accent2' }, undefined, '005544'],
@@ -199,10 +201,6 @@ test('an icon on the page itself takes a color for the page that its slide shows
   ]) {
     const { shown } = fixture({ designTokens: async () => tokens });
     assert.deepEqual((await shown('apply_operations', { deck_id: 'open', operations })).map((picture) => picture.split(' ')[1]), expected, what);
-    if (operations.length === 1 && operations[0].op === 'compose_slide') {
-      const { op: tool, ...input } = operations[0];
-      assert.deepEqual((await shown(tool, { deck_id: 'open', ...input })).map((picture) => picture.split(' ')[1]), expected, `${what}, by itself`);
-    }
   }
   // The slides of a report are new and show the page of their layout.
   const report = { deck_id: 'open', report: { sections: [{ title: 'T', layout: 'diagram', graph: { nodes: node.nodes } }] } };
@@ -224,20 +222,21 @@ test('the core is asked for the design tokens only where the colors of an icon d
   const asked = [];
   const designTokens = async (sent) => { asked.push(sent); return { layout_id: 'on-blue', master_graphics: false }; };
   const spec = (primary) => ({ title: 'T', pattern: { id: 'focus/full' }, slots: { primary } });
-  const composed = { deck_id: 'open', slide_id: 'blue', id: 'c' };
+  const compose = (value) => batch('compose_slide', { deck_id: 'open', slide_id: 'blue', id: 'c', spec: value });
   const single = { ...deck, width: 1280, height: 720, design: { ...deck.design, masters: deck.design.masters.slice(0, 1), layouts: deck.design.layouts.slice(0, 1) } };
   const { resolve } = fixture({ document: () => ({ deck: single, parts }), designTokens });
   const only = graph({ presentation: 'icon' });
-  for (const [tool, input] of [
-    ['compose_slide', { ...composed, spec: spec({ kind: 'part', spec: cards() }) }], ['compose_slide', { ...composed, spec: spec({ kind: 'graph', input: graph() }) }],
-    ['compose_slide', { ...composed, spec: spec({ kind: 'graph', input: graph({ presentation: 'icon', group: 'g' }, {}) }) }], ['compose_slide', { ...composed, spec: { title: 'T', blocks: [{ kind: 'graph', input: only }] } }],
-    ['compose_slide', { ...composed, spec: spec({ kind: 'graph', input: graph({ presentation: 'icon', icon: { ...icon, color: '@accent2' } }) }) }], ['add_graph', { ...composed, spec: only }], ['create_graph', { id: 'g', spec: only }],
-  ]) await resolve(tool, input, signal);
+  for (const input of [
+    compose(spec({ kind: 'part', spec: cards() })), compose(spec({ kind: 'graph', input: graph() })),
+    compose(spec({ kind: 'graph', input: graph({ presentation: 'icon', group: 'g' }, {}) })), compose({ title: 'T', blocks: [{ kind: 'graph', input: only }] }),
+    compose(spec({ kind: 'graph', input: graph({ presentation: 'icon', icon: { ...icon, color: '@accent2' } }) })), batch('add_graph', { deck_id: 'open', slide_id: 'blue', id: 'c', spec: only }),
+  ]) await resolve('apply_operations', input, signal);
+  await resolve('create_graph', { id: 'g', spec: only }, signal);
   assert.deepEqual(asked, []);
-  await resolve('compose_slide', { ...composed, spec: spec({ kind: 'graph', input: only }) }, signal);
+  await resolve('apply_operations', compose(spec({ kind: 'graph', input: only })), signal);
   assert.deepEqual(asked.map(({ width, height, design, slides }) => ({ width, height, design, slides: slides.map(({ elements }) => elements) })), [{ width: 1280, height: 720, design: single.design, slides: [[]] }]);
   // Masters may have themes of their own, which change every color.
-  await fixture({ designTokens }).resolve('compose_slide', { ...composed, spec: spec({ kind: 'part', spec: cards() }) }, signal);
+  await fixture({ designTokens }).resolve('apply_operations', compose(spec({ kind: 'part', spec: cards() })), signal);
   assert.equal(asked.length, 2);
 });
 

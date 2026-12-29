@@ -6,7 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
-import { askableNames, onRequest, publishedSchema, seldom } from './tool-schemas.mjs';
+import { askableNames, help, onRequest, publishedSchema, seldom } from './tool-schemas.mjs';
 
 const json = schema => z.toJSONSchema(schema, { target: 'draft-2020-12', io: 'input', reused: 'ref' });
 const validators = new AjvJsonSchemaValidator();
@@ -71,6 +71,19 @@ test('fields that few calls need are named by their object, and one name asks fo
     assert.ok(!accepts(publishedSchema(schema, { tool: 'frames', ...view }), { ...call, frame: { x: 1, mask: 'square' } }), JSON.stringify(view));
   }
   assert.deepEqual(short.properties.other.enum ?? short.$defs[short.properties.other.$ref.split('/').at(-1)].enum, ['ellipse', 'diamond'], 'the same values elsewhere stay');
+});
+
+test('the text about a variant is given by every form but the list, which keeps a shorter one', () => {
+  const schema = json(z.object({ operations: z.array(z.discriminatedUnion('op', [
+    z.object({ op: z.literal('add'), id }).strict().describe('Short.').meta(help('Adds an object, and what it needs.')),
+    z.object({ op: z.literal('remove'), id }).strict().meta(help('Removes an object.')),
+  ])) }).strict());
+  const texts = view => publishedSchema(schema, { tool: 'batch', ...view }).properties.operations.items.oneOf.map(({ description }) => description);
+  assert.deepEqual(texts({ listed: true }), ['Short.', undefined]);
+  for (const view of [{}, { complete: true }, { only: ['add', 'remove'], narrow: true }]) {
+    assert.deepEqual(texts(view), ['Adds an object, and what it needs.', 'Removes an object.'], JSON.stringify(view));
+    assert.ok(!JSON.stringify(publishedSchema(schema, view)).includes('x-help'));
+  }
 });
 
 test('a brief union says where its variants are found, and names them only beside one that is asked for', () => {
@@ -173,8 +186,14 @@ test('the server lists short schemas, answers what is asked for and accepts what
   try {
     await client.connect(transport);
     const list = await client.listTools();
-    assert.ok(!JSON.stringify(list).includes('x-on-request'));
+    assert.doesNotMatch(JSON.stringify(list), /x-on-request|x-help/);
     const basic = await listed('apply_operations');
+    // Only what is asked for by name comes with its text, and with the limits of its fields.
+    const operationsIn = ({ inputSchema }) => inputSchema.properties.operations.items.oneOf;
+    assert.ok(operationsIn(await answer('get_tool_schema', { name: 'apply_operations' })).every(({ properties, description }) => properties.op.const === 'add_part' || !description));
+    const [picture] = operationsIn(await answer('get_tool_schema', { name: 'apply_operations', only: ['add_picture'] }));
+    assert.match(picture.description, /^Add a picture/);
+    assert.equal(picture.properties.base64.maxLength, 1398104);
     const batchOf = operations => ({ deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), operations });
     const part = example => batchOf([{ op: 'add_part', slide_id: 'slide-1', id: 'part', spec: example }]);
 
@@ -216,17 +235,17 @@ test('the server lists short schemas, answers what is asked for and accepts what
     }
 
     // Another tool joins the list in its short form, and with its complete one on request.
-    const short = await answer('get_tool_schema', { name: 'add_part' });
-    assert.deepEqual(await listed('add_part'), short.inputSchema);
-    const complete = await answer('get_tool_schema', { name: 'add_part', complete: true });
-    assert.deepEqual(await listed('add_part'), complete.inputSchema);
+    const short = await answer('get_tool_schema', { name: 'create_part' });
+    assert.deepEqual(await listed('create_part'), short.inputSchema);
+    const complete = await answer('get_tool_schema', { name: 'create_part', complete: true });
+    assert.deepEqual(await listed('create_part'), complete.inputSchema);
     assert.ok(Buffer.byteLength(JSON.stringify(short.inputSchema)) * 8 < Buffer.byteLength(JSON.stringify(complete.inputSchema)));
     assert.equal(changes, 2);
-    await answer('get_tool_schema', { name: 'add_part', only: ['milestones'] });
-    assert.deepEqual(await listed('add_part'), complete.inputSchema, 'the list keeps the complete schema');
+    await answer('get_tool_schema', { name: 'create_part', only: ['milestones'] });
+    assert.deepEqual(await listed('create_part'), complete.inputSchema, 'the list keeps the complete schema');
 
-    assert.match((await answer('get_tool_schema', { name: 'add_part', only: ['nothing'] })).error, /add_part has no nothing; only takes .*milestones.*or a part preset/);
+    assert.match((await answer('get_tool_schema', { name: 'create_part', only: ['nothing'] })).error, /create_part has no nothing; only takes .*milestones.*or a part preset/);
     assert.match((await answer('get_tool_schema', { name: 'undo', only: ['table'] })).error, /undo has no table; its schema is short/);
-    assert.match((await answer('get_tool_schema', { name: 'add_part', only: ['milestones'], complete: true })).error, /only or complete, not both/);
+    assert.match((await answer('get_tool_schema', { name: 'create_part', only: ['milestones'], complete: true })).error, /only or complete, not both/);
   } finally { await client.close(); }
 });

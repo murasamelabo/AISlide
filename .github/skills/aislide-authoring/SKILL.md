@@ -26,9 +26,9 @@ Skills do not connect MCP. Label synthetic data.
 	authoring or `create_presentation`; set
 	`setup:{design_preset,font_family,theme?}` before content. Check glyph coverage;
 	names do not install/embed fonts.
-4. Reuse deck regions/styles. On empty slides, `compose_slide` accepts 1-3 blocks
+4. Reuse deck regions/styles. On empty slides, operation `compose_slide` takes 1-3 blocks
 	(cards, callout, text, steps, comparison, part, graph; card padding 24px).
-	Native/nonempty slides reject; edit explicitly to preserve templates. Resolve one
+	Native/nonempty slides reject; edit those explicitly. Resolve one
 	`layout_patterns` per slide unless opted out (`set_layout_patterns`); follow
 	`fallback` on `fits:false`. Dense pages only: `component_styles` /
 	`component_profile:"technical_briefing"`.
@@ -43,7 +43,7 @@ Skills do not connect MCP. Label synthetic data.
 	`fit`, legacy stretch. Retain attribution.
 7. Batch 1-128 `apply_operations` (`update_chart` / `remove_elements` adjust in
 	place); after targets exist include `update_notes`, `set_table_headers`,
-	`set_accessibility`. One Undo; atomic rejection. Use planned revision/hash;
+	`set_accessibility` (operations). One Undo; atomic rejection. Use planned revision/hash;
 	never force a stale plan. `remove_elements` also removes group children and
 	attached connectors; check `removedElements[].cascaded`.
 8. `set_text_padding` leaves positive space; `null` resets defaults. `set_rich_text`

@@ -236,7 +236,7 @@ Layout patterns are opt-in. Starting the server with `--layout-patterns on` expo
 
 Proposal mode is opt-in as well. Starting the server with `--proposal-mode on` adds `propose_presentation`, `accept_proposal` and `set_proposal_mode` to the common tools and one server instruction: propose before creating a new deck. While the mode is on, the tools that start a new deck (`create_presentation`, `create_guided_presentation`, `compile_report`, `generate_report`, `compile_data_report`, `import_template`) need the `plan_id` of a plan the user chose, and answer without it with the steps to take. The requirement is that the plan exists; what is built is compared with it only by the two guided tools. Opening, recovering and editing existing decks are unchanged. Authors can switch from the prompt, for example by asking to decide the structure together first, or to build straight away: the agent calls `set_proposal_mode` (`on`, `off` or `status`). The choice lasts until the server restarts and is not saved. With the mode off the proposal tools stay available through discovery, and a creation tool still accepts `plan_id`. See [Plan With The User First](#plan-with-the-user-first); the `author_with_proposals` prompt and the `aislide://authoring/proposal-workflow` resource hold the same steps.
 
-Review mode is opt-in and experimental. Starting the server with `--review-mode on` adds `open_review`, `list_review_comments`, `update_review_comments`, `wait_for_review`, `get_review_attachments` and `register_review_attachments` to the common tools and one server instruction: after building a deck or changing it substantially, open the review and give the user its URL. The page runs on 127.0.0.1 in the server process and shows each slide as the core renders it; the user comments on an element, a point, the whole slide or the whole deck. When the user asks in the conversation to apply the comments, the agent reads them with `list_review_comments`; when the user will press Send to AI on the page, the agent waits with `wait_for_review`, which returns `submitted:false` after its timeout, and `finished` once the user presses Finish review because they want no more changes: the agent then stops waiting. The agent edits the deck with the usual tools, looks at the changed slides, and answers each comment with `update_review_comments`, giving the version of the comment that it read: `addressed` with what changed, or `needs_user` with its question or the reason it changed nothing. When the user has edited the comment or replied since, the answer is refused and the agent reads the comment again. A request may carry up to three part presets (`parts`) that the user chose from sample pictures; its text says how to use them, and the agent reads each with `part_catalog` and `preset_id` before it edits. When the user asks for candidates, the agent answers with `needs_user` and `suggestions`: one to three presets with the reason each fits the content of that slide, which the user attaches to a reply; nothing checks that they fit. The first request of a comment may carry up to three images (`attachments`) that the user attached as a reference or as material: the read that marks the request seen shows them, until the agent answers the comment, `get_review_attachments` shows them again, and `register_review_attachments` makes them assets to place when the request asks for that, each with the tool that its `place_with` names: `add_picture` for a PNG or JPEG image, or for the PNG preview of an SVG image whose content the core does not keep, and `add_asset` for an SVG image kept as a vector. An image is the user's material, not a verified fact. The page shows the answers and the new revision; the user resolves a comment or reopens it with a reply. When the user resolved a request before it reached the agent, `finished.unsent_resolved` names the comment, and the agent asks whether the user still wants that change. A comment is the user's request, not a verified fact: a request for a number or a source that the material lacks gets a question, not an invented value. The mode cannot be switched from the prompt, because it opens a local port. Comments are not part of the PPTX; with `--output-dir` they are also written to `aislide-review/<deck_id>.json` there, and their images to `aislide-review/<deck_id>/`. The [API contract](../api.md#review-mode-experimental) has the fields, the limits and the security model.
+Review mode is opt-in and experimental. Starting the server with `--review-mode on` adds `open_review`, `list_review_comments`, `update_review_comments`, `wait_for_review`, `get_review_attachments` and `register_review_attachments` to the common tools and one server instruction: after building a deck or changing it substantially, open the review and give the user its URL. The page runs on 127.0.0.1 in the server process and shows each slide as the core renders it; the user comments on an element, a point, the whole slide or the whole deck. When the user asks in the conversation to apply the comments, the agent reads them with `list_review_comments`; when the user will press Send to AI on the page, the agent waits with `wait_for_review`, which returns `submitted:false` after its timeout, and `finished` once the user presses Finish review because they want no more changes: the agent then stops waiting. The agent edits the deck with the usual tools, looks at the changed slides, and answers each comment with `update_review_comments`, giving the version of the comment that it read: `addressed` with what changed, or `needs_user` with its question or the reason it changed nothing. When the user has edited the comment or replied since, the answer is refused and the agent reads the comment again. A request may carry up to three part presets (`parts`) that the user chose from sample pictures; its text says how to use them, and the agent reads each with `part_catalog` and `preset_id` before it edits. When the user asks for candidates, the agent answers with `needs_user` and `suggestions`: one to three presets with the reason each fits the content of that slide, which the user attaches to a reply; nothing checks that they fit. The first request of a comment may carry up to three images (`attachments`) that the user attached as a reference or as material: the read that marks the request seen shows them, until the agent answers the comment, `get_review_attachments` shows them again, and `register_review_attachments` makes them assets to place when the request asks for that, each with the call that its `place_with` names: `apply_operations: add_picture`, the operation, for a PNG or JPEG image, or for the PNG preview of an SVG image whose content the core does not keep, and the tool `add_asset` for an SVG image kept as a vector. An image is the user's material, not a verified fact. The page shows the answers and the new revision; the user resolves a comment or reopens it with a reply. When the user resolved a request before it reached the agent, `finished.unsent_resolved` names the comment, and the agent asks whether the user still wants that change. A comment is the user's request, not a verified fact: a request for a number or a source that the material lacks gets a question, not an invented value. The mode cannot be switched from the prompt, because it opens a local port. Comments are not part of the PPTX; with `--output-dir` they are also written to `aislide-review/<deck_id>.json` there, and their images to `aislide-review/<deck_id>/`. The [API contract](../api.md#review-mode-experimental) has the fields, the limits and the security model.
 
 Calls that do not depend on each other can be sent together: calls for different decks, catalog and guide lookups, and validations of separate inputs. The server runs their core requests side by side, as many as `--core-concurrency` says: `auto` (the default) is half of the processors and four at most, an integer from 1 to 8 sets the number, and `1` runs one request at a time. Calls for one deck keep their order. [Build profile and measured speed](../implementation.md#build-profile-and-measured-speed) has the timings and the memory measured on one machine.
 
@@ -348,7 +348,7 @@ The SDK equivalents are `client.bestPracticeProfiles()`, `client.bestPracticeGui
 
 単位はスライド px、`padding:null` は従来の既定値へ戻す指定です。外枠・文字サイズ・rich runs を保ったまま内側を設定し、正の本文領域が必要です。16 / 12 は架空例の値であり、全フォント・全レイアウトに適した推奨値ではありません。適用後に本文のはみ出し、代替フォント、欠落グリフ、改行、タイトルやフッターとの干渉を `measure_layout`、preflight、プレビューで確認します。内側余白と別要素との間隔は別々に確認してください。
 
-`get_tool_schema({name:"apply_operations",only:["set_rich_text"]})` で `set_rich_text` が公開されている場合だけ、`slide_id`、`id`、`paragraphs` を持つ操作で段落・runs を入力します。core がそこから正規テキストを導出するため、平文と rich text を独立に手書きして不一致を作りません。動的な日付・ページ番号等は専用のフィールド操作で編集し、通常本文へ平坦化しません。未公開ならその操作を推測して呼ばず、対応済みの編集経路と制限を説明します。
+`get_tool_schema({name:"apply_operations",only:["set_rich_text"]})` で引数を確認し、`slide_id`、`id`、`paragraphs` を持つ操作 `set_rich_text` で段落・runs を入力します。core がそこから正規テキストを導出するため、平文と rich text を独立に手書きして不一致を作りません。動的な日付・ページ番号等は専用のフィールド操作で編集し、通常本文へ平坦化しません。未公開ならその操作を推測して呼ばず、対応済みの編集経路と制限を説明します。
 
 ### 原図の一括登録
 
@@ -577,7 +577,6 @@ takes only `{slide_id,id,spec:GraphSpec}`: it preserves the existing PartLayout
 and rejects a supplied `layout` field. Set final placement with `spec.layout`
 for parts or top-level batch `layout` for graphs before insertion, allowing
 the fitter to handle text rather than blindly scaling a finished group.
-The individual legacy MCP part/graph tools remain compatible.
 
 Matrix and contrast presets share `data.kind:"matrix"` and optional
 `corner_label`, for example `"Criterion"`. It defaults to empty and accepts
@@ -726,7 +725,7 @@ guarantee, and `check_accessibility` and preflight remain separate checks.
 
 ### Regeneration Feedback
 
-`set_accessibility` uses at least 65 seconds, with larger documents receiving
+A batch with `set_accessibility` uses at least 65 seconds, with larger documents receiving
 the size-aware budget below. Ordinary small requests retain 20 seconds;
 document-scale writes and read-only work receive finite additional time.
 Progress is opt-in through an MCP progress token:
@@ -735,10 +734,10 @@ percentage or document content, and stops on completion or cancellation.
 Use a client deadline longer than the core budget; progress does not override
 a client's hard total timeout. This is not a measured speed improvement.
 
-Create the target first, then call `set_accessibility` with its slide/element
-IDs and current revision. `set_accessibility` is also an `apply_operations` variant (see the
-batch contract), and an icon or image of a part definition can declare `decorative`
-inline ([Accessibility Of Managed Parts](#accessibility-of-managed-parts)); a separate call has its own Undo.
+Create the target first, then send `set_accessibility` with its slide/element
+IDs in `apply_operations`, in the same batch behind the target or in a later one, which has its
+own Undo. An icon or image of a part definition can declare `decorative`
+inline ([Accessibility Of Managed Parts](#accessibility-of-managed-parts)).
 A picture that is marked as a decoration and then gets an alternative text, in
 whatever way, is a decoration no longer, because screen readers and the PDF would
 leave the text out. The mark stays only where `set_accessibility` sets
@@ -929,28 +928,29 @@ Read `get_document` on that handle to verify both metadata entries and their
 layouts survived, and read
 `get_graph({deck_id:"<REOPENED_DECK_ID>",slide_id:"request-path",id:"flow"})`
 to verify its spec and `stale:false`. Stop on unexpected stale metadata or
-missing IDs; do not reconstruct unmanaged groups automatically. Then submit
-this compatible individual `update_part` call with the reopened revision and
-the retained part's slide ID. It takes a complete spec, not a patch, and
-accepts a revision guard only; use batch `update_part` in `apply_operations`
-when both revision and hash guards are needed.
+missing IDs; do not reconstruct unmanaged groups automatically. Then send
+`update_part` with the reopened revision and hash and the retained part's
+slide ID. It takes a complete spec, not a patch.
 
 ```json
 {
-  "name":"update_part",
+  "name":"apply_operations",
   "arguments": {
     "deck_id":"<REOPENED_DECK_ID>",
     "expected_revision":"<REOPENED_CURRENT_REVISION_INTEGER>",
-    "slide_id":"<REOPENED_COMPARISON_SLIDE_ID>", "id":"comparison",
-    "spec": {
-      "version":1, "preset":"matrix/labeled", "title":"Synthetic comparison revised",
-      "layout":{"x":64,"y":144,"width":1152,"height":512,"show_title":true},
-      "data": {
-        "kind":"matrix", "corner_label":"Criterion",
-        "rows":["Input","Output"], "columns":["Option A","Option B"],
-        "cells":[["Sample A","Sample B"],["Revised A","Draft B"]]
+    "expected_hash":"<REOPENED_CURRENT_HASH>",
+    "operations": [{
+      "op":"update_part", "slide_id":"<REOPENED_COMPARISON_SLIDE_ID>", "id":"comparison",
+      "spec": {
+        "version":1, "preset":"matrix/labeled", "title":"Synthetic comparison revised",
+        "layout":{"x":64,"y":144,"width":1152,"height":512,"show_title":true},
+        "data": {
+          "kind":"matrix", "corner_label":"Criterion",
+          "rows":["Input","Output"], "columns":["Option A","Option B"],
+          "cells":[["Sample A","Sample B"],["Revised A","Draft B"]]
+        }
       }
-    }
+    }]
   }
 }
 ```
@@ -978,9 +978,10 @@ preview receives at least 60 + 5*(page count - 1), up to 95 seconds for eight
 pages. Before/after revision previews and delivery preparation receive at
 least 120 seconds. The base is the maximum of these applicable budgets. See the
 [API timeout contract](../api.md#managed-timeouts-and-progress).
-For N top-level managed add/update part/graph entries in `apply_operations`,
-the budget is `min(300, max(base, 60 + N * 5))` seconds. Individual core
-insert/update part/graph and `apply_graph` count as one. With the ordinary
+For N top-level add/update part/graph and `set_accessibility` entries in
+`apply_operations`, the budget is `min(300, max(base, 60 + N * 5))` seconds.
+Individual core insert/update part/graph, `apply_graph` and
+`set_accessibility` count as one. With the ordinary
 base, 1 / 21 / 128 managed entries receive 65 / 165 / 300 seconds; non-managed
 requests keep the base and existing AI operations keep 310 seconds. These
 are limits, not latency guarantees, unlimited execution or retry loops.

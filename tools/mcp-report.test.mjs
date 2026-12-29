@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { contrastRatio } from '../packages/client/index.mjs';
+import { edit } from './testing/edits.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
@@ -275,15 +276,13 @@ test('the entries of a list have ids in the report and in the part, and keep the
     // A part that somebody adds by hand has ids as well. No other entry gets one that is used up.
     const list = (items) => ({ version: 1, preset: 'list/agenda', title: 'Steps', data: { kind: 'agenda', items } });
     const own = await call('create_presentation', { title: 'Synthetic steps' });
-    const change = (tool, expected_revision, items) => ({ name: tool, input: { deck_id: own.deck_id, expected_revision, slide_id: 'slide-1', id: 'steps', spec: list(items) } });
-    const send = ({ name, input }) => call(name, input);
+    const change = (op, expected_revision, items, send) => edit(call, op, { deck_id: own.deck_id, expected_revision, slide_id: 'slide-1', id: 'steps', spec: list(items) }, send);
     const ids = async () => (await call('get_document', { deck_id: own.deck_id })).parts[0].spec.data.items.map(({ id }) => id);
-    await send(change('add_part', 0, [item('Ask'), item('Approve')]));
+    await change('add_part', 0, [item('Ask'), item('Approve')]);
     assert.deepEqual(await ids(), ['i1', 'i2']);
-    await send(change('update_part', 1, [item('Order'), item('Ask', { id: 'i1' }), item('Decide', { id: 'i2' })]));
+    await change('update_part', 1, [item('Order'), item('Ask', { id: 'i1' }), item('Decide', { id: 'i2' })]);
     assert.deepEqual(await ids(), ['i3', 'i1', 'i2']);
-    const { name, input } = change('update_part', 2, [item('Order'), item('Ask', { id: 'i9' })]);
-    assert.match(await refused(name, input), /ID_UNKNOWN/);
+    assert.match(await change('update_part', 2, [item('Order'), item('Ask', { id: 'i9' })], refused), /ID_UNKNOWN/);
   });
 });
 
@@ -389,7 +388,7 @@ test('a preset photo goes in by its name, takes no place for assets, and is exch
     assert.notEqual(picturesIn(after.deck.slides[0].elements)[0].base64, shown[0][0].base64);
     assert.deepEqual(after.deck.slides.slice(1), before.deck.slides.slice(1));
 
-    await call('add_picture', { deck_id, expected_revision: changed.revision, slide_id: made.slide_ids[2], id: 'more', asset_id: 'photo:sea', alt: 'A calm sea', frame: { x: 900, y: 400, width: 300, height: 200 }, fit: 'cover' });
+    await edit(call, 'add_picture', { deck_id, expected_revision: changed.revision, slide_id: made.slide_ids[2], id: 'more', asset_id: 'photo:sea', alt: 'A calm sea', frame: { x: 900, y: 400, width: 300, height: 200 }, fit: 'cover' });
     const columns = { version: 1, preset: 'list-horizontal/image-columns', title: 'Places', data: { kind: 'image_columns', items: ['sea', 'road'].map((name) => ({ label: name, ...photo(name, { alt: `The ${name}` }) })) } };
     const part = await call('create_part', { id: 'places', spec: columns });
     assert.equal(picturesIn(part.children ?? part.element.children).length, 2, 'the pictures of a part too');

@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { edit } from './testing/edits.mjs';
 
 const part = (preset, title, data) => ({ version: 1, preset, title, subtitle: '検証用の架空データ・設計案 / 実績や効果保証ではありません', data });
 const items = (entries, center = '') => ({ kind: 'items', center, items: entries.map(([label, detail]) => ({ label, detail })) });
@@ -85,7 +86,7 @@ async function main() {
       assert.equal(restored.deck.slides.length, input.slides.length);
       assert.ok(restored.parts.every((part) => !part.stale));
       const first = restored.parts[0];
-      await call('update_part', { deck_id: reopened.deck_id, expected_revision: restored.revision, slide_id: first.slide_id, id: first.element_id, spec: { ...first.spec, title: '編集確認用の見出し' } });
+      await edit(call, 'update_part', { deck_id: reopened.deck_id, expected_revision: restored.revision, expected_hash: restored.hash, slide_id: first.slide_id, id: first.element_id, spec: { ...first.spec, title: '編集確認用の見出し' } });
       await call('undo', { deck_id: reopened.deck_id });
       await call('export_pptx', { deck_id: reopened.deck_id, filename: `${input.profile_id}-undo.pptx` });
       assert.deepEqual(await readFile(join(directory, `${input.profile_id}-undo.pptx`)), bytes);

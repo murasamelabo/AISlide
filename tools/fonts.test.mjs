@@ -22,9 +22,11 @@ test('phase5 MCP accepts full CJK font bytes without raising the image schema an
   try {
     await client.connect(transport);
     const tools = (await client.listTools()).tools;
-    const base64Limit = (name) => { const schema = tools.find(tool => tool.name === name).inputSchema; const property = schema.properties.base64; return (property.$ref ? schema.$defs[property.$ref.split('/').pop()] : property).maxLength; };
-    assert.equal(base64Limit('inspect_font'), 16777216);
-    assert.equal(base64Limit('add_picture'), 1398104);
+    const schemaOf = name => tools.find(tool => tool.name === name).inputSchema;
+    const base64Limit = (schema, { properties: { base64 } } = schema) => (base64.$ref ? schema.$defs[base64.$ref.split('/').pop()] : base64).maxLength;
+    assert.equal(base64Limit(schemaOf('inspect_font')), 16777216);
+    const batch = schemaOf('apply_operations');
+    assert.equal(base64Limit(batch, batch.properties.operations.items.oneOf.find(({ properties }) => properties.op.const === 'add_picture')), 1398104);
     const base64 = readFileSync(cjkPath).toString('base64');
     assert.equal((await call('inspect_font', { base64 })).family, 'Noto Sans JP');
     const { deck_id } = await call('create_presentation', { title: 'Japanese MCP', capacity_profile: 'large' });

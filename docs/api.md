@@ -876,8 +876,8 @@ use their existing `CellStyle.padding`, not `text_format.padding`.
 
 `set_rich_text` accepts only `slide_id`, `id` and `paragraphs`; core derives
 the canonical plain text. Empty paragraphs clear the body. Frame, padding and
-base style are retained; editing detaches inheritance. Dynamic fields require
-the dedicated field APIs. Existing raw `Element` inputs still require exact
+base style are retained; editing detaches inheritance. A text with
+dynamic fields is refused: `refresh_fields` and `set_design_field` change those. Existing raw `Element` inputs still require exact
 agreement between plain text and rich runs; validation is not weakened.
 
 ### Typed Authoring Batches
@@ -1193,7 +1193,7 @@ Every operation has `op` and `slide_id`, plus the following fields:
 | `update_part` | `id`, `spec: PartSpec` | Replace a current managed part's specification and rendering atomically; an unchanged specification changes nothing, a new `layout` gives the part another size, and stale metadata rejects |
 | `add_graph` | `id`, `spec: GraphSpec`, optional `layout: PartLayout \| null` | Insert a managed `diagram/custom` part with the requested placement; a visible title band (`layout.show_title` and `GraphSpec.show_title` both true) needs a nonempty `spec.title` |
 | `update_graph` | `id`, `spec: GraphSpec` | Regenerate a current managed graph, preserving its existing `PartLayout`; a `layout` field is not accepted, and a blank title cannot newly introduce an empty band |
-| `set_frame` | `id`, `frame` | Set geometry without changing font or stroke sizes. A managed part that only moves stays current; for another size call `update_part` with a new `layout` |
+| `set_frame` | `id`, `frame` | Set geometry without changing font or stroke sizes. A managed part that only moves stays current; for another size send `update_part` with a new `layout` |
 | `set_text_style` | `ids`, `style` | Overlay a nonempty partial `RunStyle` on 1-128 distinct text/shape targets, their defaults and existing runs; retain unspecified run and paragraph attributes |
 | `set_surface` | `ids`, `surface` | Overlay supplied fill/outline/opacity/gradient on 1-128 rect/shape/polygon targets without changing rich text; outlines require shape/polygon |
 | `set_effects` | `ids`, `effects` | Overlay supplied shadow/glow/soft-edge/reflection on 1-128 visual targets without changing rich text |
@@ -1238,8 +1238,7 @@ chart/`chartEx` conversion are rejected rather than dropped.
 a target. The transaction result carries `removed:[{slide_id,requested,cascaded}]`,
 one entry per operation and omitted when nothing was removed: `requested` repeats
 the IDs supplied and `cascaded` lists every other removed ID in document order.
-SDK `session.removedElements` and the MCP `apply_operations` and `remove_elements`
-responses expose it as `removedElements:{revision,hash,status,removed}`. Status
+SDK `session.removedElements` and the answer of MCP `apply_operations` expose it as `removedElements:{revision,hash,status,removed}`. Status
 is `complete` or `unavailable`; later accepted edits and Undo/Redo clear the
 snapshot. Undo restores the whole batch, including the cascaded elements.
 
@@ -1430,21 +1429,22 @@ late-cancellation and bounded-history rules apply. `setFrames` sends one batch
 of `set_frame` operations, not separate requests.
 
 MCP `apply_operations` substitutes `deck_id` for `document` and requires
-`expected_revision`, `expected_hash` and `operations`. Non-managed convenience
-tools use the operation names above, plus `set_frames` with `frames:[{id,frame}]`;
-their `expected_hash` is optional and their revision is required, except that
-`add_picture` retains optional revision for legacy callers. Supply both guards
-for stale-edit protection. Complete elements are preferred over inserting
+`expected_revision`, `expected_hash` and `operations`. It is the only MCP way to
+these operations: none of them is a tool of its own ([Removed Tools](#removed-tools)).
+Its answer has `{deck_id,revision,hash,can_undo}`, for each slide that
+`compose_slide` made the IDs of its elements, which the core gives
+(`composed:[{slide_id,element_ids}]`), and what the core said about the edit
+(`renderWarnings`, `graphDiagnostics`, `removedElements`, `droppedReview`, `charts`).
+Complete elements are preferred over inserting
 factory defaults and patching every field. Batch first, then preview/preflight
 explicitly selected pages.
 
 `add_picture` accepts `fit:"contain" | "cover" | "stretch"`. Omitted `fit` keeps the previous stretch behavior. Contain centers the cropped source within the requested frame and may reduce its final width or height. Cover retains the frame and adds centered cropping within the already-visible source region. Without a frame, fitting uses the normal picture factory frame. Crop, geometry, byte, native-preservation and Undo validation still apply. Source pixels are never resized or rewritten. Core `inspect_raster({base64,mime_type})` exposes the existing bounded decoder's pixel dimensions, SHA-256 and byte length without rendering or document mutation.
 
-The same batch also accepts `update_notes{slide_id,notes}`, `set_table_headers{slide_id,element_id,policy}`, and `set_accessibility{slide_id,element_id,metadata}`. These use the dedicated review operations' validation. Place each metadata operation after its target exists, including later in a batch that inserts that target. Notes are limited to 8000 Unicode scalars; incompatible existing rich notes fail rather than being flattened. `metadata` is a typed accessibility object or explicit `null`. Table policies remain `unknown`, `none`, `first_row`, `first_column`, or `both`. Invalid targets, native loss, capacity violations and stale guards reject the whole batch; changed batches have one Undo and unchanged batches have none. The existing individual APIs remain supported.
+The same batch also accepts `update_notes{slide_id,notes}`, `set_table_headers{slide_id,element_id,policy}`, and `set_accessibility{slide_id,element_id,metadata}`. These use the validation of the dedicated core review operations. Place each metadata operation after its target exists, including later in a batch that inserts that target. Notes are limited to 8000 Unicode scalars; incompatible existing rich notes fail rather than being flattened. `metadata` is a typed accessibility object or explicit `null`. Table policies remain `unknown`, `none`, `first_row`, `first_column`, or `both`. Invalid targets, native loss, capacity violations and stale guards reject the whole batch; changed batches have one Undo and unchanged batches have none.
 
-For reusable parts/graphs, prefer managed `add_part` / `add_graph` in this
-batch over separate per-item calls. Existing individual MCP `add_part`,
-`update_part`, `add_graph` and `update_graph` remain compatible. SDK callers
+For reusable parts/graphs, prefer managed `add_part` / `add_graph` to unmanaged
+groups, with several of them in one batch. SDK callers
 use the existing `session.applyOperations`; no new batch method is needed.
 The existing SDK `AuthoringOperation` union includes these members (shown as
 a documentation-local subset, not a new SDK export):
@@ -1490,10 +1490,10 @@ execution; timeout messages separately report measured elapsed time,
 including serialization and process-exit delay. Read-only timeouts report
 interrupted reads rather than an uncommitted edit.
 For `apply_operations`, N counts only top-level
-`add_part`, `update_part`, `add_graph` and `update_graph` entries, not graph
-nodes or child elements. Valid batches contain at most 128 operations.
-Individual core `insert_part`, `update_part`, `insert_graph`, `update_graph`
-and `apply_graph` count as N=1.
+`add_part`, `update_part`, `add_graph`, `update_graph` and `set_accessibility`
+entries, not graph nodes or child elements. Valid batches contain at most 128
+operations. Individual core `insert_part`, `update_part`, `insert_graph`,
+`update_graph`, `apply_graph` and `set_accessibility` count as N=1.
 
 For N>0, the timeout in seconds is `min(300, max(base, 60 + N * 5))`.
 For N=0 it remains the base. With the ordinary 20-second base, one managed
@@ -2099,7 +2099,7 @@ MCP keeps what it proposed, so that later calls name it by ID instead of sending
 
 The mode is off by default. `--proposal-mode on` at startup or `set_proposal_mode({mode:"on"})` turns it on for the server process; the choice is not saved. While the mode is on:
 
-- `propose_presentation`, `accept_proposal` and `set_proposal_mode` join the initial tool list: fourteen tools and about 50.6KB of serialized JSON instead of eleven and about 40.5KB. `set_proposal_mode` and `accept_proposal` are not marked read-only (`readOnlyHint:false`), because they change what the tools that start a deck accept: a client that asks before it runs a tool which changes state asks for them. A server started with the flag also says in its initialization instructions to propose first; a switch from the prompt returns that instruction in the tool result, because the instructions are fixed at initialization.
+- `propose_presentation`, `accept_proposal` and `set_proposal_mode` join the initial tool list: fourteen tools and about 50.7KB of serialized JSON instead of eleven and about 40.6KB. `set_proposal_mode` and `accept_proposal` are not marked read-only (`readOnlyHint:false`), because they change what the tools that start a deck accept: a client that asks before it runs a tool which changes state asks for them. A server started with the flag also says in its initialization instructions to propose first; a switch from the prompt returns that instruction in the tool result, because the instructions are fixed at initialization.
 - The tools that start a new deck require `plan_id`: `create_presentation`, `create_guided_presentation`, `compile_report`, `generate_report`, `compile_data_report` and `import_template`. Without it they answer with the steps to take and with how the user can turn the mode off. `compile_report` with `deck_id` changes a deck that exists and needs none. The requirement is that a plan exists: these tools do not check that what they build follows it.
 - Opening a file, recovery and every edit of an existing deck are unchanged.
 
@@ -2111,7 +2111,7 @@ The server keeps the 16 proposals made last and the 16 plans accepted last in me
 
 Review mode shows a deck to the user on a page of this machine, each slide as the core renders it, and collects the user's comments for the assistant: on an element, on a point, on a whole slide or on the whole deck. The assistant reads them, edits the deck with the usual tools and answers each comment; the page follows the edits by itself. A request can carry up to three part presets of `part_catalog`, which the user picks from sample pictures, and the assistant can answer a request for candidates with presets and the reason each fits. The first request of a comment can also carry up to three images that the user attaches, as a reference or as material; the assistant sees them with the request and can register them as assets. When the user wants no more changes, Finish review on the page tells the assistant so. It is an experiment of the MCP server: the page renders through the core's `preview_presentation`, and the comments never enter the presentation. Nothing in it calls a model. A comment is the user's request, not a verified fact, and the assistant's answer is its own statement, which nothing checks.
 
-The mode is off by default and is set at startup only: with `--review-mode on`, the first `open_review` starts the page server. There is no switch from the prompt, because the mode opens a local port, which is the operator's decision. With the mode on, the six tools below join the initial tool list: seventeen tools and about 48.8KB of serialized JSON instead of eleven and about 40.5KB, or twenty and about 58.8KB together with proposal mode. The initialization instructions then say when to open the review and which tool reads the comments, and `aislide://authoring/workflow` and `aislide://authoring/proposal-workflow` add the review to their steps. Without the flag the tools do not exist, and `discover_tools` does not list them.
+The mode is off by default and is set at startup only: with `--review-mode on`, the first `open_review` starts the page server. There is no switch from the prompt, because the mode opens a local port, which is the operator's decision. With the mode on, the six tools below join the initial tool list: seventeen tools and about 49.0KB of serialized JSON instead of eleven and about 40.6KB, or twenty and about 59.1KB together with proposal mode. The initialization instructions then say when to open the review and which tool reads the comments, and `aislide://authoring/workflow` and `aislide://authoring/proposal-workflow` add the review to their steps. Without the flag the tools do not exist, and `discover_tools` does not list them.
 
 | MCP tool | Inputs | Result |
 | --- | --- | --- |
@@ -2179,7 +2179,7 @@ The page takes PNG, JPEG, WebP, GIF and SVG images, which it tells apart by what
 
 `POST /api/decks/<deck_id>/files` with `{path}` returns the bytes of an image file whose path the user wrote, with its type, for the page to convert as it does a dropped file. The path is a full path on this machine, from the drive on Windows, of at most 1024 characters; quotes around it are dropped. The server reads no network share (`\\server\share\...`, `//server/...` or a drive mapped to one, 403). It follows each link on the way itself, once it has read where the link leads, so that a link to a network share is refused before the system connects to the share, as the system would to follow the link (403). A path through more than 32 links is refused, as links that lead to each other would never end (400). The server reads the file that it checked: when a link has taken the place of a folder on the way, or of the file, meanwhile, it stops (400). It reads a file only when its content is a PNG, JPEG, GIF, WebP or SVG image, whatever its name (415), of at most 20 MB, or 256 KiB for SVG (413), and answers a missing file with 404. Each refusal has the code `file_unreadable`. Like every call of the page, this one needs the token of the review URL and no other key: whoever holds the URL, the user and the assistant that gave it to them, can have the server read an image file anywhere on this machine, outside the folders of `--asset-dir` that bound `register_asset`.
 
-The read that marks a comment seen, by `list_review_comments` or `wait_for_review`, shows the images of its first request while the assistant has not answered the comment: after the JSON text, an MCP `image` block per image, PNG or JPEG, with an SVG image as its preview. `images` names them in that order, each `{attachment_id,comment_id,name,mime_type,width,height,source_mime_type?}`, where `source_mime_type` names an SVG image. A response that holds images stays within 4 MiB, the text included, with the entries of `images` and their copy in `structuredContent` when the response has one: the images that do not fit are named in `attachments_not_shown`, and `next_action` says to see them with `get_review_attachments`, which shows images of requests again in the same way. An edit of the request makes it unseen, and the next read shows its images again; so does a reply that reopens a comment that the assistant has not answered, such as one that the user resolved before the assistant read it. Once the assistant has answered a comment, it saw the images with the request, and a read does not show them again. `register_review_attachments` registers images as assets, each with `place_with`, the tool that places it: a PNG or JPEG image as uploaded, with the width and height that the core reads from it, at most 4096 pixels, for `add_picture`, which takes PNG and JPEG only; an SVG image as SVG for `add_asset`, which keeps it as a vector with a PNG fallback, when the core takes its content as `create_asset` does; and otherwise, as for an SVG image with elements that the core does not keep, or one that it does not read as XML, such as one that declares a document type (`<!DOCTYPE svg ...>`, which drawing programs often write), its PNG preview for `add_picture`, with `source_mime_type` naming the SVG image. Another failure of the core, such as a cancellation, registers nothing. They count toward the limits of the asset registry, 32 assets and 64 MiB, and an image registered twice gives the same asset; the tool does not place them. An image is the user's material or reference, not a verified fact: nothing checks what it shows or whether it may be used.
+The read that marks a comment seen, by `list_review_comments` or `wait_for_review`, shows the images of its first request while the assistant has not answered the comment: after the JSON text, an MCP `image` block per image, PNG or JPEG, with an SVG image as its preview. `images` names them in that order, each `{attachment_id,comment_id,name,mime_type,width,height,source_mime_type?}`, where `source_mime_type` names an SVG image. A response that holds images stays within 4 MiB, the text included, with the entries of `images` and their copy in `structuredContent` when the response has one: the images that do not fit are named in `attachments_not_shown`, and `next_action` says to see them with `get_review_attachments`, which shows images of requests again in the same way. An edit of the request makes it unseen, and the next read shows its images again; so does a reply that reopens a comment that the assistant has not answered, such as one that the user resolved before the assistant read it. Once the assistant has answered a comment, it saw the images with the request, and a read does not show them again. `register_review_attachments` registers images as assets, each with `place_with`, the call that places it: a PNG or JPEG image as uploaded, with the width and height that the core reads from it, at most 4096 pixels, for the operation `add_picture` (`apply_operations: add_picture`), which takes PNG and JPEG only; an SVG image as SVG for the tool `add_asset`, which keeps it as a vector with a PNG fallback, when the core takes its content as `create_asset` does; and otherwise, as for an SVG image with elements that the core does not keep, or one that it does not read as XML, such as one that declares a document type (`<!DOCTYPE svg ...>`, which drawing programs often write), its PNG preview for `add_picture`, with `source_mime_type` naming the SVG image. Another failure of the core, such as a cancellation, registers nothing. They count toward the limits of the asset registry, 32 assets and 64 MiB, and an image registered twice gives the same asset; the tool does not place them. An image is the user's material or reference, not a verified fact: nothing checks what it shows or whether it may be used.
 
 The server keeps the images of a review in its process, at most 128 MiB, and refuses an upload beyond that with 413 and the code `attachments_full`. With `--output-dir`, it writes each image that a comment holds to `aislide-review/<deck_id>/`, beside the comment file, as `<id>.png`, `<id>.jpg` or `<id>.svg` with `<id>.preview.png`, and deletes the files with the image; the comment file names the images of each request. The files stay when the deck is closed. `save_error` reports a write or a deletion that failed: the server tries it again at the next change of the comments or of their images, and the error stays until no file is left to write or delete.
 
@@ -2297,14 +2297,14 @@ messages of a sequence, follows only the definition, and a drawing keeps its
 description after `detach_part`. A description that a
 client writes or changes is the user's: a
 `transaction` (SDK `transact` and `replaceDeck`, MCP `replace_deck` and
-`apply_transaction`), `set_accessibility` and its `apply_operations` variant
+`apply_transaction`) and `set_accessibility`, alone in the core and the SDK or in a batch,
 keep `generated` only on a description that they leave exactly as it was, at
 the same element of the same slide. A deck read with MCP `get_deck` therefore
 goes back through `replace_deck` unchanged, while a changed title, description
 or `decorative` drops the mark, so `update_part` keeps the user's text; a
 client cannot mark its own text as generated. This holds for a description
 written back to the core's text, too: once a client has changed a description,
-`update_part` does not tell it by its text. MCP `set_accessibility` does not
+`update_part` does not tell it by its text. The operation `set_accessibility` does not
 accept `generated`, and Undo restores the mark.
 The mark is not saved in the PPTX. `open_presentation` (SDK `openPresentation`,
 MCP `open_pptx`) gives it back to each description of a group
@@ -2503,11 +2503,11 @@ When a slide gets another theme, by `apply_design_preset`, `apply_theme`, `updat
 
 An unchanged specification is not drawn again, even where this version would draw it differently from the version that made the part, unless one of its texts has no room in the typefaces of its slide. To have it drawn anew, change the specification, for example its title, and change it back; the document then has two more revisions.
 
-To give a part another size, call `update_part` with a new `layout`. `set_frame` moves a part and keeps it current; a new size makes it stale, and leaves its text as large as it was, so that the text can overflow and stop an export. `resize_canvas` with `scale` makes parts stale too (see [Page Size](#page-size)). `update_part` refuses a stale part with its ID and its slide: undo the edit that changed it, keep the part as it is, or insert a new one.
+To give a part another size, send `update_part` with a new `layout` in `apply_operations`. `set_frame` moves a part and keeps it current; a new size makes it stale, and leaves its text as large as it was, so that the text can overflow and stop an export. `resize_canvas` with `scale` makes parts stale too (see [Page Size](#page-size)). `update_part` refuses a stale part with its ID and its slide: undo the edit that changed it, keep the part as it is, or insert a new one.
 
 The `schema` that `part_catalog` returns publishes the limits that the validators enforce for every preset, as `minLength`/`maxLength` (Unicode scalar values), `minItems`/`maxItems` and `minimum`/`maximum`, so a caller can build an input that passes. Presets share a variant and can narrow its limits (`set/*` takes two or three `groups` where the other group presets take up to six, and the frame limits how many rows or cards fit), so each published range is the widest any preset accepts, and the validation error names the narrower one. Some rules cannot be expressed in the schema and are enforced by the validators only: a list whose length must equal another list's (`values` of each row for `columns`, `cells` for `stages`, the two panels of `comparison_panels`, which the description of `panels` states), the line rules of texts (LF only and at most three lines for most briefing texts, one line for others; the MCP input schema publishes them as a `pattern` as well), uniqueness of IDs, cross-references between IDs, indexes and their order, the frame a preset needs, and the other fields of one record. Part values (`value`, `values`, `plan`, `actual`, `midpoint` and the like) must also be finite and within ±1e15, and the schema publishes that range on each of those fields. Wherever the schema publishes a `minLength` of 1, the validators also reject whitespace-only text, which `minLength` cannot say. Tests probe every published bound against the validators and compare the MCP input schema with the core schema, so a bound that moves in one place and not in the other fails.
 
-SDK: `client.partCatalog()`, `client.createPart({id,spec,theme?,look?})`, `session.addPart(slideId,{id,spec},options?)`, `session.updatePart(slideId,{id,spec},options?)`, `session.detachPart(slideId,{id},options?)`. Session options accept `expectedRevision` and cancellation; detach additionally accepts `expectedHash` through `AuthoringOptions`. Late transport success after cancellation cannot commit. MCP: `part_catalog`, `create_part`, `add_part`, `update_part`, `detach_part`; mutations require `deck_id`, `expected_revision`, `slide_id`, `id` and optional `expected_hash`; add/update also require `spec`. Detach removes only metadata, retaining the native figures, manual edits and source bindings in one undoable transaction, including stale records. Protected native packages reject detach.
+SDK: `client.partCatalog()`, `client.createPart({id,spec,theme?,look?})`, `session.addPart(slideId,{id,spec},options?)`, `session.updatePart(slideId,{id,spec},options?)`, `session.detachPart(slideId,{id},options?)`. Session options accept `expectedRevision` and cancellation; detach additionally accepts `expectedHash` through `AuthoringOptions`. Late transport success after cancellation cannot commit. MCP: the tools `part_catalog`, `create_part` and `detach_part`, which requires `deck_id`, `expected_revision`, `slide_id`, `id` and optional `expected_hash`, and the operations `add_part` and `update_part` of `apply_operations`, with `slide_id`, `id` and `spec`. Detach removes only metadata, retaining the native figures, manual edits and source bindings in one undoable transaction, including stale records. Protected native packages reject detach.
 
 ### Interactive parts (prototype)
 
@@ -2549,7 +2549,7 @@ use `log(1 + value)` so zero is defined; the displayed values remain original
 values and the scale is labeled. Comparison values remain qualitative text.
 Timeline represents ordered stages, not a date axis.
 
-Call `add_part` / `update_part` (or their batch variants) with a new
+Send `add_part` / `update_part` with a new
 `initial_state` to save the chosen default and its native representation in
 one undoable transaction. Metadata and the default survive a single-PPTX
 save/open. Manual native child edits use existing stale-part guards.
@@ -2676,8 +2676,8 @@ prompt-time switch reports its guidance in the tool result instead. No document,
 file or history changes.
 
 For mixed reusable content, prefer [typed managed batches](#typed-authoring-batches)
-through `session.applyOperations` / MCP `apply_operations`. Individual managed
-MCP tools retain their legacy revision-only arguments, not `expected_hash`.
+through `session.applyOperations` / MCP `apply_operations`. The MCP
+tool `apply_graph` takes the revision only, not `expected_hash`.
 Read metadata through MCP `get_document({deck_id})` and its `parts` array;
 there is no registered `get_part` or `get_parts` tool. This full-document read
 can include sources/origin; use `get_graph` for a narrower graph read. Export
@@ -2880,15 +2880,13 @@ When the stored layout shows the band (its `show_title` defaults to true) and
 `GraphSpec.show_title` is true, the graph needs a nonempty `title`: `add_graph`
 rejects a blank one, and `update_graph` cannot introduce one, with the message
 that `add_part` gives. `GraphSpec.show_title:false` and `layout.show_title:false`
-leave no band to reserve. A graph without a layout (core `insert_graph`, which the
-standalone MCP `add_graph` tool calls, takes none) keeps its legacy placement and
-is not checked.
+leave no band to reserve. A graph without a layout (core `insert_graph`, which SDK
+`addGraph` calls, takes none) keeps its legacy placement and is not checked.
 Use `get_document({deck_id})` and its `parts` array to inspect `spec.layout`, since
 `get_graph` returns the graph specification and stale status, not PartLayout.
-Legacy individual graph tools keep their existing payloads without a layout
-argument. Managed graphs count toward the same 128-entry metadata total.
+Managed graphs count toward the same 128-entry metadata total.
 
-SDK: `client.graphCatalog()`, `client.createGraphIcon({base64,mime_type,alt?})`, `client.createGraph({id,spec,theme?})`, `client.transformGraph(spec,operations,{theme?,layout?})`, `session.addGraph(slideId,{id,spec},options?)`, `session.updateGraph(...)`, `session.applyGraph(slideId,{id,operations},options?)`. Options include `expectedRevision` and cancellation. MCP uses `add_graph` for `insert_graph`; other names are unchanged. Mutations require `deck_id`, `expected_revision`, `slide_id`, `id` and payload. `get_graph` takes `deck_id`, `slide_id`, `id` and returns `{deck_id,revision,slide_id,element_id,spec,stale}` without unrelated sources. No new filesystem/network authority is granted.
+SDK: `client.graphCatalog()`, `client.createGraphIcon({base64,mime_type,alt?})`, `client.createGraph({id,spec,theme?})`, `client.transformGraph(spec,operations,{theme?,layout?})`, `session.addGraph(slideId,{id,spec},options?)`, `session.updateGraph(...)`, `session.applyGraph(slideId,{id,operations},options?)`. Options include `expectedRevision` and cancellation. MCP inserts and updates a graph with the operations `add_graph` and `update_graph` of `apply_operations`; other names are unchanged. `apply_graph` requires `deck_id`, `expected_revision`, `slide_id`, `id` and `operations`. `get_graph` takes `deck_id`, `slide_id`, `id` and returns `{deck_id,revision,hash,slide_id,element_id,spec,stale}` without unrelated sources. No new filesystem/network authority is granted.
 
 Catalog SDK methods are `client.architectureIcons(options?)` and `client.architectureIconAssets(ids,options?)`; MCP uses the two read-only core names. `configured` checks consent for this exact catalog, not all assets. Each asset batch rechecks consent and all selected file hashes, PNG magic/dimensions, 1 MiB per-file and 4 MiB raw-batch limits before any return. Strip `id`, `width` and `height` before passing assets to strict `GraphIcon`. Requests accept no paths, URLs or manifests. Only the host may set `AISLIDE_ICON_PACK_ROOT` to an absolute local version directory. Lexically invalid paths and Windows remote/unknown drives reject before filesystem probes; subsequent ancestor/opened-file checks reject symlinks and reparse points. There is no runtime network access or external-relationship fetch. See [setup, rights and concurrent-filesystem limitations](authoring/cloud-icons.md).
 
@@ -3097,7 +3095,7 @@ See the [current support boundaries](support-matrix.md#current-single-file-path)
 
 ### Lightweight Discovery And State
 
-The default `compact` profile initially advertises eleven tools: `discover_tools`, `get_tool_schema`, `list_decks`, `get_deck_summary`, `compile_report`, `create_presentation`, `edit_slides`, `apply_operations`, `preview_presentation`, `finalize_presentation`, and `register_asset`. While [proposal mode](#proposal-mode) is on, `propose_presentation`, `accept_proposal` and `set_proposal_mode` are advertised with them, and while [review mode](#review-mode-experimental) is on, `open_review`, `list_review_comments`, `update_review_comments` and `wait_for_review`. `discover_tools({query?,offset?,limit?})` returns names and concise descriptions; `get_tool_schema({name,only?,complete?})` returns one self-contained JSON Schema, as described below. Profiles control initial tool discovery and `structuredContent` duplication, not authorization or `detail` defaults: the full runtime validator is unchanged, and `--tool-profile full` exposes all tools while keeping `detail:"summary"` as the default when `detail` is omitted across `preview_presentation`, `finalize_presentation`, `part_catalog`, `layout_patterns`, `architecture_icons`, `architecture_icon_assets`, `create_asset`, `create_graph_icon`, and `validate_deck`. (Migration note: previously `--tool-profile full` restored `detail:"full"` when `detail` was omitted; callers that relied on implicit full responses under `--tool-profile full` must now pass `detail:"full"` explicitly.)
+The default `compact` profile initially advertises eleven tools: `discover_tools`, `get_tool_schema`, `list_decks`, `get_deck_summary`, `compile_report`, `create_presentation`, `edit_slides`, `apply_operations`, `preview_presentation`, `finalize_presentation`, and `register_asset`. While [proposal mode](#proposal-mode) is on, `propose_presentation`, `accept_proposal` and `set_proposal_mode` are advertised with them, and while [review mode](#review-mode-experimental) is on, `open_review`, `list_review_comments`, `update_review_comments` and `wait_for_review`. `discover_tools({query?,offset?,limit?})` returns names and concise descriptions, of the tools and of the operations of `apply_operations`, best hits first: a term that is the name, a word of it or the beginning of one, then one that begins a word in the first sentence of the description, then in the rest, then any other. An operation comes as `{operation,tool:"apply_operations",description,show_with}`, where `show_with` is the `get_tool_schema` call for its fields, and a term that is the name of a [removed tool](#removed-tools), or of a tool whose mode is off, as an entry of `unavailable:[{name,use}]`. `get_tool_schema({name,only?,complete?})` returns one self-contained JSON Schema, as described below. Profiles control initial tool discovery and `structuredContent` duplication, not authorization or `detail` defaults: the full runtime validator is unchanged, and `--tool-profile full` exposes all tools while keeping `detail:"summary"` as the default when `detail` is omitted across `preview_presentation`, `finalize_presentation`, `part_catalog`, `layout_patterns`, `architecture_icons`, `architecture_icon_assets`, `create_asset`, `create_graph_icon`, and `validate_deck`. (Migration note: previously `--tool-profile full` restored `detail:"full"` when `detail` was omitted; callers that relied on implicit full responses under `--tool-profile full` must now pass `detail:"full"` explicitly.)
 
 A published schema is short: it shows what most calls need, and names the rest
 together with the call that shows it. The initial batch schema has text, rect, shape
@@ -3109,7 +3107,7 @@ bubble_sizes, …`). Three calls go further:
 | Call | Answer |
 | --- | --- |
 | `get_tool_schema({name})` | The short schema of the tool. It joins the tool list, unless it stands there already |
-| `get_tool_schema({name,only})` | 1-32 names of operations, element types, kinds of data, part presets or such fields, with all their fields: `{name:"apply_operations",only:["table","update_chart"]}` or `{name:"add_part",only:["flow/swimlane"]}`. A tool of the initial list keeps its listed form, so the list does not change |
+| `get_tool_schema({name,only})` | 1-32 names of operations, element types, kinds of data, part presets or such fields, with all their fields: `{name:"apply_operations",only:["table","update_chart"]}` or `{name:"create_part",only:["flow/swimlane"]}`. An operation then has a description that the listed schema leaves out. A tool of the initial list keeps its listed form, so the list does not change |
 | `get_tool_schema({name,complete:true})` | The whole schema, which also takes the place of the short one in the tool list |
 
 What a short schema leaves out is no restriction: a call that the server accepts
@@ -3124,10 +3122,10 @@ schema has to be read before `add_part`.
 A definition stands where it is used, or once in local `$defs` where a reference is
 shorter; schemas are generated lazily and cached. No cross-tool schema registry is
 assumed. The official SDK still validates calls against the original Zod schema. The
-initial list of eleven tools is about 40.5KB, and a test keeps it under 40KiB; the
-list of `--tool-profile full` is about 1.31MB. The initial batch schema is about 17KB,
-2 to 22KB with one or two names in `only` (the longest is `compose_slide`), and about
-100KB complete; that of `add_part` is 3 to 5KB with one preset and 52KB complete. These
+initial list of eleven tools is about 40.6KB, and a test keeps it under 40KiB; the
+list of `--tool-profile full` is about 1.06MB. The initial batch schema is about 17KB,
+1 to 25KB with one name in `only` (the longest is `compose_slide`), and about
+110KB complete; that of `create_part` is 3 to 5KB with one preset and 52KB complete. These
 are serialized JSON bytes, not token counts or an end-to-end timing guarantee.
 
 `undo` and `redo` answer with `{deck_id,revision,hash,can_undo,can_redo}`: the state that the next edit starts from, as after every other edit, and whether there is another step to take. With the full tool profile, too, an edit whose answer names the revision names the hash.
@@ -3143,6 +3141,37 @@ Compact successful mutation replies include current revision/hash and Undo/Redo 
 `part_catalog` returns 12 entries without examples/schema by default in every profile; `preset_id` returns one example and `data_schema`, the JSON Schema of the `data` that this kind of part takes. `architecture_icons` defaults to 20 metadata entries and supports a provider filter. Both accept `query`, `offset`, `limit`, and `detail:"full"`. Unfiltered `detail:"full"` (including when `query` is omitted or whitespace-only) returns the complete catalog (`part_catalog` includes all examples and `schema`, while filtered `part_catalog` with `detail:"full"` returns matched examples without `schema`). `discover_tools`, `part_catalog`, `layout_patterns`, and `architecture_icons` split `query` on whitespace and match items containing all terms as case-insensitive substrings in any order. When a nonempty `query` matches zero items, the response includes `match_mode:"all_terms"`, `terms`, `unmatched_terms`, and up to five `partial_matches:[{id,name,matched_terms}]` ordered by matched-term count descending and then candidate order (original catalog order, or `part_preset` ranking order when `layout_patterns` is called with `part_preset`). Generated `create_asset`, `create_graph_icon`, and `architecture_icon_assets` (up to 32 distinct icon IDs by default) results use reusable asset IDs by default; `detail:"full"` preserves the original byte-bearing results and up to 60 distinct icon IDs. Core and SDK contracts are unchanged.
 
 `validate_deck({deck_id,detail?})` returns `structurally_valid`, the slide count and warnings in every profile. The validated deck is the one the session already holds, so it is returned only with `detail:"full"`. The core `validate` operation is unchanged and still returns the canonical deck. For a 12-slide report deck the MCP response is about 163 bytes instead of about 21.9KB. The call checks structure and geometry only and does not prove Office visual parity or text fit.
+
+### Removed Tools
+
+These names were MCP tools and are none any more. A call of one changes nothing and answers with the call that does its work now, whatever its arguments are; `get_tool_schema` and `discover_tools` give the same answer. The operations take the fields that the tools took, beside `deck_id`, `expected_revision` and `expected_hash`, which every edit, `get_deck_summary`, `list_decks` and `get_graph` give as `revision` and `hash`. When their mode is off, the tools of [review mode](#review-mode-experimental) say how to start the server, and `layout_patterns` how to switch it on.
+
+| Former tool | Now |
+| --- | --- |
+| `add_elements` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"add_elements","slide_id":"s2","elements":[{"type":"rect","id":"box","x":72,"y":120,"width":500,"height":80,"fill":"@accent1"}]}]})` |
+| `set_frame` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"set_frame","slide_id":"s2","id":"t","frame":{"x":72,"y":120,"width":500,"height":80}}]})` |
+| `set_frames` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"set_frame","slide_id":"s2","id":"t","frame":{"x":72,"y":120,"width":500,"height":80}},{"op":"set_frame","slide_id":"s2","id":"box","frame":{"x":72,"y":120,"width":500,"height":80}}]})` |
+| `set_text_style` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"set_text_style","slide_id":"s2","ids":["t"],"style":{"bold":true}}]})` |
+| `set_surface` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"set_surface","slide_id":"s2","ids":["box"],"surface":{"fill":"@accent1"}}]})` |
+| `set_effects` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"set_effects","slide_id":"s2","ids":["box"],"effects":{"shadow":null}}]})` |
+| `set_text_padding` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"set_text_padding","slide_id":"s2","ids":["box"],"padding":null}]})` |
+| `set_rich_text` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"set_rich_text","slide_id":"s2","id":"t","paragraphs":[{"runs":[{"text":"New words"}]}]}]})` |
+| `compose_slide` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"compose_slide","slide_id":"s2","id":"page","spec":{"title":"The message","pattern":{"id":"focus/full"},"slots":{"primary":{"kind":"part","spec":{"version":1,"preset":"flow/open-steps","title":"Steps","data":{"kind":"open_steps","steps":[{"label":"Ask"},{"label":"Decide"}]}}}}}}]})` |
+| `set_slide_background` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"set_slide_background","slide_id":"s2","color":"@lt2"}]})` |
+| `set_connector` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"set_connector","slide_id":"s2","id":"line","connector":{"color":"@dk1","stroke_width":2,"arrow":true}}]})` |
+| `set_picture_crop` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"set_picture_crop","slide_id":"s2","id":"photo","crop":{"left":0.1}}]})` |
+| `set_hyperlink` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"set_hyperlink","slide_id":"s2","id":"t","link":"https://example.com"}]})` |
+| `set_shape_adjustment` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"set_shape_adjustment","slide_id":"s2","id":"box","adjustment":{"name":"adj","value":10000}}]})` |
+| `add_picture` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"add_picture","slide_id":"s2","id":"photo","asset_id":"photo:meeting","alt":"A meeting","fit":"cover"}]})` |
+| `update_chart` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"update_chart","slide_id":"s2","id":"chart","categories":["Q1","Q2"],"series":[{"name":"Orders","values":[3,5]}]}]})` |
+| `remove_elements` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"remove_elements","slide_id":"s2","ids":["old"]}]})` |
+| `update_notes` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"update_notes","slide_id":"s2","notes":"What to say"}]})` |
+| `set_table_headers` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"set_table_headers","slide_id":"s2","element_id":"table","policy":"first_row"}]})` |
+| `set_accessibility` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"set_accessibility","slide_id":"s2","element_id":"chart","metadata":{"description":"Orders rose from 3 to 5"}}]})` |
+| `add_part` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"add_part","slide_id":"s2","id":"steps","spec":{"version":1,"preset":"flow/open-steps","title":"Steps","data":{"kind":"open_steps","steps":[{"label":"Ask"},{"label":"Decide"}]}}}]})` |
+| `update_part` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"update_part","slide_id":"s2","id":"steps","spec":{"version":1,"preset":"flow/open-steps","title":"Steps","data":{"kind":"open_steps","steps":[{"label":"Ask"},{"label":"Decide"}]}}}]})` |
+| `add_graph` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"add_graph","slide_id":"s2","id":"map","spec":{"version":1,"title":"Request path","nodes":[{"id":"app","label":"App","x":80,"y":200},{"id":"store","label":"Store","x":480,"y":200}],"edges":[{"id":"saves","source":"app","target":"store","label":"saves"}]}}]})` |
+| `update_graph` | `apply_operations({deck_id, expected_revision, expected_hash, operations:[{"op":"update_graph","slide_id":"s2","id":"map","spec":{"version":1,"title":"Request path","nodes":[{"id":"app","label":"App","x":80,"y":200},{"id":"store","label":"Store","x":480,"y":200}],"edges":[{"id":"saves","source":"app","target":"store","label":"saves"}]}}]})` |
 
 ### Icons By Name
 
@@ -3169,7 +3198,7 @@ The server draws the icon as `lucide_icon_assets` does and sends core the pictur
 An unknown name is refused before anything is drawn or changed. One error lists all unknown names of the call, each with its path and up to five near names:
 
 ```text
-/spec/data/cards/0/icon/name: icon "secure-shield" is not in the installed Lucide library; near names: ShieldCheck, Shield, ShieldCog, ShieldHalf, ShieldKeyhole
+/operations/0/spec/data/cards/0/icon/name: icon "secure-shield" is not in the installed Lucide library; near names: ShieldCheck, Shield, ShieldCog, ShieldHalf, ShieldKeyhole
 ```
 
 Fields that take a picture refuse a name: `image` of a step card or an image column, `screenshot_callouts`, the `image` block, `add_picture` and recipe images. `lucide_icon_assets` prepares an icon for them. Names belong to the MCP server; core, the CLI and the SDK take the picture.
@@ -3229,7 +3258,7 @@ Limits: PNG/JPEG 1MiB, SVG 256KiB, PPTX/POTX/THMX 16MiB, TTF/OTF 12MiB, and CSV/
 
 Existing top-level binary inputs accept exactly one of `base64` or `asset_id`; MIME type can be inferred for a handle. `apply_operations` supports handles in `add_picture`, and managed graph/part inputs support `icon:{asset_id,alt?}`. A Lucide icon needs no handle there: give it [by name](#icons-by-name). For example, `open_pptx({asset_id})` reuses registered archive bytes. Expansion is budgeted and passed through strict input validation and the same shared core, retaining type, source protection and font-consent requirements. Existing document-capacity limits can be lower than registry limits. Generated icon handles require no filesystem root; up to 32 icons can be retained per compact catalog-asset call, subject to remaining registry capacity. No URL fetch, imported relationship execution or source overwrite is added.
 
-MCP retains up to eight document and source handles. `ingest_source` returns a source handle; `compile_data_report` consumes it. `get_document` includes revision and sources, while `get_deck` retains the legacy scene-only shape. `apply_transaction` requires a revision. `update_text`, `undo`, `redo`, `add_picture`, `add_diagram`, `measure_layout`, `open_pptx` and `export_pptx` use the shared document/session behavior.
+MCP retains up to eight document and source handles. `ingest_source` returns a source handle; `compile_data_report` consumes it. `get_document` includes revision and sources, while `get_deck` retains the legacy scene-only shape. `apply_transaction` requires a revision. `update_text`, `undo`, `redo`, `add_diagram`, `measure_layout`, `open_pptx` and `export_pptx` use the shared document/session behavior.
 
 One MCP answer carries at most 8 MiB, and no more than the request budget of the capacity profile or, with images, 4 MiB. Clients built on the MCP SDK end the connection when a message is above 10 MiB, which would end the server and lose every open deck. An answer above the limit is replaced by an error that names the tool, the size and the limit and says what to ask for instead, for example `get_document: the answer is 27.3 MiB (28580342 bytes), above the 8.0 MiB (8388608 bytes) that one answer may carry. Nothing was changed and every deck stays open. Call get_document with binary:"omit" …`. A tool that changes the deck has changed it by the time its answer is measured; its error says so and asks to read the current revision before any retry. The error of `ingest_source` names the `source_id` under which the source is kept, so that `close_source` can release it: a deck made from a source of that size could not be saved as PPTX, whose provenance record holds at most 2 MiB. An error can quote what its request held, such as the name of a field that does not exist; an error above 8 MiB is cut to its beginning and states its size. The id of a request goes back with its answer and is never cut: a request whose id is above 1 MiB as JSON is not carried out, and the error that says so (code -32600) has no id.
 

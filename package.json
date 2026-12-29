@@ -11,7 +11,7 @@
     "core:test": "node tools/cargo.mjs test --workspace",
     "test:bridge": "node --test tools/core-client.test.mjs tools/atomic-output.test.mjs",
     "test:capacity": "npm run core:build && npm run build && node --test tools/capacity.test.mjs",
-    "test:mcp": "node --test tools/guided-changes.test.mjs tools/tool-schemas.test.mjs tools/mcp.test.mjs tools/mcp-report.test.mjs tools/mcp-proposal.test.mjs tools/mcp-review.test.mjs tools/mcp-poc.test.mjs tools/mcp-icons.test.mjs tools/references.test.mjs",
+    "test:mcp": "node --test tools/guided-changes.test.mjs tools/tool-schemas.test.mjs tools/removed-tools.test.mjs tools/mcp.test.mjs tools/mcp-report.test.mjs tools/mcp-proposal.test.mjs tools/mcp-review.test.mjs tools/mcp-poc.test.mjs tools/mcp-icons.test.mjs tools/references.test.mjs",
     "test:sdk": "node --test tools/client.test.mjs tools/preset-shapes.test.mjs tools/place-on-page.test.mjs tools/move-limits.test.mjs tools/photo-thumbnails.test.mjs",
     "test:extraction": "node --test tools/extraction.test.mjs",
     "test:generation": "node --test tools/generation.test.mjs",
