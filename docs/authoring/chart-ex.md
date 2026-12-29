@@ -101,12 +101,12 @@ Example chart data, usable in a scene chart element (add its ID and bounds):
 
 ## APIs And Preservation
 
-Core `object_catalog`/`authoring_capabilities` advertise 24 accepted kinds,
-with per-family limits and `office_validated: false`. `create_object` accepts
+Core `object_catalog`, which is the topic `shapes` of MCP `authoring_capabilities`, advertises 24 accepted kinds,
+with per-family limits and `office_validated: false`. Core `create_object` accepts
 `preset: "funnel"` or `"waterfall"` and returns clearly named synthetic data.
 The waterfall factory supplies explicit first/last total indices.
-Scene documents, SDK `createObject`/`addObject`, MCP
-`add_object`/`apply_transaction`, and Studio share core validation.
+Scene documents, SDK `createObject`, MCP `apply_operations`
+and `apply_transaction`, and Studio share core validation.
 The current report chart contract includes `options`; focused tests verify
 that typed statistical/hierarchy options survive compilation. SDK `ChartKind`
 and `ChartOptions` carry the same raw-data contracts. Waterfall still rejects

@@ -4,9 +4,8 @@ Read this when the user wants to decide a new deck together before it is built,
 or when the server reports that proposal mode is on (`set_proposal_mode`, or
 `--proposal-mode on` at startup). Bounded edits of an existing deck skip it.
 While the mode is on, `propose_presentation`, `accept_proposal` and
-`set_proposal_mode` are already listed; find `proposal_guide` and
-`get_presentation_plan` with `discover_tools`. With the mode off, discover all
-five.
+`set_proposal_mode` are already listed; find `get_presentation_plan` with
+`discover_tools`. With the mode off, discover all four.
 
 ## What The Server Does
 
@@ -42,8 +41,8 @@ five.
   `relation` its content has and the number of related `items`: a visual is
   proposed only if it holds that many on one slide. Omit the relation when the
   material does not state one; do not pick one to get a diagram, and do not
-  lower `items` to get a visual. `proposal_guide` lists the 20 relations and
-  the visuals they lead to.
+  lower `items` to get a visual. `propose_presentation` without a brief
+  lists the 20 relations and the visuals they lead to.
 - `quantities:true` only when the measured values are at hand with unit, period
   and denominator; `image:true` only for an approved image. A chart or an
   annotated image is withheld otherwise.
@@ -103,7 +102,7 @@ five.
   refuse it.
 - Text-led pages of the plan are listed in `added_after_creation`: add them
   after guided creation with `edit_slides` and `apply_operations`.
-- Calls that do not depend on each other can go in one turn (`proposal_guide`
+- Calls that do not depend on each other can go in one turn (`preset_photos`
   with `part_catalog`, or the review calls of different decks). Calls for one
   deck stay in order.
 - Keep every `open_items` entry visible as an assumption or an unknown until

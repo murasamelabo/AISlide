@@ -29,8 +29,8 @@ Skills do not connect MCP. Label synthetic data.
 4. Reuse deck regions/styles. On empty slides, operation `compose_slide` takes 1-3 blocks
 	(cards, callout, text, steps, comparison, part, graph; card padding 24px).
 	Native/nonempty slides reject; edit those explicitly. Resolve one
-	`layout_patterns` per slide unless opted out (`set_layout_patterns`); follow
-	`fallback` on `fits:false`. Dense pages only: `component_styles` /
+	`layout_patterns` per slide unless opted out; follow
+	`fallback` on `fits:false`. Dense pages only: `get_design` with
 	`component_profile:"technical_briefing"`.
 5. Icon-led briefings: `references/technical-panels.md`. Icons by name
 	(`{"name":"shield-check"}`): one per concept deck-wide, none for numbers/dates.

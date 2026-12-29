@@ -479,7 +479,7 @@ impl<'a> Adviser<'a> {
 		let ids: Vec<&str> = places.iter().map(|(_, id)| *id).collect();
 		let pages: Vec<usize> = places.iter().map(|(page, _)| *page).collect::<BTreeSet<_>>().into_iter().collect();
 		self.say("BOXES_WITH_EDGE_LINE", &pages, &ids, format!("{} boxes have a strong line along their left or top edge, which draws the eye to the box and not to its words", places.len()),
-			&["Leave the line away: a pale area, a thin frame that is alike on all sides or white space holds the words together (card of design_tokens says how the boxes of this deck look)", "Let compose_slide draw them as cards, which look like the design of the deck", "Keep a line whose color stands for something that the slide names"]);
+			&["Leave the line away: a pale area, a thin frame that is alike on all sides or white space holds the words together (card of get_design says how the boxes of this deck look)", "Let compose_slide draw them as cards, which look like the design of the deck", "Keep a line whose color stands for something that the slide names"]);
 	}
 
 	/// What is about one slide, from what is drawn on it.

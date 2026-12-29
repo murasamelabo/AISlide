@@ -71,7 +71,7 @@ Native edits use the unchanged package-preservation guard; unknown or unsupporte
 
 ## Shared API
 
-Core operations: `import_proofing_dictionary`, `proof_text`, `set_proofing_language`, `copy_format`, `apply_format`, `sample_slide_pixel`. MCP exposes the same names with strict schemas. Mutating tools require `expected_revision`; captures/lookups are read-only. MCP keeps existing output restrictions and creates no files for these operations.
+Core operations: `import_proofing_dictionary`, `proof_text`, `set_proofing_language`, `copy_format`, `apply_format`, `sample_slide_pixel`. MCP has `proof_text`, `copy_format`, `apply_format` and `sample_slide_pixel` with strict schemas: its `proof_text` also takes the content of a dictionary file (`dictionary:{format,content}`), and `apply_operations` sets the language with `set_text_style` (`style:{language}`). Mutating tools require `expected_revision`; captures/lookups are read-only. MCP keeps existing output restrictions and creates no files for these operations.
 
 ```javascript
 const dictionary = await client.importProofingDictionary({

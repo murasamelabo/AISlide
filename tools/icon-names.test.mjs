@@ -270,7 +270,7 @@ test('unknown names come in one error with their places and near names, and noth
     '/operations/0/spec/data/cards/0/icon/name, /operations/0/spec/data/cards/2/icon/name: icon "secure-shield" is not in the installed Lucide library; near names: ShieldCheck, Shield, ShieldCog, ShieldHalf, ShieldKeyhole',
     '/operations/1/spec/nodes/0/icon/name: icon "qqqq" is not in the installed Lucide library; search for one with lucide_icons',
   ].join('\n') });
-  for (const tool of ['layout_graph', 'transform_graph']) await assert.rejects(resolve(tool, { spec: graph({ icon: { name: 'databse' } }) }, signal), /^Error: \/spec\/nodes\/0\/icon\/name: icon "databse" .*near names: Database, /);
+  await assert.rejects(resolve('layout_graph', { spec: graph({ icon: { name: 'databse' } }) }, signal), /^Error: \/spec\/nodes\/0\/icon\/name: icon "databse" .*near names: Database, /);
   assert.deepEqual(drawn, []);
 });
 
@@ -332,7 +332,7 @@ test('icons are drawn side by side as far as the core allows, and an aborted cal
   assert.ok(started <= 3 && running === 0, `${started} icons were started`);
 });
 
-test('layout_graph and transform_graph send a small picture to the core and answer with the names', async () => {
+test('layout_graph sends a small picture to the core and answers with the names', async () => {
   const { resolve, keepNames, drawn } = fixture();
   const prepared = { base64: 'AAAA', mime_type: 'image/png', alt: 'Kept' };
   const spec = { version: 1, title: 'T', nodes: [{ id: 'a', label: 'A', icon: { name: 'cloud', color: '@accent2' } }, { id: 'b', label: 'B', icon: prepared }, { id: 'c', label: 'C', icon: { name: 'database', alt: 'Records' } }] };

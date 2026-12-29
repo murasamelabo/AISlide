@@ -2782,7 +2782,7 @@ fn pr126_a_description_written_back_to_the_core_text_stays_the_users_and_opening
     let mut s2_spec = doc["parts"][1]["spec"].clone();
     s2_spec["data"]["series"][0]["values"] = json!([40, 50, 60]);
 
-    // 1. The user changes both descriptions and then writes the core's text back, without the mark as MCP set_accessibility sends it:
+    // 1. The user changes both descriptions and then writes the core's text back, without the mark, as the MCP operation set_accessibility sends it:
     // set_accessibility for the root, a transaction for the chart. Both are the user's now.
     let changed = transaction(&set(&doc, json!({"title":root["title"],"description":"利用者が書いた説明"})), &json!("利用者が書いたグラフの説明"));
     let reverted = transaction(&set(&changed, unmarked(&root)), &chart["description"]);

@@ -68,7 +68,7 @@ async function main() {
   const records = [];
   try {
     await client.connect(transport);
-    assert.equal((await call('best_practice_profiles')).profiles.length, 4);
+    assert.equal((await call('best_practice_guide')).profiles.length, 4);
     for (const input of guidedExamples()) {
       const guide = await call('best_practice_guide', { profile_id: input.profile_id });
       assert.equal(guide.language, 'en');

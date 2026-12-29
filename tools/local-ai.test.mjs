@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { AislideClient, DocumentSession } from '../packages/client/index.mjs';
 import { requestCore, coreTimeout, coreBinary } from './core-client.mjs';
+import { edit, sdk } from './testing/edits.mjs';
 import { model, verifyModel, setup } from './local-image-model-setup.mjs';
 import { startLocalModel } from './local-model-runtime.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -85,12 +86,12 @@ test('local AI MCP schemas reject unknown paths and share the actual core apply 
   try {
     await client.connect(channel);
     const tools = (await client.listTools()).tools;
-    for (const name of ['text_assist', 'apply_text_assist', 'segmentation_status', 'segment_image']) assert.equal(tools.find(tool => tool.name === name).inputSchema.additionalProperties, false);
-    const status = await call('segmentation_status'); assert.equal(status.remote, false); assert.equal('path' in status, false);
+    for (const name of ['text_assist', 'apply_text_assist', 'segment_image']) assert.equal(tools.find(tool => tool.name === name).inputSchema.additionalProperties, false);
+    const status = (await call('authoring_capabilities', { topic: 'models' })).models.segmentation; assert.equal(status.remote, false); assert.equal('path' in status, false);
     assert.equal((await client.callTool({ name: 'text_assist', arguments: { input: { task: 'proofread', text: 'test', language: 'en', allow_remote: true } } })).isError, true);
     assert.equal((await client.callTool({ name: 'segment_image', arguments: { base64: '', mime_type: 'image/png', path: 'untrusted' } })).isError, true);
     const { deck_id } = await call('create_presentation', { title: 'Synthetic local AI test' });
-    await call('add_object', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'text', kind: 'text' });
+    await edit(call, 'add_elements', { deck_id, expected_revision: 0, slide_id: 'slide-1', elements: [await sdk.createObject({ id: 'text', kind: 'text' })] });
     const before = await call('get_document', { deck_id });
     const expected_text = before.deck.slides[0].elements[0].text;
     const candidate = { text: 'Reviewed synthetic text', source_sha256: createHash('sha256').update(expected_text).digest('hex') };

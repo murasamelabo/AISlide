@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { crc32, deflateSync } from 'node:zlib';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { requestCore } from './core-client.mjs';
 import { guidedExamples } from './guided-demo.mjs';
 import { DRAWN_SLIDE_FIELDS, REVIEW_ATTACHMENTS, REVIEW_LIMITS, REVIEW_PREVIEW, createReviewService, reviewText, slideElements, slideFingerprints, slideGeometry, sniffImage, svgText } from './review-server.mjs';
 import { ROLES, elementPath, isTitled, pointNow, targetOf } from './review/places.mjs';
@@ -705,7 +706,7 @@ test('a slide that shows its page number has another fingerprint and label at an
   // The first slide shows its page number through the slide number field of the design; the second shows none.
   const create = async session => {
     const { deck_id } = await session.call('create_presentation', { title: 'Synthetic numbered deck' });
-    await session.call('update_design', { deck_id, expected_revision: 0, design: await session.call('design_defaults') });
+    await session.call('update_design', { deck_id, expected_revision: 0, design: await requestCore({ op: 'design_defaults' }) });
     const { revision } = await session.call('get_document', { deck_id });
     await session.call('set_design_field', { deck_id, expected_revision: revision, field: { master_id: 'master-1', kind: 'slide_number', reference_date: '2026-09-18' } });
     const document = await session.call('get_document', { deck_id });
@@ -808,7 +809,7 @@ test('the target of a comment is found while the slide shows it, however many el
   // The layout and the master of the slide hold as many elements as the core takes; the slide holds one.
   const create = async session => {
     const { deck_id } = await session.call('create_presentation', { title: 'Synthetic crowded deck' });
-    await session.call('update_design', { deck_id, expected_revision: 0, design: await session.call('design_defaults') });
+    await session.call('update_design', { deck_id, expected_revision: 0, design: await requestCore({ op: 'design_defaults' }) });
     const document = await session.call('get_document', { deck_id });
     const { design, slides: [slide] } = document.deck;
     const layout = design.layouts.find(item => item.id === slide.layout_id) ?? design.layouts[0];

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { edit } from './testing/edits.mjs';
+import { requestCore } from './core-client.mjs';
+import { edit, sdk } from './testing/edits.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
@@ -78,14 +79,15 @@ test('MCP expanded authoring exposes strict APIs, revisions and create-new templ
     for (const name of ['authoring_capabilities', 'search_text', 'replace_text', 'replace_font', 'format_text', 'replace_text_content', 'update_paragraphs', 'edit_selection', 'edit_table', 'edit_image', 'apply_image_edit', 'resize_canvas', 'import_template', 'export_template']) {
       assert.ok(listed.tools.some((tool) => tool.name === name), `missing ${name}`);
     }
-    const capabilities = await call('authoring_capabilities');
-    assert.equal(capabilities.limits.request_bytes, 100663296);
-    assert.equal(capabilities.capacity_profiles.legacy.request_bytes, 4194304);
-    assert.equal(capabilities.charts.filter((chart) => chart.create).length, 24);
+    const { limits, shapes } = await call('authoring_capabilities');
+    assert.equal(limits.request_bytes, 100663296);
+    assert.equal(limits.capacity_profiles.legacy.request_bytes, 4194304);
+    assert.equal(shapes.chart_capabilities.filter((chart) => chart.create).length, 24);
     const { deck_id } = await call('create_presentation', { title: 'Synthetic expanded API' });
     let revision = 0;
     const mutate = async (name, input) => { const result = await call(name, { deck_id, expected_revision: revision, ...input }); revision = result.revision; return result; };
-    await mutate('add_object', { slide_id: 'slide-1', id: 'text', kind: 'text' });
+    const add = async input => { revision = (await edit(call, 'add_elements', { deck_id, expected_revision: revision, slide_id: 'slide-1', elements: [await sdk.createObject(input)] })).revision; };
+    await add({ id: 'text', kind: 'text' });
     await mutate('replace_text_content', { slide_id: 'slide-1', id: 'text', text: 'Alpha Beta' });
     const matches = await call('search_text', { deck_id, options: { query: 'Alpha' } });
     assert.equal(matches.matches.length, 1);
@@ -110,7 +112,7 @@ test('MCP expanded authoring exposes strict APIs, revisions and create-new templ
     const invalidBundle = structuredClone(copied.clipboard); invalidBundle.elements[0].format.paragraphs[0].runs[0].style.invented = true;
     assert.equal((await client.callTool({ name: 'edit_selection', arguments: { deck_id, expected_revision: revision, slide_id: 'slide-1', operation: { op: 'paste', id_prefix: 'invalid', dx: 0, dy: 0 }, clipboard: invalidBundle } })).isError, true);
     assert.equal((await call('get_document', { deck_id })).hash, before.hash);
-    await mutate('add_object', { slide_id: 'slide-1', id: 'table', kind: 'table', rows: 2, columns: 2 });
+    await add({ id: 'table', kind: 'table', rows: 2, columns: 2 });
     await mutate('edit_table', { slide_id: 'slide-1', id: 'table', operations: [{ op: 'set_cell_style', row: 1, column: 1, style: { fill: '00FF00', text_style: { italic: true } } }] });
     await mutate('resize_canvas', { width: 1600, height: 900, mode: 'keep' });
     assert.equal((await call('get_document', { deck_id })).deck.width, 1600);
@@ -133,7 +135,7 @@ test('MCP expanded authoring exposes strict APIs, revisions and create-new templ
     assert.equal(chartDeck.slides[0].elements[chartIndex].kind, 'bubble');
     for (const kind of ['funnel', 'waterfall']) {
       const created = await call('create_presentation', { title: 'Synthetic chartEx' });
-      await call('add_object', { deck_id: created.deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'extended-chart', kind: 'chart', preset: kind });
+      await edit(call, 'add_elements', { deck_id: created.deck_id, expected_revision: 0, slide_id: 'slide-1', elements: [await sdk.createObject({ id: 'extended-chart', kind: 'chart', preset: kind })] });
       const content = (await call('get_document', { deck_id: created.deck_id })).deck.slides[0].elements.find((element) => element.type === 'chart');
       assert.equal(content.kind, kind);
       const copied = await call('edit_selection', { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', operation: { op: 'copy', ids: [content.id], format: 'keep_source_formatting' } });
@@ -180,7 +182,7 @@ test('MCP guided authoring retrieves profiles and creates only evidence-linked d
   const input = { version: 1, profile_id: 'technical-explainer', title: 'Technical briefing', audience: 'Engineering reviewers', purpose: 'Agree the validation order', governing_message: headline, language: 'en', evidence: [{ id: 'design', kind: 'assumption', reference: 'Synthetic architecture proposal for this test', statement: 'Validation before deployment is a proposed control, not a measured outcome.' }], slides: [{ id: 'process', section: 'Validation', headline, sentence_form: 'proposal', pattern_id: 'native-part', question: 'What should we validate?', parent_message: 'governing', transition: 'therefore', parallel_basis: 'boundary', part: { version: 1, preset: 'flow/balanced', title: 'Proposed validation stages', subtitle: 'Synthetic proposal', data: { kind: 'items', items: [{ label: 'Identity', detail: 'Verify the caller' }, { label: 'Data', detail: 'Validate the contract' }, { label: 'Release', detail: 'Check the outcome' }] } }, support: [{ clause: headline, body_paths: ['/data/items'], evidence_ids: ['design'] }], numbers: [] }] };
   try {
     await client.connect(transport);
-    const profiles = await call('best_practice_profiles');
+    const profiles = await call('best_practice_guide');
     assert.equal(profiles.profiles.length, 4);
     const guide = await call('best_practice_guide', { profile_id: 'consulting-decision' });
     assert.equal(guide.patterns.length, 48);
@@ -216,11 +218,11 @@ test('MCP design presets share the native catalog and guarded application', asyn
   const call = async (name, args = {}) => { const response = await client.callTool({ name, arguments: args }); assert.ok(!response.isError, JSON.stringify(response.content)); return JSON.parse(response.content[0].text); };
   try {
     await client.connect(transport);
-    const { presets } = await call('design_presets');
+    const { presets } = await call('get_design');
     assert.equal(presets.length, 7);
     assert.ok(presets.every((preset) => preset.design.theme.fonts.major && preset.design.layouts.length === 21 && preset.design.layouts.every((layout) => layout.name && !('elements' in layout))), 'the list is for choosing, so it leaves out the shapes');
     assert.ok(JSON.stringify(presets).length < 32_768, `${JSON.stringify(presets).length} characters are a lot to read for a choice of seven`);
-    const complete = (await call('design_presets', { preset_id: 'trust' })).presets;
+    const complete = (await call('get_design', { preset_id: 'trust' })).presets;
     assert.deepEqual([complete.length, complete[0].id, complete[0].design.layouts.every((layout) => Array.isArray(layout.elements))], [1, 'trust', true]);
     const { deck_id } = await call('create_presentation', { title: 'Preset fixture' });
     await call('apply_design_preset', { deck_id, expected_revision: 0, preset_id: 'trust' });
@@ -287,7 +289,7 @@ test('MCP graph tools share native editing, revision guards and standalone PPTX'
   const call = async (name, args = {}) => { const response = await client.callTool({ name, arguments: args }); assert.ok(!response.isError, JSON.stringify(response.content)); return JSON.parse(response.content[0].text); };
   try {
     await client.connect(transport);
-    const catalog = await call('graph_catalog');
+    const { presets: [catalog] } = await call('part_catalog', { preset_id: 'diagram/custom' });
     const picture = await call('create_graph_icon', { alt: 'Application icon', mime_type: 'image/svg+xml', base64: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="#007a4d"/></svg>').toString('base64'), detail: 'full' });
     const spec = structuredClone(catalog.examples[2].spec);
     spec.nodes[1].icon = { base64: picture.base64, mime_type: picture.mime_type, alt: picture.alt };
@@ -329,13 +331,13 @@ test('MCP authoring tools insert objects and edit master theme with transactiona
   };
   try {
     await client.connect(transport);
-    const catalog = await call('object_catalog'); assert.equal(catalog.charts.length, 24);
-    const design = await call('design_defaults');
+    assert.equal((await call('authoring_capabilities', { topic: 'shapes' })).shapes.charts.length, 24);
+    const design = await requestCore({ op: 'design_defaults' });
     const created = await call('compile_report', { report: { title: 'Authoring', subtitle: '', period: '', source: 'Synthetic fixture', sections: [{ title: 'Master fixture', layout: 'statement', body: ['Native authoring'], rows: [], metrics: [] }] } });
     const deck_id = created.deck_id;
     await call('update_design', { deck_id, expected_revision: 0, design });
     await call('assign_layout', { deck_id, expected_revision: 1, slide_id: 's1', layout_id: 'title-content' });
-    await call('add_object', { deck_id, expected_revision: 2, slide_id: 's1', id: 'native-shape', kind: 'shape', preset: 'ellipse' });
+    await edit(call, 'add_elements', { deck_id, expected_revision: 2, slide_id: 's1', elements: [await sdk.createObject({ id: 'native-shape', kind: 'shape', preset: 'ellipse' })] });
     await call('update_text', { deck_id, expected_revision: 3, slide_id: 's1', element_id: 'native-shape', text: 'Shape through MCP' });
     const theme = structuredClone(design.theme); theme.colors.accent1 = 'B53055';
     await call('apply_theme', { deck_id, expected_revision: 4, theme });
@@ -381,7 +383,7 @@ test('MCP saves and reopens one source-bound PPTX with native graphics and trans
     await call('undo', { deck_id: result.deck_id });
     assert.equal((await call('get_document', { deck_id: result.deck_id })).deck.slides[0].elements[titleIndex].text, before.deck.slides[0].elements[titleIndex].text);
     await call('redo', { deck_id: result.deck_id });
-    await call('add_diagram', { deck_id: result.deck_id, slide_id: result.slide_ids[11], id: 'mcp-flow', steps: ['Ingest', 'Validate', 'Export'] });
+    await edit(call, 'add_part', { deck_id: result.deck_id, expected_revision: 3, slide_id: result.slide_ids[11], id: 'mcp-flow', spec: { version: 1, preset: 'flow/open-steps', title: 'Flow', data: { kind: 'open_steps', steps: ['Ingest', 'Validate', 'Export'].map(label => ({ label })) } } });
     const parts = await call('part_catalog', { detail: 'full' });
     const spec = parts.presets.find((preset) => preset.id === 'pyramid/balanced').example;
     await edit(call, 'add_part', { deck_id: result.deck_id, expected_revision: 4, slide_id: result.slide_ids[10], id: 'persisted-part', spec });
@@ -393,8 +395,7 @@ test('MCP saves and reopens one source-bound PPTX with native graphics and trans
     const restoredDocument = await call('get_document', { deck_id: restored.deck_id });
     assert.equal(restoredDocument.sources[0].sha256, before.sources[0].sha256);
     assert.equal(restoredDocument.bindings.length, before.bindings.length);
-    assert.equal(restoredDocument.parts[0].spec.preset, 'pyramid/balanced');
-    assert.equal(restoredDocument.parts[0].stale, false);
+    assert.deepEqual(restoredDocument.parts.map(({ element_id, spec, stale }) => [element_id, spec.preset, stale]).sort(), [['mcp-flow', 'flow/open-steps', false], ['persisted-part', 'pyramid/balanced', false]]);
     assert.equal(restoredDocument.deck.slides[0].elements[titleIndex].text, 'Verified MCP edit');
     await call('update_text', { deck_id: restored.deck_id, expected_revision: 0, slide_id: restoredDocument.deck.slides[0].id, element_id: restoredDocument.deck.slides[0].elements[titleIndex].id, text: 'Reopened PPTX edit' });
     await call('undo', { deck_id: restored.deck_id });
@@ -412,7 +413,7 @@ test('phase6 MCP modern threads and masked manual candidates use strict typed op
     await client.connect(transport);
     const tools = (await client.listTools()).tools;
     assert.equal(tools.find(tool => tool.name === 'modern_comment')?.annotations.readOnlyHint, false);
-    assert.equal((await call('authoring_capabilities')).review.modern_powerpoint_threads, true);
+    assert.equal((await call('authoring_capabilities')).limits.review.modern_powerpoint_threads, true);
     const { deck_id } = await call('create_presentation', { title: 'Synthetic Phase 6' });
     const draft = { author_name: 'Local', created: '2026-09-19T10:00:00Z', body: [{ runs: [{ text: 'SENTINEL@example.invalid' }] }] };
     const result = await call('modern_comment', { deck_id, slide_id: 'slide-1', expected_revision: 0, operation: { type: 'create', draft, anchor: { kind: 'unknown' } } });
@@ -435,12 +436,10 @@ test('MCP review schema and local lifecycle preserve native visuals and explicit
   try {
     await client.connect(transport);
     const tools = (await client.listTools()).tools;
-    for (const name of ['format_text_element', 'replace_element_text', 'preflight_presentation', 'get_document']) assert.equal(tools.find((tool) => tool.name === name)?.annotations.readOnlyHint, true);
+    for (const name of ['preflight_presentation', 'get_document']) assert.equal(tools.find((tool) => tool.name === name)?.annotations.readOnlyHint, true);
     for (const name of ['add_comment', 'reply_comment', 'resolve_comment', 'remove_comment', 'refresh_fields', 'apply_operations', 'set_reading_order', 'export_clean_copy', 'apply_transaction']) assert.equal(tools.find((tool) => tool.name === name)?.annotations.readOnlyHint, false);
-    const capabilities = await call('authoring_capabilities');
-    assert.equal(capabilities.review.modern_powerpoint_threads, true);
-    assert.equal(capabilities.review.authenticated_authors, false);
-    assert.deepEqual(capabilities.review.field_kinds, ['slidenum', 'datetime1']);
+    const { review } = (await call('authoring_capabilities', { topic: 'limits' })).limits;
+    assert.deepEqual([review.modern_powerpoint_threads, review.authenticated_authors, review.field_kinds], [true, false, ['slidenum', 'datetime1']]);
     const { deck_id } = await call('create_presentation', { title: 'Synthetic review MCP' });
     let revision = 0;
     const mutate = async (name, input) => { const result = await call(name, { deck_id, expected_revision: revision, ...input }); revision = result.revision; return result; };
@@ -455,9 +454,6 @@ test('MCP review schema and local lifecycle preserve native visuals and explicit
     deck.slides[0].elements = [text, shape, picture, curve];
     deck.slides[0].review = { accessibility: { gradient: { decorative: true } } };
     await mutate('apply_transaction', { operations: [{ op: 'replace', path: '/deck', value: deck }] });
-    const immutable = await call('format_text_element', { element: text, start: 0, end: 5, style: { italic: true } });
-    assert.equal((await call('replace_element_text', { element: immutable, text: 'Alpha Gamma' })).format.paragraphs[0].runs[0].style.italic, true);
-    assert.equal((await call('get_document', { deck_id })).revision, revision);
     for (const invalid of [
       { ...deck, width: 319 }, { ...deck, height: 4097 },
       { ...deck, slides: [{ ...deck.slides[0], review: { invented: true } }] },

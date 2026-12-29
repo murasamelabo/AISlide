@@ -66,7 +66,7 @@ test('phase5 SDK late cancelled profile selection preserves the selected profile
 
 test('G38 fixed profiles match core and reject unbounded transport input', async () => {
   const client = new AislideClient(requestCore);
-  assert.deepEqual(await client.capacityProfiles(), { default: 'large', ...CAPACITY_PROFILES });
+  assert.deepEqual((await client.authoringCapabilities()).capacity_profiles, { default: 'large', ...CAPACITY_PROFILES });
   for (const capacity_profile of ['unlimited', null, { slides: 100000 }]) {
     assert.throws(() => encodeCoreRequest({ op: 'sample', capacity_profile }), /capacity profile/);
     await assert.rejects(client.request({ op: 'sample', capacity_profile }), /capacity profile/);
@@ -112,7 +112,7 @@ test('G38 MCP accepts a medium scene and returns large results once', { timeout:
   const data = response => JSON.parse(response.content[0].text);
   try {
     await client.connect(transport);
-    assert.deepEqual(data(await call('capacity_profiles')), { default: 'large', ...CAPACITY_PROFILES });
+    assert.deepEqual(data(await call('authoring_capabilities', { topic: 'limits' })).limits.capacity_profiles, { default: 'large', ...CAPACITY_PROFILES });
     const created = data(await call('compile_report', { report: report(64), capacity_profile: 'standard' }));
     const response = await call('get_document', { deck_id: created.deck_id });
     assert.equal(data(response).deck.slides.length, 64);

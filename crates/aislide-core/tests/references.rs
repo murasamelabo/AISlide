@@ -706,8 +706,6 @@ fn appendix_uses_empty_layout_instead_of_first_decorated_layout() {
     let original = serde_json::to_value(document::create("references-test".into(), serde_json::from_value(deck).unwrap(), vec![], vec![], None).unwrap()).unwrap();
     let changed = set_references(&original, "appendix", json!([public_entry()])).unwrap();
     assert_eq!(changed["document"]["deck"]["slides"][1]["layout_id"], "blank");
-    let capabilities = aislide_core::execute_request(json!({"op":"authoring_capabilities"})).unwrap();
-    assert!(capabilities["operations"].as_array().unwrap().contains(&json!("set_references")));
 }
 
 #[test]

@@ -185,8 +185,6 @@ function mapIcons(value, replace, path = [], around = []) {
     ? replace(item, [...path, key], inside) : mapIcons(item, replace, [...path, key], inside)]));
 }
 
-// These answer with a graph that the client sends on, and an icon by name stays a name in it (keepNames).
-const graphTools = new Set(['layout_graph', 'transform_graph']);
 const ONE_PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
 
 // library: loads the installed Lucide library, as for lucide_icons. draw: create_graph_icon of the core. together and concurrency: how a call
@@ -270,7 +268,8 @@ export function createIconNames({ library, draw, together, concurrency, document
       mapIcons(input, (icon, path, around) => { if (icon.name !== undefined) named.push({ icon, path, around }); });
       if (!named.length) return input;
       const names = await libraryNames(named);
-      if (graphTools.has(tool)) return input;
+      // It answers with a graph that the client sends on, and an icon by name stays a name in it (keepNames).
+      if (tool === 'layout_graph') return input;
       const deck = input.deck_id && document(input.deck_id).deck;
       const preset = input.design_preset && await presetColors(input.design_preset, { signal }, deck);
       const operations = operationsOf(tool, input);
@@ -290,7 +289,7 @@ export function createIconNames({ library, draw, together, concurrency, document
       });
     },
 
-    // For layout_graph and transform_graph. The core gets a one-pixel picture for each icon by name, and its answer gets the names back: the
+    // For layout_graph. The core gets a one-pixel picture for each icon by name, and its answer gets the names back: the
     // answer stays small enough to be sent on, and add_graph draws the icons in the colors of the slide it puts them on. What marks a name is new
     // in each call, so that no prepared icon has it, whatever its picture and its description are.
     async keepNames(input, send) {

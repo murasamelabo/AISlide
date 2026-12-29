@@ -9,7 +9,7 @@ A chart without `options.style` is unchanged. Its XML, preview and static export
 | Route | Style | Labels in place of the value axis |
 |---|---|---|
 | `compose_slide`, chart parts, guided charts, `compile_report`, `compile_data_report` | Filled for every chart | Yes, see [Direct Labels](#direct-labels) |
-| `add_elements` and other typed operations, `add_object`, `create_object` | Filled for a new chart that has none | No |
+| `add_elements` and other typed operations, core `create_object` | Filled for a new chart that has none | No |
 | `update_chart` | Kept. A chart without a style gets one only when the call sends `options.style`; `{}` is enough | Follow the new kind and data |
 | Imported presentations, raw transactions (`apply_transaction`, SDK `replaceDeck`) | Never added | No |
 
@@ -21,7 +21,7 @@ All fields of `options.style` are optional on input.
 
 | Field | Meaning |
 |---|---|
-| `text_size` | Size of all text in the chart in pixels, 8 to 40. Left out, it is the deck's caption size (`design_tokens`). It is smaller only in a small frame, at most 1/14 of the height and 1/28 of the width, and never below 11. On a composed slide and in a report a chart in a small frame keeps the caption size as well, as long as the names of its categories and its values have room beside one another. In a guided deck it is never below the text floor of the reading context |
+| `text_size` | Size of all text in the chart in pixels, 8 to 40. Left out, it is the deck's caption size (`type_scale` of `get_design`). It is smaller only in a small frame, at most 1/14 of the height and 1/28 of the width, and never below 11. On a composed slide and in a report a chart in a small frame keeps the caption size as well, as long as the names of its categories and its values have room beside one another. In a guided deck it is never below the text floor of the reading context |
 | `text_color` | Axis and legend text. Default `@dk2`. On a dark page or card the core picks the first of `@dk1`, `@lt2` and `@lt1` that reads well. It picks again when the page, the card, the layout or the theme changes, when the chart moves onto a card or off it, and for a copy on another page. A color that is not the core's own pick stays. Data labels use the matching ink, `@dk1` or `@lt1` |
 | `gridlines` | Lines behind the values. By default they are drawn when the value axis shows its labels |
 | `series_title` | Writes the name of the only series at the top left, so that a chart without a legend says what it measures. Put the unit into the series name, such as `Sales (JPY million)`. `false` leaves it out |

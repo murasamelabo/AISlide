@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { AislideClient, DocumentSession, contrastRatio, defaultThemeColors, encodeCoreRequest, encodeSizedCoreRequest, slideDesign } from '../packages/client/index.mjs';
 import { requestCore } from './core-client.mjs';
+import { addObject } from './testing/edits.mjs';
 import { guidedExamples } from './guided-demo.mjs';
 import { fixtureEnvironment, startProviderFixture } from './testing/provider-fixture.mjs';
 
@@ -787,7 +788,7 @@ test('what cannot be read beside the document of an answer does not undo an edit
   const redesigns = ['update_design', 'apply_theme', 'set_master_theme', 'apply_design_preset'];
   const edits = {
     transact: [[]], applyOperations: [[]], updateNotes: ['slide-1', 'Synthetic notes'], updateDesign: [{}], applyTheme: [{}], setMasterTheme: ['master', {}], applyDesignPreset: ['trust'], setDesignField: [{}],
-    addObject: ['slide-1', {}], replaceText: [{}], setReferences: [{}], setReadingOrder: ['slide-1', []], updateReport: [{}], refreshFields: ['2027-01-15'],
+    addAsset: ['slide-1', {}], replaceText: [{}], setReferences: [{}], setReadingOrder: ['slide-1', []], updateReport: [{}], refreshFields: ['2027-01-15'],
   };
   for (const [method, input] of Object.entries(edits)) {
     const session = new DocumentSession(async ({ op }) => (redesigns.includes(op) ? locked({ deck: first.deck }, 'warnings') : locked({ document: changed, receipt: { inverse: [] } }, ...everything)), first);
@@ -1522,7 +1523,7 @@ test('G25 G27 SDK rich notes and auxiliary masters survive native reopen and exa
   await opened.undo();
   assert.equal((await opened.exportPresentation()).base64, original.base64);
   const auxiliary = opened.document.deck.auxiliary_design;
-  auxiliary.handout_master = { name: 'Handout', background: '@lt1', theme: (await client.designDefaults()).theme, elements: [] };
+  auxiliary.handout_master = { name: 'Handout', background: '@lt1', theme: (await requestCore({ op: 'design_defaults' })).theme, elements: [] };
   await opened.updateAuxiliaryDesign(auxiliary);
   const { session: master } = await client.openPresentation('native-master-reopened', (await opened.exportPresentation()).base64);
   assert.equal(master.document.deck.auxiliary_design.handout_master.name, 'Handout');
@@ -1540,7 +1541,7 @@ test('G25 G27 SDK rich notes and auxiliary masters survive native reopen and exa
 test('G23 G25 SDK master themes and fields are native undoable and reject stale revisions', async () => {
   const client = new AislideClient(requestCore);
   const session = await client.createPresentation('design-field-sdk', 'Synthetic design field');
-  await session.updateDesign(await client.designDefaults());
+  await session.updateDesign(await requestCore({ op: 'design_defaults' }));
   const original = await session.exportPresentation();
   const { session: opened } = await client.openPresentation('opened-design-field', original.base64);
   await opened.setDesignField({ master_id: 'master-1', kind: 'slide_number', reference_date: '2026-09-18' }, { expectedRevision: 0 });
@@ -1548,7 +1549,7 @@ test('G23 G25 SDK master themes and fields are native undoable and reject stale 
   await assert.rejects(() => opened.setMasterTheme('master-1', null, { expectedRevision: 0 }), /revision/i);
   await opened.undo();
   assert.equal((await opened.exportPresentation()).base64, original.base64);
-  const theme = (await client.designDefaults()).theme;
+  const theme = (await requestCore({ op: 'design_defaults' })).theme;
   theme.fonts.minor = 'Courier New';
   await opened.setMasterTheme('master-1', theme);
   const { session: reopened } = await client.openPresentation('reopened-design-field', (await opened.exportPresentation()).base64);
@@ -1571,22 +1572,18 @@ test('G23 G25 SDK typed transforms preserve the session on early and late cancel
   }
 });
 
-test('cell-path stateless SDK helpers forward complete typed input and respect early and late cancellation', async () => {
-  for (const [method, op, input] of [
-    ['setTableCellText', 'set_table_cell_text', { element: { type: 'table', format: { cells: [] } }, row: 1, column: 2, text: 'Changed' }],
-    ['editVector', 'edit_vector', { element: { type: 'polygon', visual: { opacity: 0.5 } }, path: { commands: [{ op: 'close' }] } }],
-  ]) {
-    let calls = 0; let finish;
-    const client = new AislideClient(async request => { calls += 1; assert.deepEqual(request, { ...input, op }); return new Promise(resolveReply => { finish = resolveReply; }); });
-    const early = new AbortController(); early.abort();
-    await assert.rejects(() => client[method](input, { signal: early.signal }), /cancelled/i);
-    assert.equal(calls, 0);
-    const late = new AbortController(); const pending = client[method](input, { signal: late.signal });
-    const rejected = assert.rejects(pending, /cancelled/i); late.abort(); finish(input.element); await rejected;
-    assert.equal(calls, 1);
-    const normal = client[method](input); finish(input.element);
-    assert.deepEqual(await normal, input.element);
-  }
+test('a stateless SDK helper forwards complete typed input and respects early and late cancellation', async () => {
+  const input = { element: { type: 'polygon', visual: { opacity: 0.5 } }, path: { commands: [{ op: 'close' }] } };
+  let calls = 0; let finish;
+  const client = new AislideClient(async request => { calls += 1; assert.deepEqual(request, { ...input, op: 'edit_vector' }); return new Promise(resolveReply => { finish = resolveReply; }); });
+  const early = new AbortController(); early.abort();
+  await assert.rejects(() => client.editVector(input, { signal: early.signal }), /cancelled/i);
+  assert.equal(calls, 0);
+  const late = new AbortController(); const pending = client.editVector(input, { signal: late.signal });
+  const rejected = assert.rejects(pending, /cancelled/i); late.abort(); finish(input.element); await rejected;
+  assert.equal(calls, 1);
+  const normal = client.editVector(input); finish(input.element);
+  assert.deepEqual(await normal, input.element);
 });
 
 test('cell-path layout option forwards preserveFreeform only when explicitly supplied', async () => {
@@ -1602,7 +1599,7 @@ test('cell-path layout option forwards preserveFreeform only when explicitly sup
 test('static export and verified recovery SDK preserve source and start empty history', async () => {
   const client = new AislideClient(requestCore);
   const session = await client.createPresentation('output-recovery-sdk', 'Output recovery');
-  await session.addObject('slide-1', { id: 'text', kind: 'text' });
+  await addObject(session, 'slide-1', { id: 'text', kind: 'text' });
   const before = session.document;
   for (const format of ['pdf', 'png', 'jpeg']) {
     const result = await session.exportStatic({ format, scale: 0.5 });
@@ -1701,7 +1698,7 @@ test('expanded authoring SDK integrates rich, notes, selection, table, images, c
   assert.equal(capabilities.capacity_profiles.legacy.request_bytes, 4 * 1024 * 1024);
   assert.equal(capabilities.limits.canvas_max, 4096);
   const session = await client.createPresentation('expanded-sdk', 'Synthetic authoring');
-  await session.addObject('slide-1', { id: 'text', kind: 'text' });
+  await addObject(session, 'slide-1', { id: 'text', kind: 'text' });
   await session.replaceTextContent('slide-1', { id: 'text', text: 'Alpha Beta' });
   await session.transact([{ op: 'replace', path: '/deck/slides/0/notes', value: 'Needle' }]);
   const found = await session.searchText({ query: 'Needle', include_notes: true });
@@ -1719,7 +1716,7 @@ test('expanded authoring SDK integrates rich, notes, selection, table, images, c
   await session.editSelection('slide-1', { op: 'paste', id_prefix: 'copy', dx: 0, dy: 0 }, { clipboard: copied.clipboard });
   assert.equal(session.document.deck.slides[0].elements.length, 2);
   await session.undo(); assert.equal(session.document.hash, beforeCopy.hash);
-  await session.addObject('slide-1', { id: 'table', kind: 'table', rows: 2, columns: 2 });
+  await addObject(session, 'slide-1', { id: 'table', kind: 'table', rows: 2, columns: 2 });
   await session.editTable('slide-1', { id: 'table', operations: [{ op: 'insert_row', index: 1, values: ['', ''] }, { op: 'merge', region: { row: 1, column: 0, row_span: 1, col_span: 2 } }] });
   const beforeInvalid = session.document;
   await assert.rejects(() => session.editTable('slide-1', { id: 'table', operations: [{ op: 'remove_column', index: 1 }] }), /merge/i);
@@ -1765,7 +1762,7 @@ test('expanded authoring SDK integrates rich, notes, selection, table, images, c
 test('issue71 SDK searchText lists a prefix with truncated while replaceText keeps replace_all strict', async () => {
   const client = new AislideClient(requestCore);
   const session = await client.createPresentation('truncated-search', 'Synthetic search');
-  await session.addObject('slide-1', { id: 'text', kind: 'text' });
+  await addObject(session, 'slide-1', { id: 'text', kind: 'text' });
   await session.replaceTextContent('slide-1', { id: 'text', text: 'page 1 / 5\npage 2 / 5\npage 3 / 5\npage 4 / 5\npage 5 / 5' });
   const prefix = await session.searchText({ query: ' / 5', max_matches: 3 });
   assert.equal(prefix.truncated, true);
@@ -2146,7 +2143,7 @@ test('editor SDK creates blank files, edits native slides and inserts SVG assets
   assert.equal((await reopened.exportPresentation()).base64, saved.base64);
 });
 
-test('a session makes a new object for its own page and acts on its own document, whatever the input names', async () => {
+test('a session makes a new picture for its own page and acts on its own document, whatever the input names', async () => {
   const sent = [];
   const client = new AislideClient(async (request, options) => { sent.push(request); return requestCore(request, options); });
   const slides = [{ id: 'one', title: 'One', background: '@lt1', notes: '', elements: [] }];
@@ -2156,12 +2153,11 @@ test('a session makes a new object for its own page and acts on its own document
   const asset = { base64: svg, mime_type: 'image/svg+xml', alt: 'Icon', size: 96 };
   for (const more of [{}, other]) {
     const name = more.page ? 'given' : 'own';
-    await session.addObject('one', { id: `${name}-arrow`, kind: 'arrow', preset: 'right', ...more });
     await session.addAsset('one', { id: `${name}-asset`, ...asset, ...more });
   }
-  const frames = session.document.deck.slides[0].elements.map(({ x, y, width, height }) => ({ x, y, width, height }));
-  assert.deepEqual(frames.slice(2), frames.slice(0, 2));
-  assert.deepEqual(sent.filter(({ op }) => op.startsWith('create_')).map(({ page }) => page), Array(4).fill({ width: 1920, height: 1080 }));
+  const [own, given] = session.document.deck.slides[0].elements.map(({ x, y, width, height }) => ({ x, y, width, height }));
+  assert.deepEqual(given, own);
+  assert.deepEqual(sent.filter(({ op }) => op.startsWith('create_')).map(({ page }) => page), Array(2).fill({ width: 1920, height: 1080 }));
   await session.addPart('one', { id: 'part', spec: (await client.partCatalog()).presets[0].example, capacity_profile: 'legacy' });
   assert.ok(sent.every(({ capacity_profile = 'large' }) => capacity_profile === 'large'), 'a session keeps its capacity profile');
   await assert.rejects(session.exportCopilotInteractive({ acknowledged_experimental: false, document: null, op: 'compile' }), /acknowledged_experimental=true/);
@@ -2497,14 +2493,14 @@ test('one PPTX opens, edits and saves', async () => {
 
 test('authoring APIs share revision guards, theme inheritance and undo', async () => {
   const client = new AislideClient(requestCore);
-  const design = await client.designDefaults();
+  const design = await requestCore({ op: 'design_defaults' });
   const catalog = await client.objectCatalog();
   assert.equal(catalog.shapes.length, 40);
   const deck = { version: 1, title: 'API authoring', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'API', background: 'FFFFFF', notes: 'Synthetic API fixture', elements: [] }] };
   const session = await client.createDocument({ id: 'authoring-api', deck });
   await session.updateDesign(design, { expectedRevision: 0 });
   await session.assignLayout('slide-1', 'title-content', { expectedRevision: 1 });
-  await session.addObject('slide-1', { id: 'native-ellipse', kind: 'shape', preset: 'ellipse' }, { expectedRevision: 2 });
+  await addObject(session, 'slide-1', { id: 'native-ellipse', kind: 'shape', preset: 'ellipse' }, { expectedRevision: 2 });
   assert.equal(session.document.deck.slides[0].elements.at(-1).preset, 'ellipse');
   const theme = structuredClone(design.theme); theme.colors.accent1 = 'B53055';
   await session.applyTheme(theme, { expectedRevision: 3 });
@@ -2568,11 +2564,11 @@ test('a late transport success after cancellation never commits session state', 
 test('review SDK preserves immutable helpers, local comments, field caches, notes and clean-copy isolation', async () => {
   const client = new AislideClient(requestCore);
   const session = await client.createPresentation('review-sdk', 'Synthetic review SDK');
-  await session.addObject('slide-1', { id: 'text', kind: 'text' });
+  await addObject(session, 'slide-1', { id: 'text', kind: 'text' });
   await session.replaceTextContent('slide-1', { id: 'text', text: 'Alpha Beta' });
   const beforeHelper = session.document;
   const formatted = await client.formatTextElement({ element: beforeHelper.deck.slides[0].elements[0], start: 0, end: 5, style: { bold: true } });
-  const replaced = await client.replaceElementText({ element: formatted, text: 'Alpha Gamma' });
+  const replaced = await client.request({ op: 'replace_element_text', element: formatted, text: 'Alpha Gamma' });
   assert.equal(replaced.format.paragraphs[0].runs[0].style.bold, true);
   assert.equal(replaced.document, undefined);
   assert.deepEqual(session.document, beforeHelper);

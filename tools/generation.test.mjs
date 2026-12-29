@@ -72,9 +72,9 @@ test('MCP model generation returns a validated draft and never accepts endpoint 
   const client = new Client({ name: 'generation-test', version: '1.0.0' });
   try {
     await client.connect(transport);
-    const status = await client.callTool({ name: 'provider_status', arguments: {} });
+    const status = await client.callTool({ name: 'authoring_capabilities', arguments: { topic: 'models' } });
     assert.ok(!status.isError, JSON.stringify(status.content));
-    assert.equal(JSON.parse(status.content[0].text).model, 'local-fixture-model');
+    assert.equal(JSON.parse(status.content[0].text).models.provider.model, 'local-fixture-model');
     const result = await client.callTool({ name: 'generate_report', arguments: { prompt: 'Build a test report', slide_count: 3 } });
     assert.ok(!result.isError, JSON.stringify(result.content));
     const data = JSON.parse(result.content[0].text);

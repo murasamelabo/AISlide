@@ -10,8 +10,8 @@ import type { MasterSourceInput, MasterSourceInspection, MasterImportInput, Mast
 import type { AuthoringOperation, Frame, Crop, ConnectorSettings, PictureInput, RunStyle, ShapeAdjustment, SlideImportInput } from './types'
 import type { AuthoringCapabilities, SearchOptions, TextSearchResult, TextReplaceOptions, FormatTextInput, ReplaceTextContentInput, UpdateParagraphsInput, CanvasResizeInput, TemplateKind, TemplateInput, TemplateExport, ImageEditInput, EditedImage, ApplyImageEditInput, EditTableInput, SelectionOperation, ElementBundle, SelectionEditResult } from './types'
 export * from './types'
-import type { FormatTextElementInput, ReplaceElementTextInput, CommentInput, ModernCommentOperation, ModernCommentStatus, TableHeaders, ElementAccessibility, ReadingOrderResult, AccessibilityReport, DocumentInspection, CleanCopyOptions, CleanCopyExport } from './types'
-import type { SetTableCellTextInput, EditVectorInput, CombineShapesInput } from './types'
+import type { FormatTextElementInput, CommentInput, ModernCommentOperation, ModernCommentStatus, TableHeaders, ElementAccessibility, ReadingOrderResult, AccessibilityReport, DocumentInspection, CleanCopyOptions, CleanCopyExport } from './types'
+import type { EditVectorInput, CombineShapesInput } from './types'
 import type { EmbedFontInput, FontInfo, FontInspection, NativeFontInspection } from './types'
 import type { DictionaryImport, ProofingDictionary, ProofTextInput, ProofResult, FormatSnapshot, CopyFormatInput, ApplyFormatInput } from './types'
 import type { TextAssistInput, TextAssistance, ApplyTextAssistInput, SegmentedImage, SegmentationStatus, ProviderStatus } from './types'
@@ -79,14 +79,11 @@ export class AislideClient {
   inspectFont(base64: string, options?: RequestOptions): Promise<FontInfo>
   inspectPptxFonts(base64: string, options?: RequestOptions): Promise<NativeFontInspection>
   inspectMasterSource(input: MasterSourceInput, options?: RequestOptions): Promise<MasterSourceInspection>
-  capacityProfiles(options?: RequestOptions): Promise<{ default: CapacityProfile; legacy: CapacityLimits; standard: CapacityLimits; large: CapacityLimits }>
   verifySessionRecovery(envelope: SessionRecovery, options?: RequestOptions): Promise<SessionRecovery>
   recoverSession(envelope: SessionRecovery, options?: RequestOptions): Promise<DocumentSession>
   verifyRecovery(document: AislideDocument, options?: RequestOptions): Promise<VerifiedRecoveryDocument>
   recoverPresentation(document: AislideDocument, options?: RequestOptions): Promise<DocumentSession>
   formatTextElement(input: FormatTextElementInput, options?: RequestOptions): Promise<Element>
-  replaceElementText(input: ReplaceElementTextInput, options?: RequestOptions): Promise<Element>
-  setTableCellText(input: SetTableCellTextInput, options?: RequestOptions): Promise<Element>
   editVector(input: EditVectorInput, options?: RequestOptions): Promise<Element>
   /** Literal search. Paths are relative to Deck; offsets are Unicode scalars, end exclusive. */
   searchText(deck: Deck, input: SearchOptions, options?: RequestOptions): Promise<TextSearchResult>
@@ -98,7 +95,6 @@ export class AislideClient {
   importTemplate(id: string, input: TemplateInput, options?: RequestOptions): Promise<DocumentSession>
   ingest(input: SourceInput, options?: RequestOptions): Promise<SourceDocument>
   dataReport(source: SourceDocument, mapping: DataMapping, options?: RequestOptions): Promise<DataReport>
-  designDefaults(options?: RequestOptions): Promise<Design>
   designCapabilities(options?: RequestOptions): Promise<import('./types').DesignCapabilities>
   designPresets(options?: RequestOptions): Promise<DesignPreset[]>
   /** The photos that come with AISlide. `photo:<name>` as the `base64` of a picture stands for one. */
@@ -210,7 +206,6 @@ export class DocumentSession {
   applyDesignPreset(presetId: string, options?: TransactionOptions): Promise<AislideDocument>
   applyTheme(theme: Theme, options?: TransactionOptions): Promise<AislideDocument>
   assignLayout(slideId: string, layoutId: string, options?: AssignLayoutOptions): Promise<AislideDocument>
-  addObject(slideId: string, input: Omit<ObjectInput, 'page'>, options?: TransactionOptions): Promise<AislideDocument>
   addAsset(slideId: string, input: Omit<AssetInput, 'page'>, options?: TransactionOptions): Promise<AislideDocument>
   editSlides(operations: SlideOperation[], options?: TransactionOptions): Promise<AislideDocument>
   editElements(slideId: string, operations: ElementOperation[], options?: TransactionOptions): Promise<AislideDocument>

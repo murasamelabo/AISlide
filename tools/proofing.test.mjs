@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { AislideClient, DocumentSession } from '../packages/client/index.mjs';
 import { requestCore } from './core-client.mjs';
+import { edit, sdk } from './testing/edits.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -71,15 +72,24 @@ test('proofing and painter MCP tools are strict and share revision history', asy
   try {
     await client.connect(transport);
     const tools = (await client.listTools()).tools;
-    for (const name of ['import_proofing_dictionary', 'proof_text', 'copy_format', 'apply_format', 'set_proofing_language', 'sample_slide_pixel']) {
+    for (const name of ['proof_text', 'copy_format', 'apply_format', 'sample_slide_pixel']) {
       const tool = tools.find(tool => tool.name === name); assert.ok(tool, name); assert.equal(tool.inputSchema.additionalProperties, false);
     }
-    const dictionary = await call('import_proofing_dictionary', dictionaryInput);
-    assert.equal((await call('proof_text', { text: 'wurld', language: 'en-US', dictionary })).issues[0].suggestions[0], 'world');
-    assert.equal((await client.callTool({ name: 'import_proofing_dictionary', arguments: { ...dictionaryInput, path: 'not-allowed' } })).isError, true);
+    // The words themselves and the content of a file give the same answer.
+    const { language, ...file } = dictionaryInput;
+    const proof = dictionary => call('proof_text', { text: 'wurld', language, dictionary });
+    const answer = await proof(file);
+    assert.equal(answer.issues[0].suggestions[0], 'world');
+    assert.deepEqual(await proof(await requestCore({ op: 'import_proofing_dictionary', ...dictionaryInput })), answer);
+    // What does not fit is named in the form that the dictionary comes nearest to.
+    for (const [dictionary, ...told] of [[{ ...file, path: 'not-allowed' }, 'Unrecognized key: "path" at dictionary'], [{ ...file, format: 'docx' }, 'expected one of "wordlist"|"json" at format at dictionary'], [{ content: file.content }, 'at format at dictionary'],
+      [{ language, words: ['a', 1] }, 'expected string, received number at words[1] at dictionary'], [{ language, words: Array(9).fill(1) }, 'at words[3]; 5 more at dictionary']]) {
+      const { isError, content: [{ text }] } = await client.callTool({ name: 'proof_text', arguments: { text: 'wurld', language, dictionary } });
+      assert.ok(isError && told.every(words => text.includes(words)), text);
+    }
     assert.equal((await client.callTool({ name: 'proof_text', arguments: { text: 'hello', language: 'en-US', remote: true } })).isError, true);
     const { deck_id } = await call('create_presentation', { title: 'Proofing MCP' });
-    await call('add_object', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'text', kind: 'text' });
+    await edit(call, 'add_elements', { deck_id, expected_revision: 0, slide_id: 'slide-1', elements: [await sdk.createObject({ id: 'text', kind: 'text' })] });
     const before = await call('get_document', { deck_id });
     const style = await call('copy_format', { deck_id, slide_id: 'slide-1', id: 'text' });
     assert.equal((await call('get_document', { deck_id })).revision, before.revision);

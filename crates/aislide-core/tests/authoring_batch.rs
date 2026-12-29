@@ -705,15 +705,9 @@ fn managed_batch_inserts_parts_and_graphs_with_metadata_and_one_undo() {
 #[test]
 fn typed_authoring_and_slide_import_are_discoverable_without_claiming_office_parity() {
     let capabilities = execute_request(json!({"op":"authoring_capabilities"})).unwrap();
-    for operation in ["apply_operations", "import_slides"] { assert!(capabilities["operations"].as_array().unwrap().contains(&json!(operation))); }
     assert_eq!(capabilities["typed_authoring"]["batch_limit"], 128);
     assert_eq!(capabilities["typed_authoring"]["scale_fonts"], false);
     assert_eq!(capabilities["typed_authoring"]["one_undo"], true);
-    let operations = capabilities["typed_authoring"]["operations"].as_array().unwrap();
-    assert_eq!(operations.len(), 23);
-    for operation in ["add_elements", "set_frame", "set_text_style", "set_surface", "set_effects", "set_slide_background", "set_connector", "set_picture_crop", "set_hyperlink", "set_shape_adjustment", "add_picture", "add_part", "update_part", "add_graph", "update_graph", "update_notes", "set_table_headers", "set_accessibility", "update_chart", "remove_elements"] {
-        assert!(operations.contains(&json!(operation)), "missing {operation}");
-    }
     assert_eq!(capabilities["typed_authoring"]["managed_parts_limit"], 128);
     assert_eq!(capabilities["typed_authoring"]["managed_metadata_persisted"], true);
     assert_eq!(capabilities["slide_import"]["source"], "authored_document_only");
