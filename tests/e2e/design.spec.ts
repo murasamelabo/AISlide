@@ -12,7 +12,7 @@ async function masterImportSource(page: Page, kind: 'pptx' | 'potx', width = 128
     const { core } = await import(apiUrl)
     const client = new AislideClient(core)
     const source = await client.createPresentation(`master-import-${crypto.randomUUID()}`, 'Synthetic import source')
-    const design: Design = await client.designDefaults()
+    const design: Design = await client.request({ op: 'design_defaults' })
     design.masters[0].name = 'Synthetic source master'
     design.masters[0].elements = [{ type: 'text', id: 'source-footer', x: 64, y: 640, width: 600, height: 48, text: 'Synthetic source footer', font_size: 24, color: '@dk1', bold: false }]
     design.layouts = design.layouts.filter(layout => ['blank', 'title-content'].includes(layout.id))
@@ -374,7 +374,7 @@ for (const width of [1440, 390]) {
       const { core } = await import(apiUrl)
       const client = new AislideClient(core)
       const session = await client.createPresentation('master-field-browser', 'Synthetic master fields')
-      const design = await client.designDefaults()
+      const design = await client.request({ op: 'design_defaults' })
       const theme = structuredClone(design.theme)
       theme.fonts.minor = 'Courier New'
       design.masters.push({ id: 'second-master', name: 'Second', background: '@lt1', elements: [], theme })

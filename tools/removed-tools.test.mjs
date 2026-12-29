@@ -11,7 +11,7 @@ import { answerFor, removedTools, tableForDocs } from './removed-tools.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 // What only the caller knows, in a form that every schema takes.
-const known = { deck_id: randomUUID(), expected_revision: 0, expected_hash: 'a'.repeat(64), document_json: '{}', asset_id: randomUUID() };
+const known = { deck_id: randomUUID(), expected_revision: 0, expected_hash: 'a'.repeat(64), document_json: '{}', asset_id: randomUUID(), text: 'a slide' };
 const removed = Object.keys(removedTools);
 
 async function server(run, args = []) {
@@ -38,7 +38,7 @@ test('a removed name is no tool, and its example is a call that the server takes
       assert.ok(valid, `${name}: ${errorMessage}`);
       if (tool === 'apply_operations') assert.deepEqual(only, [...new Set(example.operations.map(({ op }) => op))], name);
     }
-  }, ['--tool-profile', 'full', '--review-mode', 'on', '--layout-patterns', 'on']);
+  }, ['--tool-profile', 'full', '--review-mode', 'on']);
 });
 
 test('the examples do their work in the core, and the answers of an old name change nothing', { timeout: 120000 }, async () => {
@@ -85,7 +85,8 @@ test('the examples do their work in the core, and the answers of an old name cha
     await apply([{ op: 'set_surface', slide_id: 's2', ids: ['box'], surface: { fill: '@accent2' } }, { op: 'remove_elements', slide_id: 's2', ids: ['box'] },
       { op: 'add_elements', slide_id: 's2', elements: [{ ...text('box'), type: 'shape', preset: 'roundRect', fill: '@lt2', stroke: '@dk1', stroke_width: 1 }] }]);
     for (const name of ['set_frame', 'set_frames', 'set_text_style', 'set_surface', 'set_effects', 'set_text_padding', 'set_rich_text', 'set_slide_background', 'set_connector', 'add_picture', 'set_picture_crop', 'set_hyperlink', 'set_shape_adjustment',
-      'update_chart', 'remove_elements', 'update_notes', 'set_table_headers', 'set_accessibility', 'add_part', 'update_part', 'add_graph', 'update_graph']) await apply(example(name));
+      'update_chart', 'remove_elements', 'update_notes', 'set_table_headers', 'set_accessibility', 'add_part', 'update_part', 'add_graph', 'update_graph', 'add_object', 'add_diagram', 'set_proofing_language']) await apply(example(name));
+    assert.deepEqual(example('create_object'), example('add_object'));
     const { composed, ...answer } = await apply(example('compose_slide').map(operation => ({ ...operation, slide_id: 'composed' })));
     assert.deepEqual([composed.map(({ slide_id }) => slide_id), answer.revision], [['composed'], revision]);
     assert.deepEqual(composed[0].element_ids, (await call('get_deck_summary', { deck_id, slide_id: 'composed' })).elements.filter(({ parent_id }) => !parent_id).map(({ id }) => id));
@@ -104,9 +105,14 @@ test('the examples do their work in the core, and the answers of an old name cha
     const { asset_id } = await call('register_asset', { path: 'examples.pptx' });
     const now = (name, more = {}) => {
       const { tool, given, example } = removedTools[name];
-      const values = { deck_id, expected_revision: revision, asset_id, ...more };
+      const values = { ...known, deck_id, expected_revision: revision, asset_id, ...more };
       return call(tool, { ...Object.fromEntries(given.map(field => [field, values[field]])), ...example });
     };
+    for (const name of ['transform_graph', 'format_text_element', 'replace_element_text', 'set_table_cell_text']) ({ revision, hash } = await now(name));
+    const { slide, parts } = await call('get_document', { deck_id, slide_id: 's2' });
+    const { text: words, format: { paragraphs: [{ runs: [{ style }] }] } } = slide.elements.find(({ id }) => id === 't');
+    assert.deepEqual([words, style.bold, style.language, slide.elements.find(({ id }) => id === 'table').rows[1][1]], ['New words', true, 'ja-JP', '3']);
+    assert.deepEqual(parts.find(({ element_id }) => element_id === 'map').spec.data.graph.nodes.map(({ id }) => id), ['app', 'store', 'cache']);
     const whole = await now('get_deck');
     assert.deepEqual([whole.revision, whole.hash, whole.deck.slides.length], [revision, hash, 10]);
     for (const name of ['list_decks', 'list_assets']) {
@@ -131,6 +137,28 @@ test('the examples do their work in the core, and the answers of an old name cha
     assert.ok((await now('check_accessibility')).accessibility.contrast_checked > 0);
     assert.equal((await now('inspect_document')).personal_data.findings.find(({ category }) => category === 'definition').managed_parts, whole.parts.length);
     for (const name of ['render_element_preview', 'compute_chart_presentation']) assert.equal((await now(name)).images.length, 1);
+    // The catalogs and helpers.
+    const profile = (await now('capacity_profiles')).limits.capacity_profiles;
+    assert.deepEqual([profile.default, profile.large.slides], ['large', 256]);
+    assert.ok((await now('design_capabilities')).fields.field_kinds.includes('slidenum'));
+    const { shapes, charts, table } = (await now('object_catalog')).shapes;
+    assert.deepEqual([shapes.find(({ id }) => id === 'roundRect').adjustments, charts.length, table], [{ adj: 16667 }, 24, { max_rows: 12, max_columns: 8 }]);
+    assert.deepEqual(await now('provider_status'), await now('segmentation_status'));
+    for (const model of Object.values((await now('provider_status')).models)) assert.equal(typeof model.configured, 'boolean');
+    assert.equal((await now('sample_report')).name, 'compile_report');
+    assert.equal(JSON.parse((await client.readResource({ uri: 'aislide://report/example' })).contents[0].text).sections.length, 12);
+    assert.equal((await now('best_practice_profiles')).profiles.length, 4);
+    assert.equal((await now('proposal_guide')).goals.length, 5);
+    assert.equal((await now('recipe_catalog')).recipes.length, 10);
+    assert.ok((await now('component_styles')).component_profile.roles.title.frame);
+    assert.ok((await now('design_tokens')).frames.title);
+    assert.equal((await now('design_presets')).presets.length, 7);
+    assert.ok((await now('design_defaults')).presets[0].design.layouts[1].elements.length);
+    const [diagram] = (await now('graph_catalog')).presets;
+    assert.deepEqual([diagram.examples.length, diagram.limits.nodes, diagram.canvas.width, diagram.data_schema.properties.kind.const], [3, 48, 1152, 'diagram']);
+    const proof = await now('import_proofing_dictionary');
+    assert.deepEqual([proof.sample_dictionary, proof.issues.map(({ word }) => word)], [false, ['a']]);
+    assert.equal((await now('set_layout_patterns')).total, 61);
     assert.equal((await now('replace_deck')).revision, revision + 1);
   }, ['--output-dir', folder, '--asset-dir', folder]);
   await rm(folder, { recursive: true, force: true });
@@ -146,7 +174,12 @@ test('a search finds what an operation or a tool is named and what it is for, th
     // Plain words of somebody who asks for a change: the right one is among the first three.
     for (const [query, expected] of [['change the theme', 'apply_theme'], ['replace a word everywhere', 'replace_text'], ['align three boxes', 'edit_selection'], ['answer a comment', 'reply_comment'], ['resize to 4:3', 'resize_canvas'],
       ['page size', 'resize_canvas'], ['find and replace', 'replace_text'], ['logo', 'add_picture (operation)'], ['personal data', 'preflight_presentation'], ['open decks', 'get_deck_summary'],
-      ['move a box', 'set_frame (operation)'], ['move a text', 'set_frame (operation)'], ['change the color of a box', 'set_surface (operation)'], ['list open decks', 'get_deck_summary'], ['open a file', 'open_pptx'], ['delete a slide', 'edit_slides']]) assert.ok((await hits(query)).slice(0, 3).includes(expected), `${query}: ${await hits(query)}`);
+      ['move a box', 'set_frame (operation)'], ['move a text', 'set_frame (operation)'], ['change the color of a box', 'set_surface (operation)'], ['list open decks', 'get_deck_summary'], ['open a file', 'open_pptx'], ['delete a slide', 'edit_slides'],
+      ['theme colors', 'get_design'], ['design presets', 'get_design'], ['which shapes are there', 'authoring_capabilities'], ['limits', 'authoring_capabilities'], ['column layout', 'layout_patterns'], ['spelling dictionary', 'proof_text'], ['page recipes', 'recommend_recipes'],
+      // What the tools that are gone were found by.
+      ['proofing language', 'set_text_style (operation)'], ['insert an arrow', 'add_elements (operation)'], ['insert a text box', 'add_elements (operation)'], ['insert a table', 'add_elements (operation)'], ['insert chart', 'add_elements (operation)'],
+      ['process diagram', 'add_part (operation)'], ['align nodes', 'apply_graph'], ['move a node', 'apply_graph'], ['graph operations', 'apply_graph'], ['provider', 'authoring_capabilities'], ['chart types', 'authoring_capabilities'],
+      ['set cell text', 'edit_table'], ['bold word', 'format_text'], ['design tokens', 'get_design']]) assert.ok((await hits(query)).slice(0, 3).includes(expected), `${query}: ${await hits(query)}`);
     const { inputSchema } = await call('get_tool_schema', { name: 'apply_operations', complete: true });
     for (const { properties, description } of inputSchema.properties.operations.items.oneOf) assert.ok(description && (await hits(properties.op.const))[0] === `${properties.op.const} (operation)`, `${properties.op.const} has a text and is found`);
     // Without words the tools come first, and the operations end the list.
@@ -162,17 +195,13 @@ test('a search finds what an operation or a tool is named and what it is for, th
 
 test('a tool whose mode is off is found with the way to switch it on', { timeout: 60000 }, async () => {
   await server(async ({ send, call }) => {
-    for (const [name, way] of [['open_review', /--review-mode on/], ['layout_patterns', /set_layout_patterns with mode on/]]) {
-      const [{ text }] = (await send(name, {})).content;
-      assert.match(text, way);
-      const { tools, unavailable } = await call('discover_tools', { query: name });
-      assert.deepEqual([unavailable, tools.some(hit => hit.name === name)], [[{ name, use: text }], false]);
-      const asked = await send('get_tool_schema', { name });
-      assert.deepEqual([asked.isError, asked.content[0].text], [true, text]);
-    }
-    await call('set_layout_patterns', { mode: 'on' });
-    const { tools, unavailable } = await call('discover_tools', { query: 'layout_patterns' });
-    assert.deepEqual([unavailable, tools[0].name], [undefined, 'layout_patterns']);
+    const name = 'open_review';
+    const [{ text }] = (await send(name, {})).content;
+    assert.match(text, /--review-mode on/);
+    const { tools, unavailable } = await call('discover_tools', { query: name });
+    assert.deepEqual([unavailable, tools.some(hit => hit.name === name)], [[{ name, use: text }], false]);
+    const asked = await send('get_tool_schema', { name });
+    assert.deepEqual([asked.isError, asked.content[0].text], [true, text]);
   });
 });
 
@@ -191,16 +220,16 @@ test('no text and no script calls a removed name a tool', { timeout: 60000 }, as
     for (const { name, description, inputSchema } of (await client.listTools()).tools) texts.set(`the tool ${name}`, `${description} ${JSON.stringify(inputSchema)}`);
     texts.set('the instructions', client.getInstructions());
     for (const { name } of (await client.listPrompts()).prompts) texts.set(`the prompt ${name}`, (await client.getPrompt({ name })).messages.map(({ content }) => content.text).join('\n'));
-  }, ['--tool-profile', 'full', '--review-mode', 'on', '--proposal-mode', 'on', '--layout-patterns', 'on']);
+  }, ['--tool-profile', 'full', '--review-mode', 'on', '--proposal-mode', 'on']);
   const operations = new Set(Object.values(removedTools).flatMap(({ only = [] }) => only));
-  // Requests and functions of the core keep their names, which its code and its docs may say. A client reads the other texts.
+  // Requests and functions of the core keep their names, which its code and its docs may say, and so do methods of a library (.name). A client reads the other texts.
   const rust = [...texts].filter(([file]) => file.endsWith('.rs')).map(([, text]) => text).join('\n');
   const inCore = new Set(removed.filter(name => new RegExp(`\\bfn ${name}\\b|\\b${name.replace(/(?:^|_)([a-z])/g, (_, letter) => letter.toUpperCase())} \\{`).test(rust)));
   const forClients = where => /^the |skills/.test(where);
   // How a text speaks of a tool: "the tool x", "x tool", "call x", a tools/call request, a call in a script, a question for its schema.
-  const asTool = name => new RegExp([`\\b[Tt]ools? \`?${name}\\b`, `\\b${name}\`?(?: MCP)? tools?\\b`, `\\bMCP(?::| tool)? \`${name}\``, `\\b[Cc]all(?:s|ed|ing)? \`?${name}\\b`, `"name": ?"${name}"`, `\\b(?:call|callTool|refused|invoke)\\(\\s*(?:\\{ ?name: ?)?'${name}'`, `\\{name:"${name}"`, `name: '${name}', arguments`].join('|'));
+  const asTool = name => new RegExp([`\\b[Tt]ools? \`?${name}\\b`, `\\b${name}\`?(?: MCP)? tools?\\b`, `\\bMCP(?::| tool|では|の)? ?\`?${name}\\b`, `\\b[Cc]all(?:s|ed|ing)? \`?${name}\\b`, `"name": ?"${name}"`, `\\b(?:call|callTool|refused|invoke)\\(\\s*(?:\\{ ?name: ?)?'${name}'`, `\\{name:"${name}"`, `name: '${name}', arguments`].join('|'));
   for (const [where, text] of texts) for (const name of removed) {
-    const found = (operations.has(name) || inCore.has(name) && !forClients(where) ? asTool(name) : new RegExp(`\\b${name}\\b`)).exec(text);
+    const found = (operations.has(name) || inCore.has(name) && !forClients(where) ? asTool(name) : new RegExp(`(?<!\\.)\\b${name}\\b`)).exec(text);
     assert.ok(!found, `${where}: ${found && text.slice(Math.max(0, found.index - 60), found.index + 80)}`);
   }
 });

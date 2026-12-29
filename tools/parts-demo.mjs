@@ -12,7 +12,7 @@ if ((await readdir(directory)).length) throw new Error('The parts demo requires 
 const client = new AislideClient(requestCore);
 const catalog = await client.partCatalog();
 const japanese = process.argv.includes('--japanese');
-const design = await client.designDefaults();
+const design = await requestCore({ op: 'design_defaults' });
 if (japanese) {
   design.theme.fonts.major = 'Yu Gothic'; design.theme.fonts.minor = 'Yu Gothic'; design.theme.fonts.east_asian = 'Yu Gothic';
   design.theme.colors.accent1 = '1976D2'; design.theme.colors.lt2 = 'EEF3F6';

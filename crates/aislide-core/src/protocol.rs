@@ -231,7 +231,7 @@ fn parse_request(mut value: Value, profile: crate::limits::CapacityProfile, canc
 fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<Value> {
     let _keeping = crate::origin_cache::keeping();
     match request {
-        Request::CapacityProfiles {} => Ok(json!({"default":"large", "legacy":crate::limits::LEGACY, "standard":crate::limits::STANDARD, "large":crate::limits::LARGE})),
+        Request::CapacityProfiles {} => Ok(crate::limits::profiles()),
         Request::InspectFont { base64 } => Ok(serde_json::to_value(crate::fonts::inspect_base64(&base64)?)?),
         Request::InspectPptxFonts { base64 } => Ok(serde_json::json!({"fonts":crate::fonts::inspect_pptx(STANDARD.decode(base64).map_err(|_|Error::Invalid("PPTX base64".into()))?)?,"office_verified":false})),
         Request::ListFonts { deck } => Ok(serde_json::json!({"fonts":crate::fonts::infos(&deck)?,"office_verified":false})),

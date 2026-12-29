@@ -54,6 +54,8 @@ pub const ABSOLUTE_RASTER_WORK_BYTES: usize = 512 * MIB;
 
 pub const MAX_PROVENANCE_IDENTITIES: usize = LARGE.slides + 8 + 32;
 
+pub fn profiles() -> serde_json::Value { serde_json::json!({"default": CapacityProfile::default(), "legacy": LEGACY, "standard": STANDARD, "large": LARGE}) }
+
 impl CapacityProfile {
     pub const fn limits(self) -> &'static CapacityLimits {
         match self { Self::Legacy => &LEGACY, Self::Standard => &STANDARD, Self::Large => &LARGE }

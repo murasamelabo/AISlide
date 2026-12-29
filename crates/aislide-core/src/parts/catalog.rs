@@ -118,9 +118,9 @@ fn related() -> Vec<Value> {
     vec![json!({
         "id": "diagram/custom", "category": "diagram", "category_name": "Custom diagram", "name": "Relationship, architecture or concept diagram", "family": "Diagrams", "recommended": true,
         "keywords": ["architecture", "architecture diagram", "concept", "concept map", "relationship", "boundary", "boundaries", "handoff", "dependency", "system", "components", "topology", "network", "integration", "data flow", "構成図", "概念図", "関係図", "アーキテクチャ", "境界", "受け渡し"],
-        "use_when": "Relationships, boundaries or handoffs between named things: system architecture and the calls between components, a concept and its instances, who passes what to whom, dependencies. Editable nodes, labeled edges and grouped boundaries (managed graph, data.kind \"diagram\"; add_graph and graph_catalog describe the same part).",
+        "use_when": "Relationships, boundaries or handoffs between named things: system architecture and the calls between components, a concept and its instances, who passes what to whom, dependencies. Editable nodes, labeled edges and grouped boundaries (managed graph, data.kind \"diagram\"; add_graph describes the same part).",
         "avoid_when": "Equal peers with no relation between them (use list/rows, list-horizontal/columns or list-enumeration/grid), a single ordered sequence (flow/open-steps), a process by actor (flow/swimlane), messages between participants in order (flow/sequence, a sequence diagram with lifelines; do not build one from helper nodes), a reporting hierarchy (tree/org-chart), layers with their components (layer/stack) or a C4 container view (correlation/c4-container) when one of those fits; shared criteria belong in a table. Do not draw relations the content does not state, and do not replace the diagram with icons beside a list.",
-        "see": ["flow/swimlane", "flow/sequence", "correlation/c4-container", "tree/org-chart", "layer/stack", "graph_catalog", "add_graph"],
+        "see": ["flow/swimlane", "flow/sequence", "correlation/c4-container", "tree/org-chart", "layer/stack", "add_graph"],
         "example": example,
     })]
 }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { ProgressNotificationSchema, ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import { ProgressNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { guidedExamples } from './guided-demo.mjs';
 import { registerHooks } from 'node:module';
@@ -13,6 +13,7 @@ import { randomUUID, createHash, randomBytes } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import sharp from 'sharp';
 import { coreLanes, requestCore } from './core-client.mjs';
 import { batch, edit, editSchema } from './testing/edits.mjs';
 
@@ -73,7 +74,6 @@ async function feedbackMcpFixture(run, args = ['--tool-profile', 'full']) {
         assert.equal(request.expected_hash, request.document.hash);
         return { document: { ...request.document, revision: request.document.revision + 1, hash: 'b'.repeat(64) }, receipt: { inverse: [] } };
       }
-      if (request.op === 'create_object') return { type: 'text', id: request.id, x: 0, y: 0, width: 200, height: 80, text: 'Synthetic', font_size: 24, color: '@dk1', bold: false };
       return { ready: true, op: request.op };
     },
   };
@@ -304,7 +304,7 @@ test('issue145 finalize_presentation through the real core reports no selected p
   };
   try {
     await client.connect(transport);
-    const twelve = await call('compile_report', { report: await call('sample_report') });
+    const twelve = await call('compile_report', { report: await requestCore({ op: 'sample' }) });
     assert.equal(twelve.slides, 12);
     const single = await call('create_presentation', { title: 'Synthetic single page' });
     let deliveries = 0;
@@ -436,7 +436,7 @@ test('issue52 catalog queries match all whitespace-separated terms in any order 
     const someTools = await call('discover_tools', { query: 'part_catalog zzzz' });
     assert.equal(someTools.tools[0].name, 'part_catalog');
     assert.deepEqual(someTools.unmatched_terms, ['zzzz']);
-  }, ['--tool-profile', 'full', '--layout-patterns', 'on']);
+  }, ['--tool-profile', 'full']);
 });
 
 test('issue60 compose_slide part blocks accept show_title in block and pattern modes', async () => {
@@ -513,9 +513,8 @@ test('issue61 part_catalog schema matches MCP input validation and core constrai
     assert.equal(iconColumnsVariant.properties.items.maxItems, 4);
 
     // Core describes the inline form only; every catalog schema this server republishes offers the icon by name and the asset handle as well.
-    const graphCatalog = await call('graph_catalog', {});
     const guide = await call('best_practice_guide', { profile_id: 'technical-explainer' });
-    for (const [source, schema] of [['part_catalog', catalog.schema], ['graph_catalog', graphCatalog.schema], ['graph_catalog operation_schema', graphCatalog.operation_schema], ['best_practice_guide', guide.input_schema]]) {
+    for (const [source, schema] of [['part_catalog', catalog.schema], ['best_practice_guide', guide.input_schema]]) {
       const icon = (schema.$defs ?? schema.definitions).GraphIcon;
       assert.ok(icon.properties.asset_id, `${source}: GraphIcon schema documents asset_id`);
       const takes = value => new RegExp(icon.properties.asset_id.pattern).test(value);
@@ -904,11 +903,11 @@ test('issue67 the bounds comparison reports a drift at every depth, including ea
 
 test('recipe MCP discovers semantic candidates and uses strict bounded input schemas', async () => {
   await feedbackMcpFixture(async ({ registrations, call, fixture }) => {
-    for (const name of ['recipe_catalog', 'recommend_recipes', 'preview_recipe', 'apply_recipe']) assert.ok(registrations.has(name), `Missing ${name}`);
+    for (const name of ['recommend_recipes', 'preview_recipe', 'apply_recipe']) assert.ok(registrations.has(name), `Missing ${name}`);
     fixture.onRequest = async request => request.op === 'recipe_catalog' ? { version: 1, visual_quality_verified: false, recipes: [{ id: 'layer-role-map' }, { id: 'source-reading' }, { id: 'activity-outcome' }] } : { candidates: [{ recipe_id: 'source-reading', variant: 'visual-left', missing_inputs: ['image'], reason: 'Read the source', fallback: 'split-content' }] };
     const found = await call('discover_tools', { query: 'recipe', limit: 20 });
     assert.ok(JSON.stringify(found).includes('recommend_recipes'));
-    assert.equal((await call('recipe_catalog')).recipes.length, 3);
+    assert.equal((await call('recommend_recipes')).recipes.length, 3);
     const candidates = await call('recommend_recipes', { intent: { relationship: 'evidence_reading', item_count: 2 } });
     assert.deepEqual(candidates.candidates[0].missing_inputs, ['image']);
     await call('recommend_recipes', { intent: { relationship: 'entity_instance', actual_relationship: 'entity_instance', item_count: 2, reader_goal: 'understand_relationship' } });
@@ -1003,14 +1002,14 @@ test('recipe MCP actual eight-variant workflow preserves input through PPTX reop
   const content = element => [element.text ?? '', ...(element.children ?? []).map(content), ...(element.rows ?? []).flat()].join('');
   try {
     await client.connect(transport);
-    assert.equal((await call('recipe_catalog')).recipes.length, 10);
+    assert.equal((await call('recommend_recipes')).recipes.length, 10);
     const missing = await call('recommend_recipes', { intent: { relationship: 'evidence_reading', item_count: 2 } });
     assert.ok(missing.candidates.every(candidate => candidate.missing_inputs.includes('image')));
     const created = await call('create_presentation', { title: 'Synthetic recipe workflow', setup: { design_preset: 'minimal', font_family: 'Yu Gothic' } });
     const deck_id = created.deck_id;
-    const roles = await call('component_styles', { deck_id, profile: 'technical_briefing' });
-    assert.equal(roles.roles.title.font_size, 40);
-    assert.equal(roles.roles.source.frame.y, 650);
+    const { roles } = (await call('get_design', { deck_id, component_profile: 'technical_briefing' })).component_profile;
+    assert.equal(roles.title.font_size, 40);
+    assert.equal(roles.source.frame.y, 650);
     await call('edit_slides', { deck_id, expected_revision: 0, operations: Array.from({ length: cases.length - 1 }, (_unused, index) => ({ op: 'insert', id: `slide-${index + 2}`, after: `slide-${index + 1}`, title: '' })) });
     const asset_id = (await call('register_asset', { path: 'synthetic.png' })).asset_id;
     inputs[1].data.image.asset_id = asset_id;
@@ -1119,7 +1118,7 @@ test('recipe MCP applies the recipes that show one figure, with icons by name', 
   const pictures = element => [...(element.type === 'picture' ? [element] : []), ...(element.children ?? []).flatMap(pictures)];
   try {
     await client.connect(transport);
-    const { recipes } = await call('recipe_catalog');
+    const { recipes } = await call('recommend_recipes');
     const listed = recipes.slice(5).flatMap(recipe => recipe.variants.map(variant => [variant.id, variant.part]));
     assert.deepEqual(listed, figures.map(([variant, preset]) => [variant, preset]), 'the input schema takes every variant that the catalog lists');
     const { candidates } = await call('recommend_recipes', { intent: { relationship: 'milestones', item_count: 4, reader_goal: 'plan_actions' } });
@@ -1379,6 +1378,17 @@ test('issue28 MCP rejects misplaced page indices with actionable nesting guidanc
       }
       assert.equal(calls.length, 0);
     } finally { await client.close(); }
+  });
+});
+
+test('a value that fits no form of a union is told what is wrong with the form of its kind, or the kinds', async () => {
+  await feedbackMcpFixture(async ({ registrations }) => {
+    const told = block => editSchema(registrations, 'compose_slide').safeParse({ deck_id: randomUUID(), expected_revision: 0, slide_id: 's1', id: 'page', spec: { title: 'Page', pattern: { id: 'focus/full' }, slots: { primary: block } } }).error?.issues.map(({ path, message }) => [path.at(-1), message]);
+    assert.equal(told({ kind: 'label', text: 'Words' }), undefined);
+    assert.deepEqual(told({ kind: 'label', text: 5 }), [['primary', 'Invalid input: expected string, received number at text']]);
+    assert.deepEqual(told({ kind: 'table' }), [['primary', 'Invalid input: expected array, received undefined at rows']]);
+    const [[, kinds]] = told({ kind: 'gallery', images: [] });
+    assert.match(kinds, /^Invalid option: expected one of "cards"\|.*"table"\|"chart" at kind$/);
   });
 });
 
@@ -1771,11 +1781,10 @@ test('semantic authoring MCP forwards pattern compositions, design tokens and pr
       { title: 'Invalid emphasis', pattern: { id: 'focus/full' }, slots: { primary: { kind: 'emphasis', paragraphs: [{ runs: [{ text: 'Supplied' }] }], emphasis: { strength: 'urgent' } } } },
     ]) assert.equal(schema.safeParse({ ...input, spec: invalid }).success, false, JSON.stringify(invalid).slice(0, 120));
 
-    fixture.onRequest = request => request.op === 'design_tokens' ? { version: 1, source: 'preset:trust' } : { ready: true, op: request.op };
-    assert.equal((await call('design_tokens', { deck_id: created.deck_id })).source, 'preset:trust');
-    assert.equal(calls.at(-1).request.op, 'design_tokens');
-    assert.equal(calls.at(-1).request.deck.title, 'Synthetic patterns');
-    assert.equal(registrations.get('design_tokens').config.annotations.readOnlyHint, true);
+    fixture.onRequest = request => request.op === 'design_tokens' ? { version: 1, source: 'preset:trust' } : { fonts: [] };
+    assert.equal((await call('get_design', { deck_id: created.deck_id })).source, 'preset:trust');
+    assert.deepEqual(calls.slice(-2).map(({ request }) => [request.op, request.deck.title]), [['design_tokens', 'Synthetic patterns'], ['list_fonts', 'Synthetic patterns']]);
+    assert.equal(registrations.get('get_design').config.annotations.readOnlyHint, true);
 
     const generate = registrations.get('generate_report').config.inputSchema;
     assert.equal(generate.safeParse({ prompt: 'Synthetic', slide_count: 3, design_preset: 'trust', language: 'ja' }).success, true);
@@ -1957,14 +1966,14 @@ test('roundtrip feedback skill and initialization expose the short safe authorin
   assert.ok(Buffer.byteLength(skill) < 6000);
   for (const text of ['asset_id', 'apply_operations', 'set_table_headers', 'set_accessibility', 'update_notes', '80 Unicode', 'Serialize core-backed AISlide calls', 'aislide_timing', 'unmet requirements']) assert.ok(skill.includes(text), text);
   for (const path of ['../../../docs/api.md', '../../../docs/authoring/README.md']) assert.ok((await readFile(new URL(path, skillUrl), 'utf8')).length > 0);
-  for (const patterns of ['off', 'on']) await feedbackMcpFixture(async ({ fixture, prompts, resources }) => {
+  await feedbackMcpFixture(async ({ fixture, prompts, resources }) => {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'short-path-instructions', version: '1.0.0' });
     try {
       await McpServer.prototype.connect.call(fixture.instance, serverTransport);
       await client.connect(clientTransport);
       const instructions = client.getInstructions();
-      if (patterns === 'off') assert.ok(Buffer.byteLength(instructions) < 1536);
+      assert.ok(Buffer.byteLength(instructions) < 1536);
       // A client that defers its tools shows no more than the first words.
       assert.match(instructions.slice(0, 160), /compile_report.*design_preset.*Prefer explanatory visuals by default/);
       for (const text of ['Serialize core-backed AISlide calls', 'apply_operations', 'asset_id', 'get_deck_summary', 'unmet requirements', 'at most 8 decks stay open']) assert.ok(instructions.includes(text), text);
@@ -1972,12 +1981,7 @@ test('roundtrip feedback skill and initialization expose the short safe authorin
       for (const text of ['bounded cross-slide', 'accessibility edits', 'revision/hash guards',
         'layers, evidence readings or activity-to-outcome mappings', 'recommend_recipes, preview_recipe and apply_recipe',
         'returned base/candidate hashes on new empty slides', 'recipes choose their own layout and do not verify facts',
-        'Existing slides and approved ledgers keep their scope.']) assert.ok(instructions.includes(text), `${patterns}: ${text}`);
-      assert.equal(instructions.includes('Before placing body content on a new slide'), patterns === 'on');
-      if (patterns === 'on') {
-        assert.ok(instructions.indexOf('recipes choose their own layout') < instructions.indexOf('Before placing body content'));
-        assert.ok(instructions.includes('unless the user asks for free placement, no layout patterns or an existing template'));
-      }
+        'Existing slides and approved ledgers keep their scope.']) assert.ok(instructions.includes(text), text);
       const prompt = await prompts.get('author_presentation').callback();
       const resource = await resources.get('aislide://authoring/workflow').callback();
       assert.equal(prompt.messages[0].content.text, resource.contents[0].text);
@@ -1985,7 +1989,7 @@ test('roundtrip feedback skill and initialization expose the short safe authorin
       assert.ok(!prompt.messages[0].content.text.includes('Existing slides and approved ledgers keep their scope.'),
         'The short initialization safeguard must not duplicate the detailed workflow scope policy');
     } finally { await client.close(); }
-  }, ['--layout-patterns', patterns]);
+  });
 });
 
 test('retest registered rasters expose validated dimensions and preserve image fit inputs', async () => {
@@ -2917,7 +2921,6 @@ test('graph feedback MCP schemas and committed diagnostics stay bounded and sing
     for (const detail_fit of [null, 'truncate', true]) assert.equal(schema.safeParse({ id: 'graph', spec: { ...spec, nodes: [{ ...node, detail: 'Detail', detail_fit }] } }).success, false);
     for (const header_color of ['123ABC', '@dk1', null]) assert.ok(schema.safeParse({ id: 'graph', spec: { ...spec, groups: [{ ...group, header_color }] } }).success);
     for (const header_color of ['red', '@bad', 123]) assert.equal(schema.safeParse({ id: 'graph', spec: { ...spec, groups: [{ ...group, header_color }] } }).success, false);
-    assert.ok(registrations.get('transform_graph').config.inputSchema.safeParse({ spec, operations: [{ op: 'put_node', node }, { op: 'put_group', group }] }).success);
     assert.ok(registrations.get('create_part').config.inputSchema.safeParse({ id: 'part', spec: part }).success);
     assert.ok(registrations.get('preview_slide_revision').config.inputSchema.safeParse({ deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), slide_id: 'slide-1', edits: [{ op: 'update_graph', id: 'graph', spec }, { op: 'update_part', id: 'part', spec: part }] }).success);
     let revision = 0;
@@ -2964,9 +2967,10 @@ test('graph authoring MCP preserves manual routes and waypoints', async () => {
     ], edges: [{ id: 'edge', source: 'source', target: 'target', route: 'manual', waypoints: [[400, 300]], stroke_width: 4, label: 'Request', label_color: '@accent2', label_font_size: 20, source_offset: -0.25, target_offset: 0.25, label_placement: { position: 0.3, side: 'below', offset: 12 }, badge: { number: 7, position: 0.7, size: 28, font_size: 14, fill: '@lt1', color: '@dk1' } }], groups: [{ id: 'group', label: 'Group', x: 0, y: 0, width: 1152, height: 512, padding: 16, header_height: 64, header_font_size: 24 }] };
     await call('create_graph', { id: 'graph', spec });
     assert.deepEqual(calls.at(-1).request.spec, spec);
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic route' });
     const edge = spec.edges[0], group = spec.groups[0];
-    await call('transform_graph', { spec, operations: [{ op: 'put_edge', edge }, { op: 'put_group', group }] });
-    assert.deepEqual(calls.at(-1).request.operations, [{ op: 'put_edge', edge }, { op: 'put_group', group }]);
+    const operations = [{ op: 'put_edge', edge }, { op: 'put_group', group }];
+    assert.deepEqual(registrations.get('apply_graph').config.inputSchema.parse({ deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'graph', operations }).operations, operations);
     const schema = registrations.get('create_graph').config.inputSchema;
     const json = z.toJSONSchema(schema);
     assert.deepEqual(json.properties.spec.properties.edges.items.properties.route.enum, ['straight', 'elbow', 'manual']);
@@ -3026,7 +3030,7 @@ function assertFeedbackWorkflow(prompt, resource) {
     /Default compact mode exposes ten common tools/, /discover_tools.*get_tool_schema/, /resume with get_deck_summary/,
     /No manual progress file or full-document read/, /last successful compact mutation response or get_deck_summary/,
     /Pass asset_id instead of base64/, /page_scope reports unselected pages/,
-    /typed_authoring/, /freeform.*high-volume/, /apply_operations.*complete add_elements/,
+    /authoring_capabilities gives the limits, shapes, fields and models by topic/, /freeform.*high-volume/, /apply_operations.*complete add_elements/,
     /1\.\.128.*one Undo/, /expected_revision and expected_hash/, /set_frame changes geometry only/,
     /set_text_style, set_surface and set_effects are partial updates.*apply_format copies/,
     /kind:"filled".*preserves rich text/, /options\.page_indices.*options:\{page_indices:\[0\]\}/,
@@ -3259,11 +3263,11 @@ test('feedback MCP stub discovery shares reasoned authoring choices without core
 
 test('feedback MCP stub schemas expose bounded typed authoring and source handles', async () => {
   await feedbackMcpFixture(async ({ registrations, calls, call }) => {
-    for (const name of ['apply_operations', 'import_slides', 'create_object']) {
+    for (const name of ['apply_operations', 'import_slides']) {
       const tool = registrations.get(name);
       assert.ok(tool, name);
       assert.equal(tool.config.annotations.openWorldHint, false);
-      assert.equal(tool.config.annotations.readOnlyHint, name === 'create_object');
+      assert.equal(tool.config.annotations.readOnlyHint, false);
       assert.equal(z.toJSONSchema(tool.config.inputSchema, { io: 'input' }).additionalProperties, false);
     }
     const { deck_id } = await call('create_presentation', { title: 'Synthetic target' });
@@ -3320,16 +3324,14 @@ test('feedback MCP stub schemas expose bounded typed authoring and source handle
     const count = calls.length;
     await assert.rejects(() => call('import_slides', unknown), /Unknown deck handle/);
     assert.equal(calls.length, count);
-    await call('create_object', { id: 'draft', kind: 'text' });
-    assert.equal(calls.at(-1).request.op, 'create_object');
   });
 });
 
 test('issue72 every deck-creating tool reports the same open-deck limit and how to free a slot', async () => {
   await feedbackMcpFixture(async ({ registrations, call, calls, fixture }) => {
     fixture.onRequest = request => ({ limits: { request_bytes: 100663296 }, op: request.op });
-    const capabilities = await call('authoring_capabilities');
-    assert.deepEqual(capabilities.limits, { request_bytes: 100663296, open_decks: 8 }, 'the core limits stay and the open-deck limit joins them');
+    const { limits } = await call('authoring_capabilities', { topic: 'limits' });
+    assert.deepEqual(limits, { op: 'authoring_capabilities', request_bytes: 100663296, open_decks: 8 }, 'the core limits stay and the open-deck limit joins them');
     fixture.onRequest = undefined;
     const empty = await call('get_deck_summary');
     assert.equal(empty.max_decks, 8);
@@ -3577,8 +3579,8 @@ test('feedback MCP stub guided graph and part schemas preserve optional field se
     for (const changes of [{ detail: ' ' }, { detail: 'x'.repeat(241) }, { detail_font_size: 41 }, { text_align: 'justify' }, { unknown: true }]) {
       assert.equal(graphSchema.safeParse({ id: 'graph', spec: { ...graph, nodes: [{ ...graph.nodes[0], ...changes }] } }).success, false);
     }
-    await call('transform_graph', { spec: graph, operations: [{ op: 'put_node', node: graph.nodes[0] }, { op: 'put_group', group: { id: 'region', label: 'Region', x: 0, y: 0, width: 1152, height: 512 } }] });
-    assert.equal(calls.at(-1).request.operations[1].group.height, 512);
+    const change = { deck_id: randomUUID(), expected_revision: 0, slide_id: 'slide-1', id: 'graph', operations: [{ op: 'put_node', node: graph.nodes[0] }, { op: 'put_group', group: { id: 'region', label: 'Region', x: 0, y: 0, width: 1152, height: 512 } }] };
+    assert.deepEqual(registrations.get('apply_graph').config.inputSchema.parse(change), change);
     const legacy = { version: 1, title: 'Legacy', nodes: [{ id: 'node', label: 'Legacy', x: 0, y: 88 }] };
     await call('create_graph', { id: 'legacy', spec: legacy });
     assert.deepEqual(calls.at(-1).request.spec, legacy);
@@ -3704,13 +3706,16 @@ test('managed batch MCP live 39 slides and 21 managed roots retain metadata thro
     const operations = variants.map(variant => resolveSchemaRef(batchSchema, resolveSchemaRef(batchSchema, variant).properties.op).const).sort();
     assert.equal(operations.length, 23);
     for (const name of ['set_surface', 'set_effects', 'update_chart', 'remove_elements']) assert.ok(operations.includes(name));
-    const capabilities = await call('authoring_capabilities');
-    assert.deepEqual([...capabilities.typed_authoring.operations].sort(), operations);
-    assert.deepEqual(capabilities.operations.filter(name => operations.includes(name)), [], 'an operation of a batch does not stand among the calls');
-    assert.equal(capabilities.typed_authoring.batch_limit, 128);
-    assert.equal(capabilities.typed_authoring.one_undo, true);
+    const topics = await call('authoring_capabilities');
+    assert.deepEqual(Object.keys(topics), ['limits', 'shapes', 'fields', 'models']);
+    for (const topic of Object.keys(topics)) assert.deepEqual(await call('authoring_capabilities', { topic }), { [topic]: topics[topic] });
+    assert.equal(topics.limits.typed_authoring.batch_limit, 128);
+    assert.equal(topics.limits.typed_authoring.one_undo, true);
     const { deck_id } = await call('create_presentation', { title: 'Synthetic managed assembly' });
     const initial = await call('get_document', { deck_id });
+    // The core names all operations that it has when it is asked for one that it does not have.
+    const [, ...known] = await requestCore({ op: 'apply_operations', document: initial, expected_revision: 0, expected_hash: initial.hash, operations: [{ op: 'none' }] }).catch(({ message }) => message.match(/(?<=`)\w+(?=`)/g));
+    assert.deepEqual(known.sort(), operations);
     await call('edit_slides', { deck_id, expected_revision: initial.revision, operations: Array.from({ length: 38 }, (_, index) => ({ op: 'insert', id: `managed-slide-${index + 2}`, title: `Synthetic ${index + 2}` })) });
     const blank = await call('get_document', { deck_id });
     assert.equal(blank.deck.slides.length, 39);
@@ -3853,11 +3858,11 @@ test('feedback MCP live typed batches and authored slide import preserve content
   try {
     await client.connect(transport);
     const tools = (await client.listTools()).tools;
-    for (const name of ['apply_operations', 'import_slides', 'create_object']) {
+    for (const name of ['apply_operations', 'import_slides']) {
       const tool = tools.find(tool => tool.name === name);
       assert.ok(tool, name);
       assert.equal(tool.annotations.openWorldHint, false, name);
-      assert.equal(tool.annotations.readOnlyHint, name === 'create_object', name);
+      assert.equal(tool.annotations.readOnlyHint, false, name);
       assert.equal(tool.inputSchema.additionalProperties, false, name);
     }
     for (const [name, property] of [['apply_operations', 'operations'], ['import_slides', 'source_slide_ids']]) {
@@ -3865,12 +3870,8 @@ test('feedback MCP live typed batches and authored slide import preserve content
       assert.equal(schema.properties[property].minItems, 1);
       assert.equal(schema.properties[property].maxItems, 128);
     }
-    const capabilities = await call('authoring_capabilities');
-    assert.equal(capabilities.typed_authoring.batch_limit, 128);
-    assert.equal(capabilities.typed_authoring.scale_fonts, false);
-    assert.equal(capabilities.typed_authoring.one_undo, true);
-    assert.equal(capabilities.slide_import.source, 'authored_document_only');
-    assert.equal(capabilities.slide_import.office_visual_parity, false);
+    const { typed_authoring, slide_import } = (await call('authoring_capabilities', { topic: 'limits' })).limits;
+    assert.deepEqual([typed_authoring.scale_fonts, slide_import.source, slide_import.office_visual_parity], [false, 'authored_document_only', false]);
     assertFeedbackWorkflow(await client.getPrompt({ name: 'author_presentation' }), await client.readResource({ uri: 'aislide://authoring/workflow' }));
     const source = await call('create_presentation', { title: 'Synthetic batch source' });
     const target = await call('create_presentation', { title: 'Synthetic merge target' });
@@ -4525,28 +4526,33 @@ test('MCP open list recommendations render native text and keep failed edits ato
   } finally { await client.close(); }
 });
 
-test('MCP layout patterns are opt-in and resolve frames for the deck canvas', async () => {
-  const connect = async (args, name) => {
-    const client = new Client({ name, version: '1.0.0' });
-    await client.connect(new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), ...args], stderr: 'pipe', env: coreEnvironment }));
+test('MCP layout patterns are always there and resolve frames for the deck canvas', async () => {
+  const connect = async (...args) => {
+    const client = new Client({ name: 'layout-patterns-test', version: '1.0.0' });
+    const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), ...args], stderr: 'pipe', env: coreEnvironment });
+    const said = [];
+    transport.stderr.on('data', data => said.push(data));
+    await client.connect(transport);
     const call = async (tool, input = {}) => {
       const result = await client.callTool({ name: tool, arguments: input });
       assert.ok(!result.isError, JSON.stringify(result.content));
       return JSON.parse(result.content[0].text);
     };
-    return { client, call };
+    return { client, call, said: () => Buffer.concat(said).toString().split('\n').filter(line => line.includes('--layout-patterns')) };
   };
-  const disabled = await connect([], 'layout-patterns-off-test');
+  // The former option changes nothing but one line for the operator, whatever its value is.
+  const enabled = await connect();
+  for (const value of ['on', 'off']) {
+    const former = await connect('--layout-patterns', value);
+    try {
+      assert.deepEqual((await former.client.listTools()).tools, (await enabled.client.listTools()).tools);
+      assert.equal(former.client.getInstructions(), enabled.client.getInstructions());
+      assert.match((await former.call('discover_tools', { query: 'layout_patterns' })).tools[0].name, /^layout_patterns$/);
+      assert.equal(former.said().length, 1);
+    } finally { await former.client.close(); }
+  }
   try {
-    assert.equal((await disabled.client.listTools()).tools.some(tool => tool.name === 'layout_patterns'), false);
-    assert.equal((await disabled.call('discover_tools', { query: 'layout pattern' })).tools.some(tool => tool.name === 'layout_patterns'), false);
-    assert.equal((await disabled.client.callTool({ name: 'get_tool_schema', arguments: { name: 'layout_patterns' } })).isError, true);
-    assert.doesNotMatch(disabled.client.getInstructions(), /layout_patterns/);
-  } finally { await disabled.client.close(); }
-  const enabled = await connect(['--layout-patterns', 'on'], 'layout-patterns-on-test');
-  try {
-    assert.ok((await enabled.client.listTools()).tools.some(tool => tool.name === 'layout_patterns'));
-    assert.match(enabled.client.getInstructions(), /layout_patterns/);
+    assert.deepEqual(enabled.said(), []);
     const contrast = await enabled.call('layout_patterns', { relationship: 'contrast' });
     assert.ok(contrast.patterns.some(pattern => pattern.id === 'split/1-1'));
     assert.equal(contrast.patterns[0].slots, undefined);
@@ -4569,7 +4575,7 @@ test('MCP layout patterns are opt-in and resolve frames for the deck canvas', as
       const created = await enabled.call('create_presentation', { title: 'Synthetic slots below a title', ...(design_preset ? { setup: { design_preset } } : {}) });
       const own = { deck_id: created.deck_id };
       if (width !== 1280) await enabled.call('resize_canvas', { ...own, expected_revision: 0, width, height, mode: 'scale' });
-      const { frames, gaps } = await enabled.call('design_tokens', own);
+      const { frames, gaps } = await enabled.call('get_design', own);
       const { body, slots: [left, right] } = await enabled.call('layout_patterns', { ...own, pattern_id: 'split/1-1' });
       assert.deepEqual(body, Object.fromEntries(Object.entries(frames.body).map(([side, value]) => [side, Math.round(value)])), `${design_preset} ${width}`);
       assert.ok(Math.min(left.frame.y, right.frame.y) >= frames.title.y + frames.title.height, `${design_preset} ${width}`);
@@ -4590,77 +4596,53 @@ test('MCP layout patterns are opt-in and resolve frames for the deck canvas', as
   } finally { await enabled.client.close(); }
 });
 
-test('MCP layout patterns can be switched from the prompt without changing the startup flag or the document', async () => {
-  const connect = async (args, name) => {
-    const client = new Client({ name, version: '1.0.0' });
-    let notifications = 0;
-    client.setNotificationHandler(ToolListChangedNotificationSchema, () => { notifications += 1; });
-    await client.connect(new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), ...args], stderr: 'pipe', env: coreEnvironment }));
-    const call = async (tool, input = {}) => {
-      const result = await client.callTool({ name: tool, arguments: input });
-      assert.ok(!result.isError, JSON.stringify(result.content));
-      return JSON.parse(result.content[0].text);
-    };
-    const listed = async () => (await client.listTools()).tools.map(tool => tool.name);
-    return { client, call, listed, notifications: () => notifications };
+test('get_design answers what a deck looks like, and update_design takes its design back', { timeout: 120000 }, async () => {
+  const client = new Client({ name: 'get-design-test', version: '1.0.0' });
+  const refused = async (name, input) => { const { isError, content } = await client.callTool({ name, arguments: input }); assert.equal(isError, true, JSON.stringify(input)); return content[0].text; };
+  const call = async (name, args = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, `${name}: ${JSON.stringify(result.content)}`);
+    return JSON.parse(result.content[0].text);
   };
-  const rejected = async (session, tool, input) => (await session.client.callTool({ name: tool, arguments: input })).isError === true;
-
-  const off = await connect([], 'layout-patterns-prompt-off');
   try {
-    assert.equal((await off.listed()).includes('layout_patterns'), false);
-    assert.equal((await off.listed()).includes('set_layout_patterns'), false, 'the switch stays an advanced tool, so the initial surface is unchanged');
-    const found = await off.call('discover_tools', { query: 'layout' });
-    assert.ok(found.tools.some(tool => tool.name === 'set_layout_patterns'));
-    assert.equal(found.tools.some(tool => tool.name === 'layout_patterns'), false);
-    assert.equal(await rejected(off, 'layout_patterns', {}), true, 'a direct call is refused while the guide is off');
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs')], stderr: 'pipe', env: coreEnvironment }));
+    const { presets } = await call('get_design');
+    const [trust] = (await call('get_design', { preset_id: 'trust' })).presets;
+    assert.deepEqual([presets.length, trust.id, trust.design.layouts.map(({ id }) => id)], [7, 'trust', presets.find(({ id }) => id === 'trust').design.layouts.map(({ id }) => id)]);
+    assert.ok(!presets.some(({ design }) => JSON.stringify(design).includes('"elements"')) && trust.design.layouts.every(({ elements }) => elements));
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic design', setup: { design_preset: 'trust' } });
+    const short = await call('get_design', { deck_id });
+    assert.deepEqual([short.source, short.revision, short.embedded_fonts, short.frames.title.x > 0, short.card.surface], ['preset:trust', 0, [], true, 'tint']);
+    assert.deepEqual(['design', 'component_profile'].filter(field => field in short), []);
+    const { component_profile, ...tokens } = await call('get_design', { deck_id, component_profile: 'technical_briefing' });
+    assert.equal(component_profile.profile, 'technical_briefing');
+    assert.deepEqual(tokens, short);
 
-    const status = await off.call('set_layout_patterns', { mode: 'status' });
-    assert.deepEqual([status.layout_patterns, status.changed, status.startup, status.source, status.persistent], ['off', false, 'off', 'startup', false]);
-    assert.match(status.instruction, /Do not use layout_patterns/);
-    assert.equal(off.notifications(), 0, 'status never announces a change');
-
-    const turnedOn = await off.call('set_layout_patterns', { mode: 'on' });
-    assert.deepEqual([turnedOn.layout_patterns, turnedOn.changed, turnedOn.startup, turnedOn.source], ['on', true, 'off', 'prompt']);
-    assert.match(turnedOn.instruction, /choose a pattern with layout_patterns/);
-    await new Promise(done => setTimeout(done, 100));
-    assert.equal(off.notifications(), 1);
-    assert.ok((await off.listed()).includes('layout_patterns'));
-    assert.ok((await off.call('discover_tools', { query: 'layout_patterns' })).tools.some(tool => tool.name === 'layout_patterns' && tool.loaded));
-    assert.equal((await off.call('layout_patterns', { relationship: 'contrast' })).patterns.some(pattern => pattern.id === 'split/1-1'), true);
-    assert.equal((await off.call('get_tool_schema', { name: 'layout_patterns' })).name, 'layout_patterns');
-
-    const again = await off.call('set_layout_patterns', { mode: 'on' });
-    assert.equal(again.changed, false);
-    await new Promise(done => setTimeout(done, 100));
-    assert.equal(off.notifications(), 1, 'repeating the same mode is not a change');
-
-    const turnedOff = await off.call('set_layout_patterns', { mode: 'off' });
-    assert.deepEqual([turnedOff.layout_patterns, turnedOff.changed, turnedOff.source], ['off', true, 'prompt']);
-    await new Promise(done => setTimeout(done, 100));
-    assert.equal(off.notifications(), 2);
-    assert.equal((await off.listed()).includes('layout_patterns'), false);
-    assert.equal((await off.call('discover_tools', { query: 'layout pattern' })).tools.some(tool => tool.name === 'layout_patterns'), false);
-    assert.equal(await rejected(off, 'get_tool_schema', { name: 'layout_patterns' }), true);
-    assert.equal(await rejected(off, 'layout_patterns', { relationship: 'contrast' }), true);
-
-    for (const input of [{ mode: 'auto' }, { mode: 'ON' }, {}, { mode: 'on', extra: true }]) assert.equal(await rejected(off, 'set_layout_patterns', input), true, JSON.stringify(input));
-    assert.deepEqual((await off.call('get_deck_summary')).decks, [], 'switching never creates or changes a document');
-  } finally { await off.client.close(); }
-
-  const on = await connect(['--layout-patterns', 'on'], 'layout-patterns-prompt-on');
-  try {
-    assert.ok((await on.listed()).includes('layout_patterns'));
-    assert.match(on.client.getInstructions(), /layout_patterns/);
-    const status = await on.call('set_layout_patterns', { mode: 'status' });
-    assert.deepEqual([status.layout_patterns, status.startup, status.source], ['on', 'on', 'startup']);
-    const declined = await on.call('set_layout_patterns', { mode: 'off' });
-    assert.deepEqual([declined.layout_patterns, declined.changed, declined.startup, declined.source], ['off', true, 'on', 'prompt']);
-    assert.equal((await on.listed()).includes('layout_patterns'), false);
-    assert.equal(await rejected(on, 'layout_patterns', {}), true);
-    assert.equal((await on.call('set_layout_patterns', { mode: 'on' })).layout_patterns, 'on');
-    assert.ok((await on.listed()).includes('layout_patterns'));
-  } finally { await on.client.close(); }
+    // Read and sent back, a design changes nothing: that of a preset, of a deck with a second master, a theme of its own, a picture and a page number, and
+    // of the files made from them.
+    const unchanged = async deck_id => {
+      const { design, revision, hash } = await call('get_design', { deck_id, detail: 'full' });
+      const answer = await call('update_design', { deck_id, expected_revision: revision, design });
+      assert.deepEqual([answer.revision, answer.hash, answer.renderWarnings], [revision, hash, undefined]);
+      return design;
+    };
+    const design = await unchanged(deck_id);
+    assert.deepEqual(design, (await call('get_document', { deck_id })).deck.design);
+    const picture = { type: 'picture', id: 'logo', x: 1100, y: 24, width: 96, height: 48, base64: (await sharp({ create: { width: 2, height: 1, channels: 3, background: '#0017c1' } }).png().toBuffer()).toString('base64'), mime_type: 'image/png', alt: 'Logo' };
+    design.masters.push({ id: 'second', name: 'Second', background: '@lt1', elements: [picture], theme: { ...design.theme, name: 'Second theme' } });
+    design.layouts.push({ id: 'own', name: 'Own', master_id: 'second', hide_master_graphics: true, background: '@lt2', elements: [{ type: 'text', id: 'heading', x: 64, y: 80, width: 900, height: 90, text: 'Heading', font_size: 40, color: '@dk1', bold: true, format: { placeholder: { kind: 'title', index: 0 } } }] });
+    await call('update_design', { deck_id, expected_revision: 0, design });
+    await call('set_design_field', { deck_id, expected_revision: 1, field: { master_id: 'second', kind: 'slide_number', reference_date: '2027-01-15' } });
+    assert.equal((await unchanged(deck_id)).masters[1].elements[0].base64, picture.base64);
+    for (const [op, input, open] of [['export_presentation', {}, base64 => call('open_pptx', { base64 })], ...['potx', 'thmx'].map(kind => ['export_template', { kind }, base64 => call('import_template', { kind, base64 })])]) {
+      const { base64 } = await requestCore({ op, ...input, document: await call('get_document', { deck_id }) });
+      await unchanged((await open(base64)).deck_id);
+    }
+    const plain = await call('compile_report', { report: { title: 'Synthetic', subtitle: '', period: '', source: '', sections: [{ title: 'Statement', layout: 'statement', body: ['Synthetic'] }] } });
+    assert.equal((await call('get_design', { deck_id: plain.deck_id, detail: 'full' })).design, null);
+    assert.match(await refused('get_design', { deck_id, preset_id: 'trust' }), /not both/);
+    for (const more of [{ detail: 'full' }, { component_profile: 'technical_briefing' }]) assert.match(await refused('get_design', more), /belong to deck_id/);
+  } finally { await client.close(); }
 });
 
 test('MCP bounded graph annotations honor small fonts and report actionable group bounds', async () => {
@@ -5302,7 +5284,7 @@ test('G23 G25 MCP master fields and themes use strict typed revisioned tools', a
   try {
     await client.connect(transport);
     const created = await call('create_presentation', { title: 'Synthetic master fields' });
-    const design = await call('design_defaults');
+    const design = await requestCore({ op: 'design_defaults' });
     await call('update_design', { deck_id: created.deck_id, expected_revision: 0, design });
     const before = await call('get_document', { deck_id: created.deck_id });
     const field = { master_id: 'master-1', kind: 'slide_number', reference_date: '2026-09-18' };
@@ -5346,7 +5328,7 @@ test('MCP takes the frame of a turned object that begins beyond the edge of the 
   } finally { await client.close(); }
 });
 
-test('MCP cell-path helpers are strict read-only candidates and cell batches are atomic and undoable', async () => {
+test('MCP edit_vector is a strict read-only candidate and cell batches are atomic and undoable', async () => {
   const client = new Client({ name: 'cell-path-test', version: '1.0.0' });
   const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full'], stderr: 'pipe', env: coreEnvironment });
   const call = async (name, args = {}) => {
@@ -5359,13 +5341,10 @@ test('MCP cell-path helpers are strict read-only candidates and cell batches are
   try {
     await client.connect(transport);
     const tools = (await client.listTools()).tools;
-    for (const name of ['set_table_cell_text', 'edit_vector']) assert.equal(tools.find(tool => tool.name === name)?.annotations?.readOnlyHint, true);
+    assert.equal(tools.find(tool => tool.name === 'edit_vector')?.annotations?.readOnlyHint, true);
     const created = await call('create_presentation', { title: 'Cell path test' });
     await call('apply_transaction', { deck_id: created.deck_id, expected_revision: 0, operations: [{ op: 'add', path: '/deck/slides/0/elements/-', value: table }, { op: 'add', path: '/deck/slides/0/elements/-', value: polygon }] });
     const before = await call('get_document', { deck_id: created.deck_id });
-    const cell = await call('set_table_cell_text', { element: table, row: 0, column: 0, text: 'Changed' });
-    assert.equal(cell.rows[0][0], 'Changed');
-    assert.equal(cell.format.cells[0].style.text_format.paragraphs[0].runs[0].style.italic, true);
     const vector = await call('edit_vector', { element: polygon, path });
     assert.deepEqual(vector.visual, { ...polygon.visual, path });
     assert.deepEqual(vector.points, [[0, 0], [0.5, 0], [1, 1], [0, 1]]);
@@ -5374,13 +5353,13 @@ test('MCP cell-path helpers are strict read-only candidates and cell batches are
       ['edit_vector', { element: { ...polygon, unknown: true }, path }],
       ['edit_vector', { element: polygon, path: { ...path, unknown: true } }],
       ['edit_vector', { element: polygon, path, unknown: true }],
-      ['set_table_cell_text', { element: table, row: 0, column: 0, text: 'X', unknown: true }],
       ['edit_table', { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', id: 'table', operations: [{ op: 'set_cell_text', row: 0, column: 0, text: 'Changed' }, { op: 'set_cell_text', row: 0, column: 1, text: 'Follower' }] }],
       ['edit_table', { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', id: 'table', operations: [{ op: 'set_cell_text', row: 0, column: 0, text: 'Changed', unknown: true }] }],
     ]) assert.equal((await client.callTool({ name, arguments: args })).isError, true, name);
     assert.deepEqual(await call('get_document', { deck_id: created.deck_id }), before);
     await call('edit_table', { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', id: 'table', operations: [{ op: 'set_cell_text', row: 0, column: 0, text: 'Changed' }] });
-    assert.equal((await call('get_document', { deck_id: created.deck_id })).deck.slides[0].elements[0].rows[0][0], 'Changed');
+    const [cell] = (await call('get_document', { deck_id: created.deck_id })).deck.slides[0].elements;
+    assert.deepEqual([cell.rows[0][0], cell.format.cells[0].style.text_format.paragraphs[0].runs[0].style.italic], ['Changed', true]);
     await call('undo', { deck_id: created.deck_id });
     assert.equal((await call('get_document', { deck_id: created.deck_id })).hash, before.hash);
   } finally { await client.close(); }
@@ -5444,7 +5423,7 @@ test('MCP generates, edits and saves with the GUI closed', async () => {
     await client.connect(transport);
     const tools = await client.listTools();
     assert.ok(tools.tools.some((tool) => tool.name === 'compile_report'));
-    const report = await call('sample_report');
+    const report = await requestCore({ op: 'sample' });
     const result = await call('compile_report', { report });
     assert.equal(result.slides, 12);
     await call('update_text', { deck_id: result.deck_id, slide_id: 's1', element_id: 'title', text: 'MCP edited title' });
@@ -5475,7 +5454,7 @@ test('a full preview of a deck of more than eight pages asks for its pages', asy
   };
   try {
     await client.connect(transport);
-    const compiled = JSON.parse(await raw('compile_report', { report: JSON.parse(await raw('sample_report')) }));
+    const compiled = JSON.parse(await raw('compile_report', { report: await requestCore({ op: 'sample' }) }));
     assert.equal(compiled.slides, 12);
     const deck_id = compiled.deck_id;
     const summary12 = JSON.parse(await raw('get_deck_summary', { deck_id, limit: 1 }));
@@ -5545,7 +5524,7 @@ test('issue78, issue79 and issue85 MCP reports theme fonts, template effects and
     assert.equal(imported.theme_fonts[0].scope, 'default');
     assert.equal(imported.theme_fonts[0].minor.latin.state, 'specified');
     assert.deepEqual(imported.template_effects.removed, { transitions: 0, animations: 0 });
-    assert.deepEqual((await call('design_tokens', { deck_id: imported.deck_id })).theme_fonts, imported.theme_fonts);
+    assert.deepEqual((await call('get_design', { deck_id: imported.deck_id })).theme_fonts, imported.theme_fonts);
 
     const { layout: preflight } = await call('preflight_presentation', { deck_id: imported.deck_id });
     assert.ok(preflight.checks.map(check => check.id ?? check).includes('slide_transitions'));

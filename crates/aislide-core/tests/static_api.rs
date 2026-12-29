@@ -343,7 +343,6 @@ fn retest_image_aspect_warning_distinguishes_stretch_from_contain_and_cover() {
 fn delivery_preparation_is_read_only_and_hashes_requested_artifacts() {
     use sha2::{Digest, Sha256};
     let capabilities=execute_request(json!({"op":"authoring_capabilities"})).unwrap();
-    assert!(capabilities["operations"].as_array().unwrap().contains(&json!("prepare_delivery")));
     assert_eq!(capabilities["delivery"]["output_bytes"],32*1024*1024);
     assert_eq!(capabilities["delivery"]["notes_opt_in"],true);
     let mut deck=document()["deck"].clone();
@@ -470,38 +469,20 @@ fn delivery_preparation_reports_source_metadata_without_raw_data_and_rejects_sta
 #[test]
 fn visual_authoring_capabilities_publish_bounded_shared_contracts() {
     let capabilities=execute_request(json!({"op":"authoring_capabilities"})).unwrap();
-    for operation in ["preview_presentation","preflight_presentation","preview_slide_revision","apply_slide_revision"] {
-        assert!(capabilities["operations"].as_array().unwrap().contains(&json!(operation)));
-    }
     assert_eq!(capabilities["visual_authoring"]["preview_pages"],8);
     assert_eq!(capabilities["visual_authoring"]["preview_max_dimension"],1600);
     assert_eq!(capabilities["visual_authoring"]["revision_edits"],16);
-    assert!(capabilities["visual_authoring"]["revision_edit_schema"].is_object());
 }
 
 #[test]
-fn authoring_capabilities_point_to_the_part_and_graph_catalogs_and_stay_below_the_structured_content_limit() {
-    let capabilities=execute_request(json!({"op":"authoring_capabilities"})).unwrap();
-    let schema=&capabilities["visual_authoring"]["revision_edit_schema"];
-    let definitions=schema["$defs"].as_object().unwrap();
-    for embedded in ["PartSpec","PartData","GraphSpec","GraphNode","GraphEdge","GraphGroup"] {
-        assert!(!definitions.contains_key(embedded),"{embedded} is published by part_catalog and graph_catalog, not repeated here");
+fn authoring_capabilities_hold_no_schema_and_no_list_that_another_answer_gives() {
+    fn visit(value:&Value) {
+        for (key,value) in value.as_object().into_iter().flatten() {
+            assert!(!key.ends_with("schema") && key!="charts" && !(key=="operations" && value.is_array()),"{key}");
+            visit(value);
+        }
     }
-    let variants=schema["oneOf"].as_array().unwrap();
-    for (op,catalog) in [("update_part","part_catalog"),("update_graph","graph_catalog")] {
-        let variant=variants.iter().find(|variant| variant["properties"]["op"]["const"]==op).unwrap();
-        let spec=&variant["properties"]["spec"];
-        assert_eq!(spec["type"],"object","{op}");
-        assert!(spec["description"].as_str().unwrap().contains(catalog),"{op}: {spec}");
-        assert!(variant["required"].as_array().unwrap().contains(&json!("spec")),"{op} still requires spec");
-    }
-    for catalog in ["part_catalog","graph_catalog"] {
-        assert!(execute_request(json!({"op":catalog})).unwrap()["schema"].is_object(),"{catalog} publishes the schema the pointer names");
-    }
-    // MCP's full tool profile duplicates a response into structuredContent only up to 64 KiB (tools/mcp.mjs). Three quarters of that
-    // leaves room for the catalogs to grow without dropping structuredContent again.
-    let bytes=serde_json::to_vec(&capabilities).unwrap().len();
-    assert!(bytes<=48*1024,"authoring_capabilities is {bytes} bytes");
+    visit(&execute_request(json!({"op":"authoring_capabilities"})).unwrap());
 }
 
 #[test]

@@ -239,7 +239,7 @@ function verifyMedia(bytes, specs) {
 
 try {
   await client.connect(transport);
-  const catalog = await call('graph_catalog');
+  const { presets: [catalog] } = await call('part_catalog', { preset_id: 'diagram/custom' });
   let cloud;
   const specs = catalog.examples.map((entry) => structuredClone(entry.spec));
   specs.push({

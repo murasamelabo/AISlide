@@ -130,7 +130,7 @@ than deleting masters or flattening unchanged notes.
 
 ## Interfaces
 
-- Core: `set_master_theme`, `set_design_field`, `design_capabilities`.
+- Core: `set_master_theme`, `set_design_field`, `design_capabilities` (MCP `authoring_capabilities` with `topic:"fields"`).
 - Core/MCP: `update_rich_notes` with `document`/`expected_revision`/`slide_id`/
     `paragraphs`, and `update_auxiliary_design` with `document`/`expected_revision`/
     `design`. MCP substitutes `deck_id` for the document.

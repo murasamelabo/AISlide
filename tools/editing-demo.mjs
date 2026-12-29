@@ -283,8 +283,8 @@ async function measure(session) {
   return result;
 }
 
-async function chartDeck(design, capabilities, smoke) {
-  const available = capabilities.charts.filter((entry) => entry.create === true);
+async function chartDeck(design, kinds, smoke) {
+  const available = kinds.filter((entry) => entry.create === true);
   assert.ok(available.length > 0 && available.length <= 32, 'Expected 1..32 creatable chart kinds; split a future larger catalog before exporting');
   const entries = smoke ? available.filter((entry) => ['combo', 'bubble'].includes(entry.id)) : available;
   const slides = [];
@@ -505,17 +505,17 @@ async function main() {
   const capabilities = await client.authoringCapabilities();
   const catalog = await client.objectCatalog();
   const manifest = { sources: 'synthetic', status: 'qualification', mode: options.smoke ? 'smoke' : 'full', actualCapabilities: capabilities, objectCatalog: catalog, sourceDeckBaseline: [], files: [], officeParityVerified: false, schemaVerified: false, generatorSha256: sha256(await readFile(fileURLToPath(import.meta.url))), budgets: { slidesPerDeck: 32, outputFiles: 96, outputBytes: 64 * 1024 * 1024, fontFiles: 1, fontBytes: 1024 * 1024, requests: 1200 } };
-  const design = await client.designDefaults();
+  const design = await requestCore({ op: 'design_defaults' });
   const font = await fontFixture(options, options.directory);
   manifest.font = { ...font }; delete manifest.font.base64;
   const session = await featureDeck(design, font, options);
   const editedFeatures = await saveDeck(options.directory, manifest, 'editing-features', session, qualifyFeatures, font);
-  const charts = await client.createDocument({ id: `editing-charts-${Date.now()}`, deck: await chartDeck(design, capabilities, options.smoke) });
+  const charts = await client.createDocument({ id: `editing-charts-${Date.now()}`, deck: await chartDeck(design, catalog.chart_capabilities, options.smoke) });
   await saveDeck(options.directory, manifest, 'editing-charts', charts, qualifyCharts);
   await saveDeck(options.directory, manifest, 'editing-portrait', await portraitDeck(design), qualifyPortrait);
   await additionalOutputs(options.directory, manifest, editedFeatures);
   manifest.staticExportScope = { pageIndices: [4], wholeFeatureDeck: 'Not exercised by this demo. The renderer supports modeled effects with explicit approximation/rasterization warnings; unsupported details reject.' };
-  manifest.chartSelection = { created: charts.document.deck.slides.map((slide) => slide.elements.find((element) => element.type === 'chart').kind), notCreated: capabilities.charts.filter((entry) => !entry.create), quantitativeReadOnly: { capabilityDeclarationsOnly: true, reason: 'No recognized public statistical input contract is assumed. New creatable native kinds use the actual factory automatically.' } };
+  manifest.chartSelection = { created: charts.document.deck.slides.map((slide) => slide.elements.find((element) => element.type === 'chart').kind), notCreated: catalog.chart_capabilities.filter((entry) => !entry.create), quantitativeReadOnly: { capabilityDeclarationsOnly: true, reason: 'No recognized public statistical input contract is assumed. New creatable native kinds use the actual factory automatically.' } };
   manifest.coverage = coverage(manifest);
   assert.equal(manifest.coverage.length, 28);
   manifest.optionalPartMetadata = { enabled: options.withParts, count: editedFeatures.document.parts?.length ?? 0 };

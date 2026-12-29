@@ -370,7 +370,6 @@ fn issue61_saved_icon_columns_follow_the_stored_part_metadata_rules() {
 
 #[test]
 fn issue22_stale_copy_error_identifies_part_and_recovery() {
-    assert!(execute_request(json!({"op":"authoring_capabilities"})).unwrap()["operations"].as_array().unwrap().contains(&json!("detach_part")));
     let document = issue22_stale_native_document();
     let error = execute_request(json!({"op":"edit_slides","document":document,"expected_revision":0,"operations":[{"op":"duplicate","slide_id":"slide","id":"copy"}]})).unwrap_err().to_string();
     for detail in ["slide_id=slide", "element_id=managed", "detach_part", "native shapes remain"] { assert!(error.contains(detail), "missing {detail}: {error}"); }

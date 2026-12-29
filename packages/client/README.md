@@ -369,12 +369,14 @@ The helper accepts supplied SVG/PNG/JPEG bytes and returns PNG/JPEG `GraphIcon` 
 Transactional design and insertion helpers apply to authored documents and the supported native subset of reopened presentations:
 
 ```js
-const design = await client.designDefaults();
+const { design } = session.document.deck;
+design.masters[0].name = 'Synthetic master';
 const catalog = await client.objectCatalog();
 await session.updateDesign(design, { expectedRevision: session.revision });
 const slideId = session.document.deck.slides[0].id;
 await session.assignLayout(slideId, 'title-content', { expectedRevision: session.revision });
-await session.addObject(slideId, { id: 'callout', kind: 'shape', preset: 'wedgeRoundRectCallout' }, { expectedRevision: session.revision });
+const callout = await client.createObject({ id: 'callout', kind: 'shape', preset: 'wedgeRoundRectCallout' });
+await session.applyOperations([{ op: 'add_elements', slide_id: slideId, elements: [callout] }], { expectedRevision: session.revision });
 const theme = structuredClone(design.theme);
 theme.colors.accent1 = 'B53055';
 await session.applyTheme(theme, { expectedRevision: session.revision });
@@ -425,7 +427,7 @@ The deck then holds the picture itself, not the name.
 
 `client.createObject()` returns a validated element without mutating a session. Session helpers hold the same busy guard across the core transformation and commit, retain undo receipts, and check cancellation before committing. Reopened designs support ID-based master/layout additions, removals and reassignment, with immutable origins and unknown-XML/reference guards. Ordinary native shapes and other objects are editable only within their represented subset; unsupported replacements fail rather than flatten content. See the [authoring model](../../docs/api.md#authoring-model) for rich text, visual styles, paths, master themes and fields.
 
-`client.authoringCapabilities()` and `client.designCapabilities()` expose operation limits and supported subsets. The object catalog has 24 chart kinds: 18 classic and six chartEx; see the [chartEx guide](../../docs/authoring/chart-ex.md) for the histogram Office/schema compatibility exception. The `color` of a chart series is optional: without it the core takes the next theme accent. New charts get a designed look in `options.style`, which the resulting document contains; see [the look of new charts](../../docs/authoring/chart-look.md). Full method signatures and payloads are in [index.d.mts](index.d.mts) and [types.ts](types.ts), including search/replacement, selection, image/table/vector editing, bounded Boolean operations, review and comments. See [capability discovery](../../docs/api.md#capability-discovery), [local proofing](../../docs/authoring/proofing-format-painter.md), [document fonts](../../docs/authoring/fonts.md) and [master fields and themes](../../docs/authoring/master-fields-themes.md) for scoped contracts rather than assuming general Office parity.
+`client.authoringCapabilities()` and `client.designCapabilities()` expose limits and supported subsets; the types of the methods describe their inputs. The object catalog has 24 chart kinds: 18 classic and six chartEx; see the [chartEx guide](../../docs/authoring/chart-ex.md) for the histogram Office/schema compatibility exception. The `color` of a chart series is optional: without it the core takes the next theme accent. New charts get a designed look in `options.style`, which the resulting document contains; see [the look of new charts](../../docs/authoring/chart-look.md). Full method signatures and payloads are in [index.d.mts](index.d.mts) and [types.ts](types.ts), including search/replacement, selection, image/table/vector editing, bounded Boolean operations, review and comments. See [capability discovery](../../docs/api.md#capability-discovery), [local proofing](../../docs/authoring/proofing-format-painter.md), [document fonts](../../docs/authoring/fonts.md) and [master fields and themes](../../docs/authoring/master-fields-themes.md) for scoped contracts rather than assuming general Office parity.
 
 `exportPresentation()` rejects stale source bindings and measured text errors in newly authored documents. It returns PPTX base64, but does not itself write to disk. The native application and MCP use create-new publication.
 

@@ -8,10 +8,14 @@ const operation = (op, fields, more = []) => ({ tool: 'apply_operations', given:
 const tool = (tool, example = {}, note, given = ['deck_id']) => ({ tool, given, example, ...(note ? { note } : {}) });
 const check = name => tool('preflight_presentation', { checks: [name] });
 const picture = note => tool('preview_presentation', { options: { page_indices: [0] } }, note);
+const topic = name => tool('authoring_capabilities', { topic: name }, undefined, []);
+// A tool that changed a copy of an object or a diagram: the one that changes it on its slide.
+const inPlace = (name, fields) => tool(name, { slide_id: 's2', ...fields }, 'It changes the slide itself, in one Undo.', ['deck_id', 'expected_revision']);
 
 const steps = { version: 1, preset: 'flow/open-steps', title: 'Steps', data: { kind: 'open_steps', steps: [{ label: 'Ask' }, { label: 'Decide' }] } };
 const graph = { version: 1, title: 'Request path', nodes: [{ id: 'app', label: 'App', x: 80, y: 200 }, { id: 'store', label: 'Store', x: 480, y: 200 }], edges: [{ id: 'saves', source: 'app', target: 'store', label: 'saves' }] };
 const frame = { x: 72, y: 120, width: 500, height: 80 };
+const table = { ...operation('add_elements', { elements: [{ type: 'table', id: 'plan', ...frame, rows: [['Step', 'Owner'], ['Draft', 'Design']], font_size: 16 }] }), note: 'Give a new object its content at once; the core fills in the look of tables and charts.' };
 
 export const removedTools = {
 	add_elements: operation('add_elements', { elements: [{ type: 'rect', id: 'box', ...frame, fill: '@accent1' }] }),
@@ -53,6 +57,30 @@ export const removedTools = {
 	inspect_document: check('personal_data'),
 	render_element_preview: picture(),
 	compute_chart_presentation: picture('The picture shows trend lines, error bars and axes; the SDK has their numbers (computeChartPresentation).'),
+	add_object: table,
+	create_object: table,
+	add_diagram: { ...operation('add_part', { id: 'flow', spec: steps }), note: 'It takes 2-5 steps; more make a diagram (diagram/custom of part_catalog).' },
+	transform_graph: inPlace('apply_graph', { id: 'map', operations: [{ op: 'put_node', node: { id: 'cache', label: 'Cache', x: 280, y: 360 } }] }),
+	set_proofing_language: operation('set_text_style', { ids: ['t'], style: { language: 'ja-JP' } }),
+	format_text_element: inPlace('format_text', { id: 't', start: 0, end: 3, style: { bold: true } }),
+	replace_element_text: inPlace('replace_text_content', { id: 't', text: 'New words' }),
+	set_table_cell_text: inPlace('edit_table', { id: 'table', operations: [{ op: 'set_cell_text', row: 1, column: 1, text: '3' }] }),
+	capacity_profiles: topic('limits'),
+	design_capabilities: topic('fields'),
+	object_catalog: topic('shapes'),
+	provider_status: topic('models'),
+	segmentation_status: topic('models'),
+	sample_report: tool('get_tool_schema', { name: 'compile_report' }, 'The resource aislide://report/example holds a whole report.', []),
+	best_practice_profiles: tool('best_practice_guide', {}, undefined, []),
+	proposal_guide: tool('propose_presentation', {}, undefined, []),
+	recipe_catalog: tool('recommend_recipes', {}, undefined, []),
+	component_styles: tool('get_design', { component_profile: 'technical_briefing' }),
+	design_tokens: tool('get_design'),
+	design_presets: tool('get_design', {}, 'With preset_id it gives that preset complete.', []),
+	design_defaults: tool('get_design', { preset_id: 'trust' }, 'With deck_id and detail:"full" it gives the design of a deck, which update_design takes back.', []),
+	graph_catalog: tool('part_catalog', { preset_id: 'diagram/custom' }, 'get_tool_schema shows the operations of apply_graph.', []),
+	import_proofing_dictionary: tool('proof_text', { language: 'en-US', dictionary: { format: 'wordlist', content: 'slide\nreport' } }, undefined, ['text']),
+	set_layout_patterns: tool('layout_patterns', {}, 'It is always there and needs no switch.', []),
 };
 
 const call = ({ tool, given, example }) => {

@@ -929,7 +929,7 @@ test('phase3 WordArt uses shaped core outlines and discards obsolete asynchronou
   const { calls, errors } = await mount(page, 'object', element, true, true);
   await started;
   const changed = { ...element, text: 'Updated affinity 日本語', visual: { text_warp: 'arch_down' } };
-  await page.evaluate(`(async () => { const harness = window.panelHarness; const current = harness.initial.document.deck.slides[0].elements[0]; const next = await harness.client.replaceElementText({ element: current, text: ${JSON.stringify(changed.text)} }); next.visual = { ...next.visual, text_warp: 'arch_down' }; await harness.replacePreviewElement(next); })()`);
+  await page.evaluate(`(async () => { const harness = window.panelHarness; const current = harness.initial.document.deck.slides[0].elements[0]; const next = await harness.client.request({ op: 'replace_element_text', element: current, text: ${JSON.stringify(changed.text)} }); next.visual = { ...next.visual, text_warp: 'arch_down' }; await harness.replacePreviewElement(next); })()`);
   await waitRevision(page, 1);
   release!();
   const preview = page.getByTestId('wordart-preview').locator('[data-core-preview]');

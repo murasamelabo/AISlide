@@ -259,8 +259,6 @@ fn simple_polygons_keep_the_existing_vertex_capacity_and_capabilities_are_explic
     assert_eq!(polygon["points"].as_array().unwrap().len(),4092);
     assert!(polygon["visual"]["path"].is_null());
     let capability = execute_request(json!({"op":"authoring_capabilities"})).unwrap();
-    assert!(capability["operations"].as_array().unwrap().contains(&json!("combine_shapes")));
-    assert_eq!(capability["geometry"]["operations"],json!(["union","intersect","subtract","xor","fragment"]));
     assert_eq!(capability["geometry"]["max_path_commands"],256);
     assert_eq!(capability["geometry"]["max_vertices"],4096);
     assert_eq!(capability["geometry"]["max_edge_pairs"],262144);

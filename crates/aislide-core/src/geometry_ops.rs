@@ -14,7 +14,7 @@ pub const MAX_FRAGMENTS: usize = 128;
 pub enum BooleanOperation { Union, Intersect, Subtract, Xor, Fragment }
 
 pub fn capabilities() -> serde_json::Value {
-    serde_json::json!({"operations":["union","intersect","subtract","xor","fragment"],"max_shapes":MAX_SHAPES,"max_vertices":MAX_VERTICES,"max_path_commands":256,"max_edge_pairs":MAX_EDGE_PAIRS,"max_fragments":MAX_FRAGMENTS,"native_coordinate_units":1000000,"fill_rule":"nonzero_opposite_winding","clipping_fill_rule":"even_odd","curve_flattening":true,"flatten_tolerance_px":FLATTEN_TOLERANCE,"flatten_max_depth":20,"curve_output":"polygon","empty_result":"reject_without_changes","touching_contours":"reject","style_reference":"first_supplied_id","backend":"geo/i_overlay","office_visual_parity":false})
+    serde_json::json!({"max_shapes":MAX_SHAPES,"max_vertices":MAX_VERTICES,"max_path_commands":256,"max_edge_pairs":MAX_EDGE_PAIRS,"max_fragments":MAX_FRAGMENTS,"native_coordinate_units":1000000,"fill_rule":"nonzero_opposite_winding","clipping_fill_rule":"even_odd","curve_flattening":true,"flatten_tolerance_px":FLATTEN_TOLERANCE,"flatten_max_depth":20,"curve_output":"polygon","empty_result":"reject_without_changes","touching_contours":"reject","style_reference":"first_supplied_id","backend":"geo/i_overlay","office_visual_parity":false})
 }
 
 fn flatten(control: &[[f64; 2]], tolerance: f64, depth: usize, points: &mut Vec<(f64,f64)>) -> Result<()> {

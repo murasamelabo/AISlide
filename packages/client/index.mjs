@@ -135,7 +135,6 @@ export class AislideClient {
   inspectFont(base64, options) { return this.request({ op: 'inspect_font', base64 }, options); }
   inspectPptxFonts(base64, options) { return this.request({ op: 'inspect_pptx_fonts', base64 }, options); }
   inspectMasterSource(input, options) { return this.request({ ...input, op: 'inspect_master_source' }, options); }
-  capacityProfiles(options) { return this.request({ op: 'capacity_profiles' }, options); }
   async verifyRecovery(document, options) {
     const verified = structuredClone(await this.request({ op: 'verify_recovery', document }, options));
     const pending = [verified];
@@ -151,8 +150,6 @@ export class AislideClient {
   verifySessionRecovery(envelope, options) { return this.request({ op: 'verify_session_recovery', envelope, capacity_profile: envelope.capacity_profile }, options); }
   recoverSession(envelope, options) { return DocumentSession.recover(this.#transport, envelope, { ...options, copyResults: this.#copyResults }); }
   formatTextElement(input, options) { return this.request({ ...input, op: 'format_text_element' }, options); }
-  replaceElementText(input, options) { return this.request({ ...input, op: 'replace_element_text' }, options); }
-  setTableCellText(input, options) { return this.request({ ...input, op: 'set_table_cell_text' }, options); }
   editVector(input, options) { return this.request({ ...input, op: 'edit_vector' }, options); }
   searchText(deck, input, options) { return this.request({ op: 'search_text', deck, options: input }, options); }
   editImage(input, options) { return this.request({ ...input, op: 'edit_image' }, options); }
@@ -163,7 +160,6 @@ export class AislideClient {
   }
   ingest(input, options) { return this.request({ op: 'ingest', input }, options); }
   dataReport(source, mapping, options) { return this.request({ op: 'data_report', source, mapping }, options); }
-  designDefaults(options) { return this.request({ op: 'design_defaults' }, options); }
   designCapabilities(options) { return this.request({ op: 'design_capabilities' }, options); }
   designPresets(options) { return this.request({ op: 'design_presets' }, options); }
   presetPhotos(options) { return this.request({ op: 'preset_photos' }, options); }
@@ -625,16 +621,14 @@ export class DocumentSession {
   applyTheme(theme, options) { return this.#transform('apply_theme', { theme }, options); }
   setDesignField(field, options) { return this.#transform('set_design_field', { field }, options); }
   assignLayout(slideId, layoutId, options) { return this.#transform('assign_layout', { slide_id: slideId, layout_id: layoutId, ...(options?.preserveFreeform === undefined ? {} : { preserve_freeform: options.preserveFreeform }) }, options); }
-  addObject(slideId, input, options) { return this.#insert('create_object', slideId, input, options); }
-  addAsset(slideId, input, options) { return this.#insert('create_asset', slideId, input, options); }
-  #insert(op, slideId, input, options = {}) {
+  addAsset(slideId, input, options = {}) {
     return this.#run(async () => {
       this.#expectRevision(options);
       const index = this.#document.deck.slides.findIndex((slide) => slide.id === slideId);
       if (index < 0) throw new Error('Unknown slide ID');
-      // The core makes a new object for a page of 1280 x 720 px and brings it to the page of this presentation, whatever page the input names.
+      // The core makes the picture for a page of 1280 x 720 px and brings it to the page of this presentation, whatever page the input names.
       const { width, height } = this.#document.deck;
-      const element = await this.#request({ ...input, op, page: { width, height } }, { signal: options.signal });
+      const element = await this.#request({ ...input, op: 'create_asset', page: { width, height } }, { signal: options.signal });
       if (options.signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
       return this.#commit([{ op: 'add', path: `/deck/slides/${index}/elements/-`, value: element }], options);
     }, options);

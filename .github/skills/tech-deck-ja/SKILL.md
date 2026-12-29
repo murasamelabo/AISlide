@@ -38,7 +38,7 @@ Explicit user exclusions override this default.
 
 ## 結論・但し書きの置き方を選ぶ
 
-1 枚に置く結論は 1 つまで。まず別の要素が要るかを決め、次に置き場所と強さを選ぶ。下の帯を既定にしない。`component_styles` が返す `message_placements` と `emphasis_variants`（`use_when` / `avoid_when`）にも同じ案内がある。
+1 枚に置く結論は 1 つまで。まず別の要素が要るかを決め、次に置き場所と強さを選ぶ。下の帯を既定にしない。`get_design` の `component_profile` が返す `message_placements` と `emphasis_variants`（`use_when` / `avoid_when`）にも同じ案内がある。
 
 | 文の役割 | 置き方 | 向くシーン | 避けるシーン |
 |---|---|---|---|
@@ -75,11 +75,11 @@ Explicit user exclusions override this default.
 
 - フォントは作成前に選ぶ。日本語グリフを持つインストール済みのファミリーを確認し、公開スキーマが対応していれば `create_presentation.setup.font_family` に指定する。名前を渡してもフォントはインストールされない。テーマとプリセットも図表の配置前に確定する。
 - タイトル位置、マスター、ヘッダー、フッター、出典欄、本文領域、余白を最初に固定して再利用する。新規資料の代表ページで日本語の改行と図表を確認してから展開する。完成後の全ページ一括フォント差し替えを通常手順にしない。
-- 既定では `component_profile` を付けず、文字の大きさと箱をデザインに任せる。図・表・画面の横に短い説明を並べる密なページが続く技術ブリーフィングだけ、`component_styles({deck_id,profile:"technical_briefing"})`があれば先に取得する（言葉の少ないページは、このプロファイルでは余白が目立つ）。その場合はパターン合成とレシピに`component_profile:"technical_briefing"`を渡し、手動追加も返された枠・フォント・余白・整列・色に合わせる。既存テンプレートには強制しない。入れ子の管理パーツは仕様を更新し、子要素の直接装飾でstaleにしない。
+- 既定では `component_profile` を付けず、文字の大きさと箱をデザインに任せる。図・表・画面の横に短い説明を並べる密なページが続く技術ブリーフィングだけ、`get_design({deck_id,component_profile:"technical_briefing"})`を先に取得する（言葉の少ないページは、このプロファイルでは余白が目立つ）。その場合はパターン合成とレシピに`component_profile:"technical_briefing"`を渡し、手動追加も返された枠・フォント・余白・整列・色に合わせる。既存テンプレートには強制しない。入れ子の管理パーツは仕様を更新し、子要素の直接装飾でstaleにしない。
 - `recommend_recipes`には実際の関係と読者の目的を渡し、必要なら原図寸法と画面上の正確な位置を示す要否を加える。`status:"no_suitable_recipe"`、`rejected`、`avoid_when`、`decision_checks`も確認する。候補APIは指定した分類を使うだけで、本文の意味や視覚品質を検証したとは扱わない。原図が主役の横長図は`visual-top`、定義→実体は`entity-instance-map`、位置注釈は`screenshot-reading`を候補にし、実入力でpreviewしてから適用する。
 - 仕組みや構成は管理対象の graphs、比較や手順は適合する parts を優先する。新規の空スライドは `apply_operations` の操作 `compose_slide` の内容ブロックで組み立て、共通の `style` を再利用する。`graph` ブロックには座標なしのノード・辺を直接渡す。矢印の向きに沿って自動で配置され、`groups` で枠も付けられるので、座標は書かない。手描き SVG のアーキテクチャ図や単なる画像化を既定にしない。
 - アイコン付きの技術ブリーフィング調を求められた場合は、スライド台帳の「図表の種類」を情報の関係で選ぶ。二者の対比は `contrast/panels`、2〜6 の並列概念は `list-horizontal/icon-cards`、縦に読む要点は `list/icon-rows`、役割や指標の転換は `before-after/shift`、順序と成果は `flow/cards`、アジェンダは `list/agenda`、番号付きで説明する画面キャプチャは `list-enumeration/screenshot-callouts`（番号を手作業で並べない）、構成は graphs、格子状のデータだけを表にする。同じ部品を全ページで繰り返さず、概念ごとに意味の合うアイコンを割り当てる。実行の詳細は `aislide-authoring` の `references/technical-panels.md` に従う。
-- `layout_patterns` ツールが利用でき、ユーザーが「配置パターンを使わない」「自由配置」「既存テンプレートのまま」などと指示していない場合は、本文の配置を情報の関係で選んだパターン ID で台帳に記入する。二者の対比は `split/1-1`、主要な画像・図とその説明は `split/2-1`、全体図は `focus/full`、同格の 3 概念は `columns/3`、手順は `sequence/steps-h` を基本とし、並列ページでは同じパターンを保つ。変化をつけるためだけにパターンを変えない。解決した枠をそのまま使い、`fits:false` なら `fallback` に従うか内容を分ける。本文の文字を縮小して収めない。
+- ユーザーが「配置パターンを使わない」「自由配置」「既存テンプレートのまま」などと指示していない場合は、本文の配置を `layout_patterns` から情報の関係で選び、パターン ID を台帳に記入する。二者の対比は `split/1-1`、主要な画像・図とその説明は `split/2-1`、全体図は `focus/full`、同格の 3 概念は `columns/3`、手順は `sequence/steps-h` を基本とし、並列ページでは同じパターンを保つ。変化をつけるためだけにパターンを変えない。解決した枠をそのまま使い、`fits:false` なら `fallback` に従うか内容を分ける。本文の文字を縮小して収めない。
 - 業務分析の図表は情報の関係で選ぶ。主要指標は `list-horizontal/kpi-cards`、目標対比は `horizontal-bar-graph/bullet`、予実差異は `water-fall/variance`、選択肢の評価は `matrix/harvey-balls`、数値の濃淡は `matrix/heatmap`、役割分担は `matrix/raci`、リスク評価は `matrix/risk`、要因の偏りは `vertical-bar-graph/pareto`、工程の安定性は `line-graph/control-chart`、要因の洗い出しは `tree/fishbone`、部門間の業務の流れは `flow/swimlane`、量の分岐と合流は `flow/sankey`、顧客体験は `flow/journey`、システム構成は `correlation/c4-container` を使う。数値は承認済みの出典から渡し、部品に値を補わせない。見出しや凡例の既定語は英語なので、日本語資料では `plan_label` などのラベル項目を日本語で指定する。
 - 非カード型は情報の関係に合わせて選ぶ。短い横の手順は `flow/open-steps`、説明の長い縦の手順は `vertical-flow/rail`、時期・施策・到達点は `flow/roadmap`、同格のアイコン付き概念は `list-horizontal/icon-columns`、母数や条件を残す主要事実は `list-horizontal/fact-columns`、承認済み画像を主役にする説明は `list-horizontal/image-columns` を使う。ロードマップの等間隔を経過時間の比例と見なさず、異なる事実に因果矢印を付けない。情報の関係が違うのにカードが続く場合は見直すが、比較のために揃えた構成まで機械的に変えない。
 - グラフのグループ境界、接続とラベルは公開スキーマの範囲で指定・確認する。自動配置がどんな構成でも解くとは主張しない。収まらなければ全体図と詳細図へ分ける案を示す。

@@ -77,7 +77,7 @@ test('proposal mode is opt-in, switches from the prompt and makes the tools that
     for (const name of ['propose_presentation', 'accept_proposal', 'set_proposal_mode']) assert.equal(initial.includes(name), false, name);
     assert.doesNotMatch(off.client.getInstructions(), /[Pp]roposal/);
     const found = (await off.call('discover_tools', { query: 'proposal', limit: 20 })).tools.map(tool => tool.name);
-    for (const name of ['set_proposal_mode', 'proposal_guide', 'propose_presentation', 'accept_proposal', 'get_presentation_plan']) assert.ok(found.includes(name), `${name} is found in either mode: ${found}`);
+    for (const name of ['set_proposal_mode', 'propose_presentation', 'accept_proposal', 'get_presentation_plan']) assert.ok(found.includes(name), `${name} is found in either mode: ${found}`);
 
     const status = await off.call('set_proposal_mode', { mode: 'status' });
     assert.deepEqual([status.proposal_mode, status.changed, status.startup, status.source, status.persistent], ['off', false, 'off', 'startup', false]);
@@ -149,7 +149,7 @@ test('proposal mode is opt-in, switches from the prompt and makes the tools that
 test('a proposal is named by its brief, the choice of the user becomes a plan, and both can be read again', async () => {
   const session = await connect([], 'proposal-plan');
   try {
-    const guide = await session.call('proposal_guide');
+    const guide = await session.call('propose_presentation');
     assert.deepEqual([guide.goals.length, guide.relations.length, guide.deliveries.length, guide.model_inference, guide.proposal_mode], [5, 20, 4, false, 'off']);
     assert.equal(guide.brief_schema, undefined, 'the tools publish their own schemas');
     for (const relation of guide.relations) assert.ok(relation.visuals.length > 0 && relation.description.ja && relation.description.en, relation.id);
@@ -218,7 +218,7 @@ test('the calls that decide what may be built are not read-only, the brief count
     assert.deepEqual(['set_proposal_mode', 'accept_proposal', 'propose_presentation'].map(name => tools.find(tool => tool.name === name).annotations.readOnlyHint), [false, false, true]);
     const found = (await session.call('discover_tools', { query: 'proposal', limit: 20 })).tools;
     const flags = Object.fromEntries(found.map(tool => [tool.name, tool.read_only]));
-    assert.deepEqual(['set_proposal_mode', 'accept_proposal', 'proposal_guide', 'propose_presentation', 'get_presentation_plan'].map(name => flags[name]), [false, false, true, true, true]);
+    assert.deepEqual(['set_proposal_mode', 'accept_proposal', 'propose_presentation', 'get_presentation_plan'].map(name => flags[name]), [false, false, true, true]);
 
     // The limits of a brief count Unicode scalars: a text outside the Basic Multilingual Plane has the room the core gives it.
     const wide = String.fromCodePoint(0x20BB7);

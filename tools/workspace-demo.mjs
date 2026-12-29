@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Database, ShieldCheck, Cloud, Users } from 'lucide-react';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { edit } from './testing/edits.mjs';
+import { edit, sdk } from './testing/edits.mjs';
 
 const directory = resolve(process.argv[2] ?? `.artifacts/workspace-ux-${Date.now()}`);
 await mkdir(directory, { recursive: true });
@@ -48,11 +48,11 @@ try {
     return [{ op: 'replace', path: `/deck/slides/${iconSlide}/elements/${element}/x`, value: 104 + index * 284 }, { op: 'replace', path: `/deck/slides/${iconSlide}/elements/${element}/y`, value: 248 }, { op: 'add', path: `/deck/slides/${iconSlide}/elements/-`, value: text(`label-${index}`, icon.name, 104 + index * 284, 428, 220, 40, 24) }];
   });
   await call('apply_transaction', { deck_id, expected_revision: document.revision, operations: iconOperations });
-  const catalog = await call('graph_catalog');
+  const { presets: [catalog] } = await call('part_catalog', { preset_id: 'diagram/custom' });
   document = await call('get_document', { deck_id });
   await edit(call, 'add_graph', { deck_id, expected_revision: document.revision, expected_hash: document.hash, slide_id: 'architecture', id: 'graph', spec: catalog.examples[0].spec });
   document = await call('get_document', { deck_id });
-  await call('add_object', { deck_id, expected_revision: document.revision, slide_id: 'chart', id: 'native-chart', kind: 'chart', preset: 'column' });
+  await edit(call, 'add_elements', { deck_id, expected_revision: document.revision, expected_hash: document.hash, slide_id: 'chart', elements: [await sdk.createObject({ id: 'native-chart', kind: 'chart', preset: 'column' })] });
   await call('export_pptx', { deck_id, filename: 'workspace-source.pptx' });
   const original = await readFile(join(directory, 'workspace-source.pptx'));
   const opened = await call('open_pptx', { base64: original.toString('base64') });

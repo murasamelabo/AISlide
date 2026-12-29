@@ -168,7 +168,7 @@ pub(crate) fn composing_page(deck: &Deck) -> Result<Option<(Deck, bool)>> {
     Ok(Some((usual, true)))
 }
 
-fn style(id: &str) -> Result<&'static Style> { STYLES.iter().find(|style| style.id == id).ok_or_else(|| Error::Invalid(format!("design preset {id} not found; call design_presets for preset IDs"))) }
+fn style(id: &str) -> Result<&'static Style> { STYLES.iter().find(|style| style.id == id).ok_or_else(|| Error::Invalid(format!("design preset {id} not found; get_design lists the preset IDs"))) }
 
 /// Sizes of the slides that open, divide and close a deck. The caption is the date line of a cover; footers use the caption size of the tokens.
 pub(crate) fn voice(id: &str, margin: f64, heading: f64, body: f64) -> Voice {

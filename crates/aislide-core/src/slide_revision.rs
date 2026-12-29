@@ -3,25 +3,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RevisionEdit {
     Translate { ids: Vec<String>, dx: f64, dy: f64 },
     Align { ids: Vec<String>, alignment: Alignment, relative_to: RelativeTo },
     SetTextFrame { id: String, x: f64, y: f64, width: f64, height: f64 },
     ReplaceText { id: String, text: String },
-    UpdatePart { id: String, #[schemars(schema_with = "part_spec_pointer")] spec: crate::parts::PartSpec },
-    UpdateGraph { id: String, #[schemars(schema_with = "graph_spec_pointer")] spec: crate::graphs::GraphSpec },
-}
-
-// A complete PartSpec or GraphSpec schema is large and part_catalog and graph_catalog already publish it. Repeating it in
-// authoring_capabilities made that response exceed the 64 KiB that MCP's full tool profile duplicates into structuredContent.
-fn part_spec_pointer(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({"type": "object", "description": "A complete PartSpec. Its schema is the `schema` that part_catalog returns (through MCP, part_catalog with detail=full); it is not repeated here."})
-}
-
-fn graph_spec_pointer(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({"type": "object", "description": "A complete GraphSpec. Read its schema from the `schema` that graph_catalog returns; it is not repeated here."})
+    UpdatePart { id: String, spec: crate::parts::PartSpec },
+    UpdateGraph { id: String, spec: crate::graphs::GraphSpec },
 }
 
 #[derive(Serialize)]

@@ -171,7 +171,7 @@ test('compile_report with a deck_id makes slides of that deck anew, in its color
     assert.deepEqual([made.changes, 'overwritten' in made], [{ kept: [], remade: ['s1'], added: ['s4'], removed: [], own: [] }, false]);
     assert.deepEqual([made.deck_id, made.slides, made.slide_ids, made.revision, made.issues.map(({ code }) => code)], [deck_id, 2, ['s1', 's4'], 2, ['FONT_PARITY_UNVERIFIED']]);
     assert.deepEqual(await shown(), ['Trusted report', '7A2E8C', 2, '7A2E8C']);
-    const { colors } = (await call('design_presets', { preset_id: 'public' })).presets[0].design.theme;
+    const { colors } = (await call('get_design', { preset_id: 'public' })).presets[0].design.theme;
     assert.deepEqual(made.sections, [{ id, items }, { id: 's4', items: ['i5', 'i6'] }]);
     // The next steps are sent without their IDs, so they are new ones, and those from before go.
     await call('compile_report', again({ expected_revision: 2, design_preset: 'public', remove: ['s4'] }));

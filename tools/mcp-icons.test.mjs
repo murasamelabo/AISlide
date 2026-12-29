@@ -5,6 +5,7 @@ import sharp from 'sharp';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { contrastRatio, defaultThemeColors } from '../packages/client/index.mjs';
+import { requestCore } from './core-client.mjs';
 import { guidedThemeColors } from './icon-names.mjs';
 import { edit } from './testing/edits.mjs';
 
@@ -112,7 +113,7 @@ test('parts, composed slides and graphs get icons by name in the colors of their
 
 test('steps and metrics of a composed slide get icons by name in a color that stands out from the disc behind them', async () => {
   await realServer(async ({ call, refused }) => {
-    const { theme } = await call('design_defaults');
+    const { theme } = await requestCore({ op: 'design_defaults' });
     const step = (label, icon) => ({ kind: 'cards', items: [{ label, detail: 'A synthetic detail.', ...(icon ? { icon } : {}) }] });
     const metric = (value, icon) => ({ kind: 'metric', value, label: 'Synthetic share', icon });
     const steps = { title: 'Steps', pattern: { id: 'sequence/steps-h' }, slots: { 'step-1': step('Collect', { name: 'database-backup' }), 'step-2': step('Check', { name: 'shield-check', alt: 'A shield' }), 'step-3': step('Share') } };
@@ -248,15 +249,14 @@ test('a revision preview and its application draw an icon by name once and agree
   });
 });
 
-test('layout_graph and transform_graph keep the names, and add_graph draws them for its slide', async () => {
+test('layout_graph keeps the names, and add_graph draws them for its slide', async () => {
   await realServer(async (server) => {
     const { call } = server;
     const icon = { name: 'cloud', color: '@accent2' };
     const laidOut = await call('layout_graph', { input: { version: 1, title: 'Synthetic graph', columns: 2, nodes: [{ id: 'a', label: 'A', icon }, { id: 'b', label: 'B' }], edges: [{ id: 'e', source: 'a', target: 'b' }] } });
     assert.equal(server.coreCalls, 1);
     assert.deepEqual(laidOut.nodes[0].icon, icon);
-    const spec = await call('transform_graph', { spec: laidOut, operations: [{ op: 'put_node', node: { ...laidOut.nodes[1], icon: { name: 'radar' } } }] });
-    assert.deepEqual(spec.nodes.map((node) => node.icon), [icon, { name: 'radar' }]);
+    const spec = { ...laidOut, nodes: [laidOut.nodes[0], { ...laidOut.nodes[1], icon: { name: 'radar' } }] };
     const { deck_id } = await call('create_presentation', { title: 'Synthetic icons' });
     await edit(call, 'add_graph', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'graph', spec });
     assert.deepEqual(await inks((await call('get_document', { deck_id })).deck.slides[0].elements), [defaultThemeColors.accent2, defaultThemeColors.accent1]);
@@ -265,7 +265,7 @@ test('layout_graph and transform_graph keep the names, and add_graph draws them 
 
 test('an icon without a color stands out from what the core draws behind it, also in a theme with a pale accent', async () => {
   await realServer(async ({ call }) => {
-    const { theme } = await call('design_defaults');
+    const { theme } = await requestCore({ op: 'design_defaults' });
     assert.deepEqual(theme.colors, defaultThemeColors, 'the default theme of the core');
     const pale = { ...theme, colors: { ...theme.colors, accent1: 'FFD54F' } };
     const icon = { name: 'shield-check' };

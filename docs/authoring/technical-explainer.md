@@ -50,7 +50,7 @@ recategorizing facts to fit an available variant.
 
 `recommend_recipes` exposes contextual reasons, avoid cases, decision checks and
 rejected alternatives. It uses the supplied classification and cannot verify the
-meaning of the source. `component_styles` resolves the optional technical briefing
+meaning of the source. `get_design` with `component_profile` resolves the optional technical briefing
 roles shared by recipes, pattern compositions and manual additions. Fix these
 roles before the first representative page, not as a final font-replacement pass.
 
@@ -84,7 +84,7 @@ does not fit at fixed size. Never claim legibility from a fitting rectangle alon
 ### Choose Where The Conclusion Goes
 
 A slide needs at most one conclusion. Decide first whether it needs a separate
-element at all, then where it goes and how loud it is. `component_styles` returns
+element at all, then where it goes and how loud it is. `component_profile` of `get_design` returns
 the same guidance as `message_placements` and as `use_when`/`avoid_when` on every
 `emphasis_variants` entry, so an authoring agent can select without this page.
 

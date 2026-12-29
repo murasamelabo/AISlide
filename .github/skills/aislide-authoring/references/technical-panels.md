@@ -7,8 +7,8 @@ every presentation.
 
 ## Fixed Visual Contract
 
-- For `component_profile:"technical_briefing"`, obtain `component_styles` and use
-  its shared frames. Short readings and takeaways are open text, not mandatory
+- For `component_profile:"technical_briefing"`, read it with
+  `get_design({deck_id,component_profile})` and use its shared frames. Short readings and takeaways are open text, not mandatory
   tinted rectangles. The reference chrome below is an explicit alternative;
   do not mix its geometry with a component profile or an imported template.
 - Select one installed Japanese-capable font at presentation creation. Keep the
@@ -96,7 +96,7 @@ The following are editorial examples, not new facts or prescribed deck outlines.
 
 ### Shared Components And Acceptance
 
-Resolve `component_styles` once for the document before adding content. The
+Read the profile with `get_design` once for the document before adding content. The
 optional `technical_briefing` profile is shared by pattern composition and
 recipes; its title/body/takeaway/source/page roles also guide manual elements.
 It has one small text size and the takeaway in one place on every page, for
@@ -113,7 +113,7 @@ share the same role.
 - Do not mark a box with a strong line along its top or left edge. Start with open
   text, aligned headings, meaningful icons and measured spacing. Keep a container
   when it communicates a real boundary, warning, comparison or bundled attributes,
-  and draw it as the deck draws its cards (`card` of `design_tokens`).
+  and draw it as the deck draws its cards (`card` of `get_design`).
 - A one-sentence takeaway is a compact emphasized line, not a large empty band.
   Distinguish it from the source with a boundary or a deliberate container.
   Keep conditions nearby in a secondary role; do not hide them to simplify it.
@@ -128,7 +128,7 @@ share the same role.
   note across a large rectangle, remove useful whitespace mechanically, or vary
   layouts only for novelty. Review density and grouping across adjacent pages.
 
-Use `component_styles.emphasis_variants` to choose `inline`, `rule`, `outline`,
+Use `component_profile.emphasis_variants` to choose `inline`, `rule`, `outline`,
 `tint`, `closing` or `solid`. `auto` uses supplied `strength` (`subtle`, `normal`,
 `strong`) and `relationship` (`supporting`, `standalone`, `contrast`,
 `conditional`): subtle context stays inline; a normal supporting conclusion or a
@@ -138,7 +138,7 @@ surface. A qualifier never gets the tint automatically. `closing` and `solid` ar
 explicit only. Explicit `style` overrides this mapping.
 These are display decisions, not inferred severity or semantic verification.
 Give each slide at most one conclusion and choose its placement with
-`component_styles.message_placements`: `pattern.lead:true` with a `lead-message`
+`component_profile.message_placements`: `pattern.lead:true` with a `lead-message`
 slot for a claim read first (style `inline` or `rule` only), a bottom
 `message_band` with `closing` or `solid` for a conclusion after the body, a
 qualifier folded into its row with `detail_emphasis` on `list/icon-rows`, or no
@@ -221,9 +221,8 @@ with a blank title takes the one in `data.graph`. A part without a
 `layout` keeps its legacy placement and its band, and is not checked. Preflight
 reports older saved parts that have a layout as `PART_TITLE_BAND_EMPTY`.
 
-When the server exposes `layout_patterns` and the user has not asked for free
-placement, no layout patterns or an existing template, choose the body pattern
-by relationship: `split/1-1` for two approaches, `split/2-1` for a main
+When the user has not asked for free placement, no layout patterns or an
+existing template, choose the body pattern with `layout_patterns` by relationship: `split/1-1` for two approaches, `split/2-1` for a main
 image/diagram with explanation, `focus/full` for one overview, `columns/3` for
 three peers, `media/screenshot-callouts` for numbered UI screenshots. Resolve it
 with `deck_id` and pass slot frames unchanged as `PartSpec.layout` or element

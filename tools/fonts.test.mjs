@@ -4,6 +4,7 @@ import { existsSync, globSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { AislideClient } from '../packages/client/index.mjs';
 import { requestCore } from './core-client.mjs';
+import { addObject } from './testing/edits.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -50,7 +51,7 @@ test('phase5 real full CJK font exceeds 1 MiB and roundtrips native Japanese tex
   const info = await client.inspectFont(base64);
   assert.equal(info.family, 'Noto Sans JP'); assert.equal(info.usable, true); assert.equal(info.fs_type, 0);
   const session = await client.createPresentation('cjk-full-font', 'Japanese full font');
-  await session.addObject('slide-1', { id: 'japanese', kind: 'text' });
+  await addObject(session, 'slide-1', { id: 'japanese', kind: 'text' });
   await session.replaceTextContent('slide-1', { id: 'japanese', text: '日本語の編集と復元。容量を確認します。' });
   const before = session.document;
   await session.embedFont({ base64, license_acknowledged: true });
@@ -93,7 +94,7 @@ test('font SDK uses consent, explicit assignment, bounded inspection and Undo', 
   await assert.rejects(session.embedFont({ base64, license_acknowledged: true }, { expectedRevision: 0 }), /revision/i);
   await session.undo(); assert.equal(session.document.hash, original.hash);
   await session.redo(); assert.equal(session.document.deck.embedded_fonts.length, 1);
-  await session.addObject('slide-1', { id: 'text', kind: 'text' });
+  await addObject(session, 'slide-1', { id: 'text', kind: 'text' });
   const text = session.document.deck.slides[0].elements[0].text;
   await session.formatText('slide-1', { id: 'text', start: 0, end: [...text].length, style: { font_family: info.family } });
   const exported = await session.exportPresentation();
