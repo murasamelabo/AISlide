@@ -218,13 +218,3 @@ export function lucideNameFinder(moduleExports, canonicalIcons = moduleExports.i
   }
   return (name) => known.get(spelling(name));
 }
-
-export function resolveLucideIcon(moduleExports, name, canonicalIcons = moduleExports.icons) {
-  if (!canonicalIcons) return undefined;
-  if (Object.hasOwn(canonicalIcons, name)) return { name, component: canonicalIcons[name] };
-  if (!Object.hasOwn(moduleExports, name)) return undefined;
-  const component = moduleExports[name];
-  if (component === null || (typeof component !== 'object' && typeof component !== 'function')) return undefined;
-  const canonical = Object.entries(canonicalIcons).find(([, candidate]) => candidate === component);
-  return canonical ? { name: canonical[0], component } : undefined;
-}

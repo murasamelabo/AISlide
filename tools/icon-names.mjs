@@ -1,6 +1,7 @@
-﻿// Icons by name. Where a part or a graph takes an icon, an AI client may write {"name":"shield-check"} instead of a picture or the handle
-// of a prepared one. The MCP server finds the icon in the installed Lucide library, draws it in a color of the deck as lucide_icon_assets
-// does, and puts the picture in its place before the request goes to the core: the core and the document hold pictures, never names.
+﻿// Icons by name. Where a part or a graph takes an icon, and in add_picture, an AI client may write {"name":"shield-check"} instead of a picture or a
+// handle. The MCP server finds the icon in the installed Lucide library and draws it in a color of the deck, or takes the cloud icon that has this
+// id, and puts the picture in its place before the request goes to the core: the core and the document hold pictures, never names. The handle of an
+// SVG in an icon field is drawn as well.
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { contrastRatio, defaultThemeColors, slideDesign } from '../packages/client/index.mjs';
@@ -45,7 +46,10 @@ function defaultColor(path, around, { colors, background, groups }) {
   const holder = around.at(-2);
   let grounds;
   let candidates;
-  if (site === 'nodes' || site === 'node') {
+  if (owner.op === 'add_picture') {
+    grounds = [background];
+    candidates = ['@accent1'];
+  } else if (site === 'nodes' || site === 'node') {
     const behindNode = owner.group ? (groups ?? holder.groups)?.find(({ id }) => id === owner.group)?.fill ?? '@lt2' : background;
     grounds = [owner.presentation === 'icon' ? behindNode : owner.fill ?? '@lt1'];
     candidates = [owner.color === '@dk1' ? undefined : owner.color, owner.stroke, '@accent1'];
@@ -69,8 +73,8 @@ function defaultColor(path, around, { colors, background, groups }) {
   return least(color, grounds) >= READABLE ? color : choose(grounds.slice(0, 1));
 }
 
-// Whether an icon stands on the page itself: that of a node without a card, outside of all groups.
-const onPage = ({ presentation, group }) => presentation === 'icon' && !group;
+// Whether an icon stands on the page itself: one that is a picture of its own, or that of a node without a card, outside of all groups.
+const onPage = ({ op, presentation, group }) => op === 'add_picture' || presentation === 'icon' && !group;
 
 // What a call does to its slides, in this order. A recipe composes its slide with a pattern, and a report all of its slides, which are new.
 const operationsOf = (tool, input) => input.operations ?? (tool === 'compile_report' || tool.endsWith('_recipe') ? [{ op: 'compose_slide', slide_id: input.slide_id, spec: { pattern: {} } }] : []);
@@ -100,13 +104,16 @@ function slideColors(design, slide) {
   return { colors: { ...defaultThemeColors, ...theme?.colors }, background };
 }
 
-const PICTURE_ONLY = 'This field takes a picture (base64 with mime_type, or the asset_id of a registered PNG or JPEG), not an icon by name; lucide_icon_assets draws an icon as such an asset';
+const PICTURE_ONLY = 'This field takes a picture (base64 with mime_type, or the asset_id of a registered PNG or JPEG), not an icon by name: that goes in an icon field, or in icon of the operation add_picture';
 // The error option of a schema that takes a picture and has no field `name`: a name in it is answered with what the field takes.
 export const pictureOnly = { error: (issue) => issue.code === 'unrecognized_keys' && issue.keys.includes('name') ? PICTURE_ONLY : undefined };
 
-const iconName = z.string().min(1).max(64).describe('Lucide icon by name, such as shield-check (search with lucide_icons), drawn in color, by default the accent or node color around it. Decorative unless alt is given. One icon per concept through the deck, none for a number or a date.');
+// A cloud icon is named by its id, such as aws/category/analytics; no Lucide name has a slash.
+const isCloud = (name) => name.includes('/');
+const iconName = z.string().min(1).max(128).describe('Lucide icon by name, such as shield-check, drawn in color, by default the accent or node color around it; or an Azure, AWS or GCP icon by its id, in its own colors (find_icons lists both). Decorative unless alt is given. One icon per concept through the deck, none for a number or a date.');
 const strokeWidth = z.number().min(1).max(3);
 const iconForms = [{ required: ['name'] }, { required: ['asset_id'], not: { required: ['base64'] } }, { required: ['base64', 'mime_type'], not: { required: ['asset_id'] } }];
+const ownColors = [(value) => !(value.name && isCloud(value.name)) || value.color === undefined && value.stroke_width === undefined, 'A cloud icon keeps its own colors: leave out color and stroke_width'];
 const pictureField = { description: 'A prepared picture, not an icon by name', not: { required: ['name'] } };
 
 // The icon of parts and graphs, and the picture of the fields named image. A picture is an icon without the name, so that the published schema
@@ -114,11 +121,14 @@ const pictureField = { description: 'A prepared picture, not an icon by name', n
 export function iconSchemas({ base64, mime_type, alt, decorative, asset_id, color }) {
   const graphIcon = z.object({ name: iconName.optional(), color: color.optional(), stroke_width: strokeWidth.optional(), alt: alt.optional(), decorative: decorative.optional(), asset_id: asset_id.optional(), base64: base64.optional(), mime_type: mime_type.optional() }).strict()
     .refine((value) => [value.name, value.asset_id, value.base64].filter((given) => given !== undefined).length === 1
-      && (value.base64 === undefined || value.mime_type !== undefined), 'Supply one of name (a Lucide icon), asset_id, or base64 with mime_type')
+      && (value.base64 === undefined || value.mime_type !== undefined), 'Supply one of name (of an icon), asset_id, or base64 with mime_type')
+    .refine(...ownColors)
     .refine((value) => value.name === undefined ? value.color === undefined && value.stroke_width === undefined : value.mime_type === undefined, 'color and stroke_width belong to an icon by name, mime_type to a prepared picture, which keeps its own colors')
     .meta({ oneOf: iconForms });
+  // The icon that is a picture of its own, in add_picture, which has the alternative text.
+  const namedIcon = z.object({ name: iconName, color: color.optional(), stroke_width: strokeWidth.optional() }).strict().refine(...ownColors);
   // register adds the published text to the schema itself. meta would make one more schema of it, and zod would publish all fields again.
-  return { graphIcon, graphPicture: graphIcon.refine((value) => value.name === undefined, PICTURE_ONLY).register(z.globalRegistry, pictureField) };
+  return { namedIcon, graphIcon, graphPicture: graphIcon.refine((value) => value.name === undefined, PICTURE_ONLY).register(z.globalRegistry, pictureField) };
 }
 
 // The same for the catalogs of the core, which know neither handles nor names. catalogIcon adds the name to the picture that this server
@@ -153,10 +163,10 @@ export function withExampleIcons(catalog) {
   }) };
 }
 
-export const iconLabel = (name) => `${name.replace(/([a-z0-9])([A-Z])/g, '$1 $2')} icon`;
+const iconLabel = (name) => `${name.replace(/([a-z0-9])([A-Z])/g, '$1 $2')} icon`;
 
-// The drawing of an icon, for create_graph_icon of the core. lucide_icon_assets draws with it as well.
-export function iconSvg({ createElement, render }, component, color, stroke_width = STROKE_WIDTH) {
+// The drawing of an icon, for create_graph_icon of the core.
+function iconSvg({ createElement, render }, component, color, stroke_width = STROKE_WIDTH) {
   const svg = render(createElement(component, { size: 96, color: `#${color}`, strokeWidth: stroke_width }));
   return { base64: Buffer.from(svg).toString('base64'), mime_type: 'image/svg+xml' };
 }
@@ -171,9 +181,9 @@ export function guidedNotes(input, iconsByName) {
 }
 
 // The label beside an icon already says what it means, so an icon without a description is a decoration, unless the client says it is not.
-function altText({ alt, decorative }, name) {
+function altText({ alt, decorative }, label) {
   if (alt?.trim()) return { alt, ...(decorative === undefined ? {} : { decorative }) };
-  return decorative === false ? { alt: iconLabel(name), decorative } : { alt: '', decorative: true };
+  return decorative === false ? { alt: label, decorative } : { alt: '', decorative: true };
 }
 
 // A copy of a value in which `replace` has decided about each icon. It gets the icon, its path, and the objects around it, the innermost last.
@@ -187,14 +197,16 @@ function mapIcons(value, replace, path = [], around = []) {
 
 const ONE_PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
 
-// library: loads the installed Lucide library, as for lucide_icons. draw: create_graph_icon of the core. together and concurrency: how a call
-// sends requests side by side, and how many. document: the document of an open deck by its handle. guidedInput: the input that a guided tool
+// library: loads the installed Lucide library, as for find_icons. draw: create_graph_icon of the core. cloudIcons: the catalog of the cloud icons, and
+// cloudPictures: those of some ids. vector: the asset of a handle if it is an SVG. together and concurrency: how a call sends requests side by side, and
+// how many. document: the document of an open deck by its handle. guidedInput: the input that a guided tool
 // was given or that it names by input_id. presetColors: the theme colors of a design preset, or none for a deck that has this design and keeps
 // its own colors. designTokens: the design tokens of a deck.
-export function createIconNames({ library, draw, together, concurrency, document, guidedInput, presetColors, designTokens }) {
-  // The icons drawn last, by name, color and stroke width, so that a preview and the call that applies it draw an icon once.
+export function createIconNames({ library, draw, cloudIcons, cloudPictures, vector, together, concurrency, document, guidedInput, presetColors, designTokens }) {
+  // The icons drawn last, by name, color and stroke width, or by the hash of an SVG, so that a preview and the call that applies it draw an icon once.
   const drawn = new Map();
   let find;
+  let cloudNames;
 
   function remember(key, picture) {
     drawn.delete(key);
@@ -202,20 +214,23 @@ export function createIconNames({ library, draw, together, concurrency, document
     if (drawn.size > MAX_DRAWN_ICONS) drawn.delete(drawn.keys().next().value);
   }
 
-  // The names of the icons in the library, or one error for all that it does not have.
-  async function libraryNames(named) {
-    const { exports, icons, metadata } = await library();
-    find ??= lucideNameFinder(exports, icons);
-    const unknown = Map.groupBy(named.filter(({ icon }) => !find(icon.name)), ({ icon }) => icon.name);
+  // The names of the icons in the libraries, or one error for all that these do not have. A cloud icon has the name of its service as well.
+  async function libraryNames(named, signal) {
+    const cloud = named.some(({ icon }) => isCloud(icon.name));
+    if (cloud) cloudNames ??= new Map((await cloudIcons({ signal })).icons.map(({ id, name }) => [id, name]));
+    const { exports, icons, metadata } = named.every(({ icon }) => isCloud(icon.name)) ? {} : await library();
+    if (icons) find ??= lucideNameFinder(exports, icons);
+    const known = (name) => isCloud(name) ? cloudNames.has(name) && name : find(name);
+    const unknown = Map.groupBy(named.filter(({ icon }) => !known(icon.name)), ({ icon }) => icon.name);
     if (unknown.size) throw new Error([...unknown].map(([name, places]) => {
-      const near = nearLucideNames(Object.entries(metadata.icons), name);
-      return `${places.map(({ path }) => `/${path.join('/')}/name`).join(', ')}: icon "${name}" is not in the installed Lucide library; ${near.length ? `near names: ${near.join(', ')}` : 'search for one with lucide_icons'}`;
+      const near = isCloud(name) ? [] : nearLucideNames(Object.entries(metadata.icons), name);
+      return `${places.map(({ path }) => `/${path.join('/')}/name`).join(', ')}: icon "${name}" is not in the ${isCloud(name) ? 'catalog of cloud icons' : 'installed Lucide library'}; ${near.length ? `near names: ${near.join(', ')}` : 'search for one with find_icons'}`;
     }).join('\n'));
-    return named.map(({ icon }) => find(icon.name));
+    return named.map(({ icon }) => known(icon.name));
   }
 
+  // The pictures of icons by their keys. One with `svg` is drawn, a cloud icon is read from the installed pack.
   async function pictures(wanted, signal) {
-    const { icons, ...renderer } = await library();
     const found = new Map();
     const waiting = [];
     for (const icon of new Map(wanted.map((icon) => [icon.key, icon])).values()) {
@@ -224,14 +239,17 @@ export function createIconNames({ library, draw, together, concurrency, document
       found.set(icon.key, picture);
       remember(icon.key, picture);
     }
-    await together(signal, (each) => Array.from({ length: Math.min(concurrency, waiting.length) }, async () => {
-      while (waiting.length && !each.aborted) {
-        const { key, name, color, stroke_width } = waiting.shift();
-        const { base64, mime_type } = await draw(iconSvg(renderer, icons[name], color, stroke_width), { signal: each });
-        found.set(key, { base64, mime_type });
-        remember(key, { base64, mime_type });
-      }
-    }));
+    const keep = (key, { base64, mime_type }) => { found.set(key, { base64, mime_type }); remember(key, { base64, mime_type }); };
+    const [ids, svgs] = [waiting.filter(({ svg }) => !svg).map(({ key }) => key), waiting.filter(({ svg }) => svg)];
+    // The core reads at most 60 of a pack at once.
+    const packs = Array.from({ length: Math.ceil(ids.length / 60) }, (_, index) => ids.slice(index * 60, index * 60 + 60));
+    await together(signal, (each) => [...packs.map(async (pack) => (await cloudPictures(pack, { signal: each })).icons.forEach((icon) => keep(icon.id, icon))),
+      ...Array.from({ length: Math.min(concurrency, svgs.length) }, async () => {
+        while (svgs.length && !each.aborted) {
+          const { key, svg } = svgs.shift();
+          keep(key, await draw(svg, { signal: each }));
+        }
+      })]);
     if (signal.aborted) throw new Error('Operation cancelled');
     return found;
   }
@@ -262,31 +280,52 @@ export function createIconNames({ library, draw, together, concurrency, document
   }
 
   return {
+    // The input of a tool call with a picture in the place of each icon that is the handle of an SVG.
+    async vectors(input, signal) {
+      const wanted = [];
+      mapIcons(input, ({ asset_id }) => { const svg = asset_id && vector(asset_id); if (svg) wanted.push({ key: svg.sha256, svg: { base64: svg.base64, mime_type: svg.mime_type } }); });
+      if (!wanted.length) return input;
+      const found = await pictures(wanted, signal);
+      return mapIcons(input, ({ asset_id, ...icon }) => {
+        const svg = asset_id && vector(asset_id);
+        return svg ? { ...icon, ...found.get(svg.sha256) } : { ...icon, ...(asset_id && { asset_id }) };
+      });
+    },
+
     // The input of a tool call with a picture in the place of each icon by name.
     async resolve(tool, input, signal) {
       const named = [];
       mapIcons(input, (icon, path, around) => { if (icon.name !== undefined) named.push({ icon, path, around }); });
       if (!named.length) return input;
-      const names = await libraryNames(named);
+      const names = await libraryNames(named, signal);
       // It answers with a graph that the client sends on, and an icon by name stays a name in it (keepNames).
       if (tool === 'layout_graph') return input;
       const deck = input.deck_id && document(input.deck_id).deck;
       const preset = input.design_preset && await presetColors(input.design_preset, { signal }, deck);
       const operations = operationsOf(tool, input);
       const tokens = deck && !preset && await tokensFor(deck, operations, named, { signal });
+      const { icons, ...renderer } = names.every(isCloud) ? {} : await library();
       const wanted = named.map(({ icon, path, around }, index) => {
+        const name = names[index];
+        if (isCloud(name)) return { key: name, label: cloudNames.get(name) };
         const context = surroundings(tool, input, around, { deck, preset, operations, tokens });
         const color = (icon.color?.startsWith('@') ? context.colors[icon.color.slice(1)] : icon.color ?? defaultColor(path, around, context)).toUpperCase();
         const stroke_width = icon.stroke_width ?? STROKE_WIDTH;
-        return { key: `${names[index]} ${color} ${stroke_width}`, name: names[index], color, stroke_width };
+        return { key: `${name} ${color} ${stroke_width}`, label: iconLabel(name), svg: iconSvg(renderer, icons[name], color, stroke_width) };
       });
       const found = await pictures(wanted, signal);
       let next = 0;
-      return mapIcons(input, (icon) => {
+      const filled = mapIcons(input, (icon) => {
         if (icon.name === undefined) return icon;
-        const { key, name } = wanted[next++];
-        return { ...found.get(key), ...altText(icon, name) };
+        const { key, label } = wanted[next++];
+        return { ...found.get(key), ...altText(icon, label) };
       });
+      // An icon that is a picture of its own is that picture.
+      return { ...filled, ...(input.operations && { operations: filled.operations.map((operation) => {
+        if (operation.op !== 'add_picture' || !operation.icon) return operation;
+        const { icon: { base64, mime_type }, ...picture } = operation;
+        return { ...picture, base64, mime_type };
+      }) }) };
     },
 
     // For layout_graph. The core gets a one-pixel picture for each icon by name, and its answer gets the names back: the

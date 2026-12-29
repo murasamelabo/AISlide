@@ -7,7 +7,7 @@ import sharp from 'sharp';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { contrastRatio } from '../packages/client/index.mjs';
-import { edit } from './testing/edits.mjs';
+import { edit, register, openFile } from './testing/edits.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
@@ -52,7 +52,7 @@ const icon = (name, more) => ({ icon: { name, ...more } });
 
 test('one call of compile_report makes a slide of every layout, with icons by name, a picture by asset and diagrams that stay managed', { timeout: 240000 }, async () => {
   await realServer(async ({ call, directory, picture }) => {
-    const { asset_id } = await call('register_asset', { path: 'screen.png' });
+    const { asset_id } = await register(call, { path: 'screen.png' });
     const sections = [
       { title: 'Synthetic rollout', layout: 'cover', body: ['Operations'] },
       { title: 'Contents', layout: 'agenda' },
@@ -105,9 +105,9 @@ test('one call of compile_report makes a slide of every layout, with icons by na
 
     // Diagrams of the report are parts that can be changed as such, also in the saved file.
     assert.deepEqual(parts.map(({ spec, stale }) => [spec.preset, stale]), [['list/agenda', false], ['flow/milestones', false], ['list-horizontal/icon-cards', false], ['diagram/custom', false]]);
-    const saved = await call('export_pptx', { deck_id, filename: 'report.pptx' });
+    const saved = await call('export_file', { deck_id, filename: 'report.pptx' });
     assert.deepEqual(saved.warnings.map((warning) => warning.split(':')[0]), ['REPORT_IN_FILE']);
-    const opened = await call('open_pptx', { base64: (await readFile(join(directory, 'report.pptx'))).toString('base64') });
+    const opened = await openFile(call, (await readFile(join(directory, 'report.pptx'))).toString('base64'));
     assert.deepEqual((await call('get_document', { deck_id: opened.deck_id })).parts.map(({ spec, stale }) => [spec.preset, stale]), parts.map(({ spec, stale }) => [spec.preset, stale]));
     const { issues } = (await call('preflight_presentation', { deck_id, checks: ['measurements'] })).measurements;
     assert.deepEqual(issues.filter(({ code }) => code === 'TEXT_OVERFLOW'), []);
@@ -130,8 +130,8 @@ test('an example of part_catalog whose data has a title stands in a section as i
       assert.deepEqual(named(made), titles);
       const texts = all(made.deck.slides[0].elements).map(({ text }) => text);
       assert.deepEqual(['How it works 1', examples[0].title].map((title) => texts.includes(title)), [true, false]);
-      await call('export_pptx', { deck_id, filename: `${design_preset}.pptx` });
-      const opened = await call('open_pptx', { base64: (await readFile(join(directory, `${design_preset}.pptx`))).toString('base64') });
+      await call('export_file', { deck_id, filename: `${design_preset}.pptx` });
+      const opened = await openFile(call, (await readFile(join(directory, `${design_preset}.pptx`))).toString('base64'));
       assert.deepEqual(named(await call('get_document', { deck_id: opened.deck_id })), titles);
     }
     for (const { preset, title, subtitle, data } of examples) {
@@ -200,7 +200,7 @@ test('compile_report with a deck_id makes slides of that deck anew, in its color
 
 test('compile_report takes the outline that made the deck again without ids, and names the ones that nobody can be sure of', { timeout: 120000 }, async () => {
   await realServer(async ({ call, refused, directory }) => {
-    const { asset_id } = await call('register_asset', { path: 'screen.png' });
+    const { asset_id } = await register(call, { path: 'screen.png' });
     const outline = () => ({ ...head, sections: [
       { title: 'Synthetic rollout', layout: 'cover', image: { asset_id, alt: '' } },
       { title: 'One portal', layout: 'columns', items: [item('One form', { detail: 'It asks for less.', ...icon('clipboard-list') }), item('One queue', { detail: 'Everybody sees it.', ...icon('list-checks') })] },
@@ -209,8 +209,8 @@ test('compile_report takes the outline that made the deck again without ids, and
     ] });
     const made = await call('compile_report', { report: outline(), design_preset: 'trust' });
     assert.equal('adopted' in made, false);
-    await call('export_pptx', { deck_id: made.deck_id, filename: 'rollout.pptx' });
-    const opened = await call('open_pptx', { base64: (await readFile(join(directory, 'rollout.pptx'))).toString('base64') });
+    await call('export_file', { deck_id: made.deck_id, filename: 'rollout.pptx' });
+    const opened = await openFile(call, (await readFile(join(directory, 'rollout.pptx'))).toString('base64'));
     const ids = ['s1', 's2', 'i3', 'i4', 's5', 'i6', 'i7', 's8', 'i9', 'i10'];
     for (const { deck_id } of [made, opened]) {
       const send = (report, more) => call('compile_report', { deck_id, report, ...more });
@@ -239,8 +239,8 @@ test('compile_report changes the report of an opened file, leaves the slides of 
   await realServer(async ({ call, directory }) => {
     const say = (title, text) => ({ title, layout: 'statement', body: [text] });
     const made = await call('compile_report', { report: { ...head, sections: [say('Costs', 'Each user pays for a license.'), say('Training', 'Two short lessons.')] }, design_preset: 'trust' });
-    await call('export_pptx', { deck_id: made.deck_id, filename: 'plan.pptx' });
-    const { deck_id } = await call('open_pptx', { base64: (await readFile(join(directory, 'plan.pptx'))).toString('base64') });
+    await call('export_file', { deck_id: made.deck_id, filename: 'plan.pptx' });
+    const { deck_id } = await openFile(call, (await readFile(join(directory, 'plan.pptx'))).toString('base64'));
     const { report, deck: { slides } } = await call('get_document', { deck_id });
     for (const [revision, { id, elements }] of slides.entries()) {
       const statement = all(elements).find(({ text }) => /license|lessons/.test(text ?? ''));
@@ -288,7 +288,7 @@ test('the entries of a list have ids in the report and in the part, and keep the
 
 test('a report that was read without the bytes of its pictures can be changed and given back', { timeout: 120000 }, async () => {
   await realServer(async ({ call, picture }) => {
-    const { asset_id } = await call('register_asset', { path: 'screen.png' });
+    const { asset_id } = await register(call, { path: 'screen.png' });
     const form = { title: 'The new form', layout: 'image', image: { asset_id, alt: 'The first page of the form' }, body: ['It has four fields.'] };
     const portal = { title: 'One portal', layout: 'columns', items: [item('One form', { detail: 'It asks for less.', ...icon('clipboard-list') }), item('One queue', { detail: 'Everybody sees it.', ...icon('list-checks') })] };
     const { deck_id } = await call('compile_report', { report: { ...head, sections: [form, portal] }, design_preset: 'public' });
@@ -358,7 +358,7 @@ test('the first contact leads to the choice of photos, and the tool list names a
     for (const text of [own, (await client.getPrompt({ name: 'author_presentation' })).messages[0].content.text]) {
       assert.match(text, /a file of the user, or one that you make or get with the consent of the user/);
       assert.equal(/started without --asset-dir.*start it again with --asset-dir/.test(text), !assets);
-      assert.equal(/register_asset gives its asset_id/.test(text), assets);
+      assert.equal(/register_assets gives its asset_id/.test(text), assets);
     }
     const workflow = (await client.readResource({ uri: 'aislide://authoring/workflow' })).contents[0].text;
     assert.ok(workflow.indexOf('Decide about photos before the outline') < workflow.indexOf('start with compile_report and a design_preset'));
@@ -394,10 +394,13 @@ test('a preset photo goes in by its name, takes no place for assets, and is exch
     assert.equal(picturesIn(part.children ?? part.element.children).length, 2, 'the pictures of a part too');
     const { assets } = await call('get_deck_summary');
     assert.deepEqual(assets, []);
+    const { assets: [gray] } = await call('prepare_assets', { assets: [{ asset_id: 'photo:sea', params: { grayscale: true, resize_longest_side: 300 } }] });
+    assert.deepEqual([gray.source_asset_id, gray.width, gray.height], ['photo:sea', 300, 200]);
+    await call('close_asset', { asset_id: gray.asset_id });
 
     const unknown = await refused('compile_report', { report: { ...head, sections: [{ title: 'Synthetic stock', layout: 'cover', ...photo('warehouse') }] }, design_preset: 'trust' });
     assert.match(unknown, /report\.sections\[0\]\.image: there is no preset photo "warehouse"; there are meeting, team, .*food\. preset_photos describes them/);
-    const handles = [['close_asset', { asset_id: 'photo:sea' }], ['open_pptx', { asset_id: 'photo:sea' }], ['inspect_font', { asset_id: 'photo:sea' }], ['ingest_source', { name: 'sea.csv', format: 'csv', asset_id: 'photo:sea' }]];
+    const handles = [['close_asset', { asset_id: 'photo:sea' }], ['open_presentation', { asset_id: 'photo:sea' }], ['inspect_file', { asset_id: 'photo:sea' }], ['ingest_source', { name: 'sea.csv', format: 'csv', asset_id: 'photo:sea' }]];
     for (const [name, input] of handles) assert.match(await refused(name, input), /asset_id/, name);
   });
 });
@@ -414,7 +417,7 @@ test('a new deck without any picture where one could stand says so once', { time
     assert.equal((await call('compile_report', { deck_id: made.deck_id, expected_revision: 0, report: { ...report, title: 'Synthetic plan, second' } })).hint, undefined);
     assert.equal((await make([steps])).hint, undefined, 'no slide for a photo');
     assert.equal((await make([cover, steps], {})).hint, undefined, 'without a design there is no place for one');
-    const { asset_id } = await call('register_asset', { path: 'screen.png' });
+    const { asset_id } = await register(call, { path: 'screen.png' });
     assert.equal((await make([cover, { title: 'The point', layout: 'statement', body: ['One place.'], image: { asset_id, alt: 'A screen' } }])).hint, undefined, 'an own picture is one');
   });
 });

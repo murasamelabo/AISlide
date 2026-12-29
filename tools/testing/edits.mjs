@@ -13,6 +13,20 @@ export async function edit(call, op, input, send = call) {
   return send('apply_operations', batch(op, { ...input, expected_hash }));
 }
 
+const mimeTypes = { pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', potx: 'application/vnd.openxmlformats-officedocument.presentationml.template', thmx: 'application/vnd.ms-officetheme', png: 'image/png', svg: 'image/svg+xml', emf: 'image/emf', ttf: 'font/ttf' };
+
+// Registers one file, {path}, or the bytes of one, {base64, kind}, and gives its asset.
+export async function register(call, { kind, ...file }) {
+  return (await call('register_assets', { assets: [{ ...file, ...(kind ? { mime_type: mimeTypes[kind] } : {}) }] })).assets[0];
+}
+
+// Calls `tool` with a file from its bytes, as a client without a folder does. The asset goes again.
+export async function withFile(call, tool, base64, { kind = 'pptx', ...input } = {}) {
+  const { asset_id } = await register(call, { base64, kind });
+  try { return await call(tool, { asset_id, ...input }); } finally { await call('close_asset', { asset_id }); }
+}
+export const openFile = (call, base64, input) => withFile(call, 'open_presentation', base64, input);
+
 // The SDK over the core, for what a test makes beside the server, and a session that puts a new object on a slide.
 export const sdk = new AislideClient(requestCore);
 export const addObject = async (session, slide_id, input, options) => session.applyOperations([{ op: 'add_elements', slide_id, elements: [await sdk.createObject(input)] }], options);

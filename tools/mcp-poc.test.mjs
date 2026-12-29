@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { requestCore } from './core-client.mjs';
-import { edit, sdk } from './testing/edits.mjs';
+import { edit, sdk, openFile, register } from './testing/edits.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
@@ -56,10 +56,10 @@ test('semantic authoring real MCP composes prepares assets preserves rich text a
     assert.equal(document.deck.slides[2].elements[0].width / document.deck.slides[2].elements[0].height, 2);
     await call('undo', { deck_id }); assert.equal((await call('get_document', { deck_id })).hash, before.hash);
     await call('redo', { deck_id }); assert.equal((await call('get_document', { deck_id })).hash, document.hash);
-    await call('export_pptx', { deck_id, filename: 'synthetic-semantic.pptx' });
+    await call('export_file', { deck_id, filename: 'synthetic-semantic.pptx' });
     const bytes = await readFile(join(directory, 'synthetic-semantic.pptx'));
     assert.equal(bytes.subarray(0, 2).toString(), 'PK');
-    const opened = await call('open_pptx', { base64: bytes.toString('base64') });
+    const opened = await openFile(call, bytes.toString('base64'));
     const reopened = await call('get_document', { deck_id: opened.deck_id });
     assert.equal(reopened.deck.slides.length, 3); assert.equal(reopened.parts[0].stale, false);
     const restored = reopened.deck.slides[0].elements.find(element => element.id === 'cards-b0-c0');
@@ -76,7 +76,7 @@ test('MCP expanded authoring exposes strict APIs, revisions and create-new templ
   try {
     await client.connect(transport);
     const listed = await client.listTools();
-    for (const name of ['authoring_capabilities', 'search_text', 'replace_text', 'replace_font', 'format_text', 'replace_text_content', 'update_paragraphs', 'edit_selection', 'edit_table', 'edit_image', 'apply_image_edit', 'resize_canvas', 'import_template', 'export_template']) {
+    for (const name of ['authoring_capabilities', 'search_text', 'replace_text', 'replace_font', 'format_text', 'replace_text_content', 'update_paragraphs', 'edit_selection', 'edit_table', 'prepare_assets', 'apply_image_edit', 'resize_canvas', 'open_presentation', 'export_file']) {
       assert.ok(listed.tools.some((tool) => tool.name === name), `missing ${name}`);
     }
     const { limits, shapes } = await call('authoring_capabilities');
@@ -117,16 +117,16 @@ test('MCP expanded authoring exposes strict APIs, revisions and create-new templ
     await mutate('resize_canvas', { width: 1600, height: 900, mode: 'keep' });
     assert.equal((await call('get_document', { deck_id })).deck.width, 1600);
     for (const kind of ['potx', 'thmx']) {
-      await call('export_template', { deck_id, kind, filename: `synthetic.${kind}` });
+      await call('export_file', { deck_id, filename: `synthetic.${kind}` });
       const bytes = await readFile(join(directory, `synthetic.${kind}`));
       assert.equal(bytes.subarray(0, 2).toString(), 'PK');
-      const opened = await call('import_template', { kind, base64: bytes.toString('base64') });
-      assert.equal(opened.revision, 0);
-      assert.equal((await client.callTool({ name: 'export_template', arguments: { deck_id, kind, filename: `synthetic.${kind}` } })).isError, true);
+      const opened = await openFile(call, bytes.toString('base64'), { kind });
+      assert.deepEqual([opened.revision, opened.format], [0, kind]);
+      assert.equal((await client.callTool({ name: 'export_file', arguments: { deck_id, filename: `synthetic.${kind}` } })).isError, true);
       assert.deepEqual(await readFile(join(directory, `synthetic.${kind}`)), bytes);
     }
-    for (const filename of ['../escape.potx', 'wrong.pptx', 'con.potx', 'wrong.thmx']) {
-      assert.equal((await client.callTool({ name: 'export_template', arguments: { deck_id, kind: 'potx', filename } })).isError, true);
+    for (const filename of ['../escape.potx', 'wrong.ppt', 'con.potx', 'wrong.docx']) {
+      assert.equal((await client.callTool({ name: 'export_file', arguments: { deck_id, filename } })).isError, true);
     }
     const report = { title: 'Synthetic chart', subtitle: '', period: '', source: 'Synthetic fixture', sections: [{ title: 'Bubble', layout: 'chart', chart: { kind: 'bubble', categories: ['1', '2'], series: [{ name: 'Synthetic', values: [2, 3], color: '0017C1', bubble_sizes: [1, 2] }] } }] };
     const chart = await call('compile_report', { report });
@@ -164,11 +164,13 @@ test('MCP expanded authoring exposes strict APIs, revisions and create-new templ
     await mutate('add_asset', { slide_id: 'slide-1', id: 'image', size: 32, alt: 'Synthetic image', mime_type: 'image/svg+xml', base64: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="red"/></svg>').toString('base64') });
     const beforeImage = await call('get_document', { deck_id });
     const picture = beforeImage.deck.slides[0].elements.find((element) => element.id === 'image');
-    const image = await call('edit_image', { base64: picture.base64, mime_type: picture.mime_type, params: { grayscale: true, resize_longest_side: 8 } });
+    const { asset_id, width, height } = await register(call, { base64: picture.base64, kind: 'png' });
+    const { assets: [image] } = await call('prepare_assets', { assets: [{ asset_id, params: { grayscale: true, resize_longest_side: 8 } }] });
     assert.equal(image.width, 8);
     assert.equal((await call('get_document', { deck_id })).hash, beforeImage.hash);
-    await mutate('apply_image_edit', { slide_id: 'slide-1', id: 'image', image });
-    await call('undo', { deck_id });
+    const edited = async input => { await mutate('apply_image_edit', { slide_id: 'slide-1', id: 'image', image: input }); return (await call('undo', { deck_id })).revision; };
+    revision = await edited({ asset_id: image.asset_id, width: image.width, height: image.height });
+    revision = await edited({ base64: picture.base64, mime_type: picture.mime_type, width, height });
     assert.equal((await call('get_document', { deck_id })).hash, beforeImage.hash);
   } finally { await client.close(); await rm(directory, { recursive: true, force: true }); }
 });
@@ -200,10 +202,10 @@ test('MCP guided authoring retrieves profiles and creates only evidence-linked d
     const document = await call('get_document', { deck_id: result.deck_id });
     assert.equal(document.parts[0].spec.preset, 'flow/balanced');
     assert.equal(document.parts[0].stale, false);
-    await call('export_pptx', { deck_id: result.deck_id, filename: 'guided.pptx' });
+    await call('export_file', { deck_id: result.deck_id, filename: 'guided.pptx' });
     const bytes = await readFile(join(directory, 'guided.pptx'));
     assert.equal(bytes.subarray(0, 2).toString(), 'PK');
-    const reopened = await call('open_pptx', { base64: bytes.toString('base64') });
+    const reopened = await openFile(call, bytes.toString('base64'));
     assert.equal((await call('get_document', { deck_id: reopened.deck_id })).parts[0].stale, false);
     await edit(call, 'update_part', { deck_id: result.deck_id, expected_revision: document.revision, slide_id: 'process', id: document.parts[0].element_id, spec: { ...document.parts[0].spec, title: 'Updated validation stages' } });
     await call('undo', { deck_id: result.deck_id });
@@ -265,9 +267,9 @@ test('MCP workspace commands create blank files, import icons and edit native sl
     await call('add_asset', { deck_id, expected_revision: 1, slide_id: 'icons', id: 'symbol', size: 96, alt: 'Provided synthetic icon', mime_type: 'image/svg+xml', base64: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#0017c1"/></svg>').toString('base64') });
     await call('edit_elements', { deck_id, expected_revision: 2, slide_id: 'icons', operations: [{ op: 'duplicate', id: 'symbol', new_id: 'symbol-copy' }, { op: 'order', id: 'symbol-copy', index: 0 }] });
     await call('undo', { deck_id });
-    await call('export_pptx', { deck_id, filename: 'workspace.pptx' });
+    await call('export_file', { deck_id, filename: 'workspace.pptx' });
     const original = await readFile(join(directory, 'workspace.pptx'));
-    const opened = await call('open_pptx', { base64: original.toString('base64') });
+    const opened = await openFile(call, original.toString('base64'));
     await call('edit_slides', { deck_id: opened.deck_id, expected_revision: 0, operations: [{ op: 'duplicate', slide_id: 'icons', id: 'native-copy' }, { op: 'move', slide_id: 'native-copy', index: 0 }, { op: 'remove', slide_id: 'slide-1' }] });
     const modified = await call('get_document', { deck_id: opened.deck_id });
     assert.equal(modified.deck.slides[0].id, 'native-copy');
@@ -275,8 +277,8 @@ test('MCP workspace commands create blank files, import icons and edit native sl
     assert.equal(modified.deck.slides[0].elements[0].mime_type, 'image/png');
     const stale = await client.callTool({ name: 'edit_slides', arguments: { deck_id: opened.deck_id, expected_revision: 0, operations: [{ op: 'remove', slide_id: 'icons' }] } });
     assert.equal(stale.isError, true);
-    await call('export_pptx', { deck_id: opened.deck_id, filename: 'workspace-edited.pptx' });
-    const verified = await call('open_pptx', { base64: (await readFile(join(directory, 'workspace-edited.pptx'))).toString('base64') });
+    await call('export_file', { deck_id: opened.deck_id, filename: 'workspace-edited.pptx' });
+    const verified = await openFile(call, (await readFile(join(directory, 'workspace-edited.pptx'))).toString('base64'));
     assert.equal((await call('get_document', { deck_id: verified.deck_id })).deck.slides.length, 2);
     assert.deepEqual(await readFile(join(directory, 'workspace.pptx')), original);
   } finally { await client.close(); await rm(directory, { recursive: true, force: true }); }
@@ -290,7 +292,7 @@ test('MCP graph tools share native editing, revision guards and standalone PPTX'
   try {
     await client.connect(transport);
     const { presets: [catalog] } = await call('part_catalog', { preset_id: 'diagram/custom' });
-    const picture = await call('create_graph_icon', { alt: 'Application icon', mime_type: 'image/svg+xml', base64: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="#007a4d"/></svg>').toString('base64'), detail: 'full' });
+    const picture = await sdk.createGraphIcon({ alt: 'Application icon', mime_type: 'image/svg+xml', base64: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="#007a4d"/></svg>').toString('base64') });
     const spec = structuredClone(catalog.examples[2].spec);
     spec.nodes[1].icon = { base64: picture.base64, mime_type: picture.mime_type, alt: picture.alt };
     const created = await call('compile_report', { report: { title: 'Graph fixture', subtitle: '', period: '', source: 'Synthetic fixture', sections: [{ title: 'Architecture', layout: 'statement', body: [], rows: [], metrics: [] }] } });
@@ -303,9 +305,9 @@ test('MCP graph tools share native editing, revision guards and standalone PPTX'
     assert.deepEqual(graph.spec.data.graph.nodes[1].icon, spec.nodes[1].icon);
     const stale = await client.callTool({ name: 'apply_graph', arguments: { deck_id, expected_revision: 1, slide_id: 's1', id: 'network', operations: [{ op: 'remove', ids: ['client'] }] } });
     assert.equal(stale.isError, true);
-    await call('export_pptx', { deck_id, filename: 'graph.pptx' });
+    await call('export_file', { deck_id, filename: 'graph.pptx' });
     const bytes = await readFile(join(directory, 'graph.pptx'));
-    const reopened = await call('open_pptx', { base64: bytes.toString('base64') });
+    const reopened = await openFile(call, bytes.toString('base64'));
     const restored = await call('get_document', { deck_id: reopened.deck_id, slide_id: 's1', id: 'network' });
     assert.equal(restored.stale, false);
     assert.deepEqual(restored.spec.data.graph.nodes[1].icon, spec.nodes[1].icon);
@@ -387,11 +389,11 @@ test('MCP saves and reopens one source-bound PPTX with native graphics and trans
     const parts = await call('part_catalog', { detail: 'full' });
     const spec = parts.presets.find((preset) => preset.id === 'pyramid/balanced').example;
     await edit(call, 'add_part', { deck_id: result.deck_id, expected_revision: 4, slide_id: result.slide_ids[10], id: 'persisted-part', spec });
-    await call('export_pptx', { deck_id: result.deck_id, filename: 'poc-proof.pptx' });
+    await call('export_file', { deck_id: result.deck_id, filename: 'poc-proof.pptx' });
     const pptx = await readFile(join(directory, 'poc-proof.pptx'));
     assert.equal(pptx.subarray(0, 2).toString(), 'PK');
     assert.deepEqual(await readdir(directory), ['poc-proof.pptx']);
-    const restored = await call('open_pptx', { base64: pptx.toString('base64') });
+    const restored = await openFile(call, pptx.toString('base64'));
     const restoredDocument = await call('get_document', { deck_id: restored.deck_id });
     assert.equal(restoredDocument.sources[0].sha256, before.sources[0].sha256);
     assert.equal(restoredDocument.bindings.length, before.bindings.length);
@@ -399,7 +401,7 @@ test('MCP saves and reopens one source-bound PPTX with native graphics and trans
     assert.equal(restoredDocument.deck.slides[0].elements[titleIndex].text, 'Verified MCP edit');
     await call('update_text', { deck_id: restored.deck_id, expected_revision: 0, slide_id: restoredDocument.deck.slides[0].id, element_id: restoredDocument.deck.slides[0].elements[titleIndex].id, text: 'Reopened PPTX edit' });
     await call('undo', { deck_id: restored.deck_id });
-    const duplicate = await client.callTool({ name: 'export_pptx', arguments: { deck_id: result.deck_id, filename: 'poc-proof.pptx' } });
+    const duplicate = await client.callTool({ name: 'export_file', arguments: { deck_id: result.deck_id, filename: 'poc-proof.pptx' } });
     assert.equal(duplicate.isError, true);
     assert.deepEqual(await readFile(join(directory, 'poc-proof.pptx')), pptx);
   } finally { await client.close(); await rm(directory, { recursive: true, force: true }); }
@@ -444,7 +446,7 @@ test('MCP review schema and local lifecycle preserve native visuals and explicit
     let revision = 0;
     const mutate = async (name, input) => { const result = await call(name, { deck_id, expected_revision: revision, ...input }); revision = result.revision; return result; };
     const change = async (op, input) => { revision = (await edit(call, op, { deck_id, expected_revision: revision, ...input })).revision; };
-    const picture = await call('create_asset', { id: 'vector', mime_type: 'image/svg+xml', size: 64, alt: 'Synthetic red square', base64: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>').toString('base64'), detail: 'full' });
+    const picture = await sdk.createAsset({ id: 'vector', mime_type: 'image/svg+xml', size: 64, alt: 'Synthetic red square', base64: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>').toString('base64') });
     assert.equal(typeof picture.svg, 'string');
     const deck = (await call('get_document', { deck_id })).deck;
     const text = { type: 'text', id: 'text', x: 40, y: 40, width: 800, height: 80, text: 'Alpha Beta', font_size: 24, color: '000000', bold: false };
@@ -492,9 +494,9 @@ test('MCP review schema and local lifecycle preserve native visuals and explicit
     const inspection = (await call('preflight_presentation', { deck_id, checks: ['personal_data'] })).personal_data;
     assert.equal(inspection.complete_personal_data_detection, false);
     assert.equal(JSON.stringify(inspection).includes('PRIVATE_SYNTHETIC'), false);
-    await call('export_pptx', { deck_id, filename: 'review-source.pptx' });
+    await call('export_file', { deck_id, filename: 'review-source.pptx' });
     const sourceBytes = await readFile(join(directory, 'review-source.pptx'));
-    const opened = await call('open_pptx', { base64: sourceBytes.toString('base64') });
+    const opened = await openFile(call, sourceBytes.toString('base64'));
     const restored = (await call('get_document', { deck_id: opened.deck_id })).deck;
     assert.deepEqual(restored.slides[0].elements.find((element) => element.id === 'gradient').visual.gradient, gradient);
     assert.equal(restored.slides[0].elements.find((element) => element.id === 'vector').svg, picture.svg);
@@ -515,7 +517,7 @@ test('MCP review schema and local lifecycle preserve native visuals and explicit
     assert.deepEqual(await readFile(join(directory, 'review-source.pptx')), sourceBytes);
     assert.equal((await call('get_document', { deck_id })).hash, sourceState.hash);
     assert.equal((await call('get_document', { deck_id })).revision, sourceState.revision);
-    const cleanOpened = await call('open_pptx', { base64: cleanBytes.toString('base64') });
+    const cleanOpened = await openFile(call, cleanBytes.toString('base64'));
     const cleanDeck = (await call('get_document', { deck_id: cleanOpened.deck_id })).deck;
     assert.equal(cleanDeck.slides[0].notes, '');
     assert.equal(cleanDeck.slides[0].review.comments.length, 2);

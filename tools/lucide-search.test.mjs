@@ -4,7 +4,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import * as lucideExports from 'lucide-react';
-import { searchLucideIcons, resolveLucideIcon, nearLucideNames, lucideNameFinder, lucideConcepts } from './lucide-search.mjs';
+import { searchLucideIcons, nearLucideNames, lucideNameFinder, lucideConcepts } from './lucide-search.mjs';
 
 const metadata = JSON.parse(await readFile(new URL('../apps/studio/src/lucide-categories.json', import.meta.url), 'utf8'));
 const entries = Object.entries(metadata.icons);
@@ -140,47 +140,6 @@ test('equal relevance has deterministic canonical ordering across pagination bou
   const pages = [results.slice(0, 20), results.slice(20, 40), results.slice(40, 60)];
   assert.deepEqual(names(pages.flat()), names(candidates));
   assert.deepEqual(searchLucideIcons(candidates, 'shared'), results);
-});
-
-test('canonical lookup returns the exact installed component', () => {
-  for (const [name, component] of Object.entries(lucideExports.icons)) {
-    assert.deepEqual(resolveLucideIcon(lucideExports, name), { name, component });
-  }
-});
-
-test('real History and Fingerprint exports resolve by canonical component identity', () => {
-  for (const [alias, canonical] of [['History', 'RotateCcwClock'], ['Fingerprint', 'FingerprintPattern']]) {
-    assert.equal(Object.hasOwn(lucideExports.icons, alias), false);
-    assert.equal(lucideExports[alias], lucideExports.icons[canonical]);
-    const resolved = resolveLucideIcon(lucideExports, alias, lucideExports.icons);
-    assert.deepEqual(resolved, { name: canonical, component: lucideExports.icons[canonical] });
-  }
-});
-
-test('every real alias resolves without adding duplicate canonical icons', () => {
-  const canonical = new Map(Object.entries(lucideExports.icons).map(([name, component]) => [component, name]));
-  const before = Object.keys(lucideExports.icons);
-  let aliasCount = 0;
-  for (const [name, component] of Object.entries(lucideExports)) {
-    if (Object.hasOwn(lucideExports.icons, name) || !canonical.has(component)) continue;
-    aliasCount += 1;
-    assert.deepEqual(resolveLucideIcon(lucideExports, name), { name: canonical.get(component), component });
-  }
-  assert.ok(aliasCount > 0);
-  assert.deepEqual(Object.keys(lucideExports.icons), before);
-  assert.equal(searchLucideIcons(entries, '').length, before.length);
-});
-
-test('lookup rejects helpers, missing exports, inherited names and invented aliases', () => {
-  for (const name of ['Icon', 'createLucideIcon', 'icons', 'default', 'toString', 'constructor', '__proto__', 'MissingIcon', 'history']) {
-    assert.equal(resolveLucideIcon(lucideExports, name), undefined, name);
-  }
-  assert.equal(resolveLucideIcon({ icons: lucideExports.icons }, 'History'), undefined);
-  assert.equal(resolveLucideIcon({ icons: lucideExports.icons }, 'Fingerprint'), undefined);
-  assert.equal(resolveLucideIcon(Object.create(lucideExports), 'History', lucideExports.icons), undefined);
-  const unrelated = { ...lucideExports.icons.Lock };
-  assert.equal(resolveLucideIcon({ icons: lucideExports.icons, Impostor: unrelated }, 'Impostor'), undefined);
-  assert.equal(resolveLucideIcon({ icons: lucideExports.icons, Helper() {} }, 'Helper'), undefined);
 });
 
 // What business and technical slides talk about, in the words an AI client searches with: the icon that has to come first, and the Japanese

@@ -715,7 +715,7 @@ fn inspect(document: crate::document::Verified<'_>, selected: Vec<usize>, option
 			if let Some((transition, source)) = &effects.transition {
 				if (source.scope == "slide" || options.include_inherited) && (transition.kind != "none" || transition.advance_after_ms.is_some() || transition.sound.is_some()) {
 					push_finding(&mut report, page, &slide.id, &[], "SLIDE_TRANSITION", "info", "document", &transition_message(transition, source),
-						&["AISlide cannot edit transitions; set or remove them in PowerPoint", "Strip a template's transitions while importing it with import_template options.strip_transitions"])?;
+						&["AISlide cannot edit transitions; set or remove them in PowerPoint", "Strip a template's transitions while opening it with open_presentation and template.strip_transitions"])?;
 				}
 			}
 			let animated: Vec<&crate::native_projection::EffectSource> = effects.animations.iter().filter(|source| source.scope == "slide" || options.include_inherited).collect();
@@ -723,7 +723,7 @@ fn inspect(document: crate::document::Verified<'_>, selected: Vec<usize>, option
 				let places = animated.iter().map(|source| source_label(source)).collect::<Vec<_>>().join("; ");
 				push_finding(&mut report, page, &slide.id, &[], "SLIDE_ANIMATIONS", "info", "document",
 					&format!("Animations (p:timing) are defined {places}; AISlide does not play, preview or edit them, and PowerPoint plays them in a slide show"),
-					&["AISlide cannot edit animations; set or remove them in PowerPoint", "Strip a template's animations while importing it with import_template options.strip_animations"])?;
+					&["AISlide cannot edit animations; set or remove them in PowerPoint", "Strip a template's animations while opening it with open_presentation and template.strip_animations"])?;
 			}
 		}
 		let notes_only = crate::references::notes_only_count(document, page)?;

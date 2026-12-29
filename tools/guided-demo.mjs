@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { edit } from './testing/edits.mjs';
+import { edit, openFile } from './testing/edits.mjs';
 
 const part = (preset, title, data) => ({ version: 1, preset, title, subtitle: '検証用の架空データ・設計案 / 実績や効果保証ではありません', data });
 const items = (entries, center = '') => ({ kind: 'items', center, items: entries.map(([label, detail]) => ({ label, detail })) });
@@ -78,17 +78,17 @@ async function main() {
       assert.equal(created.model_inference, false);
       const document = await call('get_document', { deck_id: created.deck_id });
       const filename = `${input.profile_id}.pptx`;
-      await call('export_pptx', { deck_id: created.deck_id, filename });
+      await call('export_file', { deck_id: created.deck_id, filename });
       const bytes = await readFile(join(directory, filename));
       assert.equal(bytes.subarray(0, 2).toString(), 'PK');
-      const reopened = await call('open_pptx', { base64: bytes.toString('base64') });
+      const reopened = await openFile(call, bytes.toString('base64'));
       const restored = await call('get_document', { deck_id: reopened.deck_id });
       assert.equal(restored.deck.slides.length, input.slides.length);
       assert.ok(restored.parts.every((part) => !part.stale));
       const first = restored.parts[0];
       await edit(call, 'update_part', { deck_id: reopened.deck_id, expected_revision: restored.revision, expected_hash: restored.hash, slide_id: first.slide_id, id: first.element_id, spec: { ...first.spec, title: '編集確認用の見出し' } });
       await call('undo', { deck_id: reopened.deck_id });
-      await call('export_pptx', { deck_id: reopened.deck_id, filename: `${input.profile_id}-undo.pptx` });
+      await call('export_file', { deck_id: reopened.deck_id, filename: `${input.profile_id}-undo.pptx` });
       assert.deepEqual(await readFile(join(directory, `${input.profile_id}-undo.pptx`)), bytes);
       const objects = {};
       function count(elements) { for (const element of elements) { objects[element.type] = (objects[element.type] ?? 0) + 1; if (element.type === 'group') count(element.children); } }

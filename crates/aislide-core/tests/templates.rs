@@ -373,7 +373,7 @@ fn template_selectors_are_exact_unique_and_source_bound() {
         let mut options: templates::TemplateImportOptions = serde_json::from_value(value).unwrap(); options.include_sample_slides = false;
         let error = templates::load_potx_with_options("reject".into(), bytes.clone(), &options).unwrap_err().to_string();
         assert!(error.contains(expected), "expected {expected}: {error}");
-        if expected == "1-32" { assert!(error.contains("inspect_template") && !error.contains("inspect_potx"), "public recovery tool missing: {error}"); }
+        if expected == "1-32" { assert!(error.contains("inspect_file") && !error.contains("inspect_potx"), "public recovery tool missing: {error}"); }
     }
     let mut package = Package::open(bytes).unwrap();
     let path = "ppt/slideLayouts/slideLayout15.xml";

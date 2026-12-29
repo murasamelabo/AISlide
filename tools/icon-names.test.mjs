@@ -39,16 +39,20 @@ const guided = { brand_color: '7A1FA2', slides: [] };
 
 function fixture(more = {}) {
   const drawn = [];
+  const read = [];
   const names = createIconNames({
     library, concurrency: 2, document: () => ({ deck, parts }),
     together: (abort, send) => Promise.all(send(abort)),
     guidedInput: (input, input_id) => input ?? (input_id === 'gi-stored' ? guided : assert.fail('Unknown input_id')),
     // What the core answers for the design of this deck.
     designTokens: async () => ({ layout_id: 'on-blue', master_graphics: false }),
+    cloudIcons: async () => ({ icons: [{ id: 'aws/category/analytics', name: 'AWS Analytics' }, { id: 'azure/entra/id', name: 'Entra ID' }] }),
+    cloudPictures: async (ids) => { read.push(ids); return { icons: ids.toReversed().map((id) => ({ id, base64: Buffer.from(id).toString('base64'), mime_type: 'image/png', alt: 'of the core' })) }; },
+    vector: (asset_id) => asset_id === 'drawing' ? { sha256: 'of the drawing', base64: Buffer.from('<svg class="lucide lucide-own" stroke="#112233" stroke-width="1"/>').toString('base64'), mime_type: 'image/svg+xml' } : undefined,
     draw: async ({ base64, mime_type }) => { assert.equal(mime_type, 'image/svg+xml'); drawn.push(describeSvg(base64)); return { base64: Buffer.from(drawn.at(-1)).toString('base64'), mime_type: 'image/png', alt: 'of the core' }; },
     ...more,
   });
-  return { ...names, drawn, shown: async (tool, input) => iconsIn(await names.resolve(tool, input, signal)).map(shows) };
+  return { ...names, drawn, read, shown: async (tool, input) => iconsIn(await names.resolve(tool, input, signal)).map(shows) };
 }
 
 const icon = { name: 'shield-check' };
@@ -268,10 +272,51 @@ test('unknown names come in one error with their places and near names, and noth
   ] };
   await assert.rejects(resolve('apply_operations', input, signal), { message: [
     '/operations/0/spec/data/cards/0/icon/name, /operations/0/spec/data/cards/2/icon/name: icon "secure-shield" is not in the installed Lucide library; near names: ShieldCheck, Shield, ShieldCog, ShieldHalf, ShieldKeyhole',
-    '/operations/1/spec/nodes/0/icon/name: icon "qqqq" is not in the installed Lucide library; search for one with lucide_icons',
+    '/operations/1/spec/nodes/0/icon/name: icon "qqqq" is not in the installed Lucide library; search for one with find_icons',
   ].join('\n') });
   await assert.rejects(resolve('layout_graph', { spec: graph({ icon: { name: 'databse' } }) }, signal), /^Error: \/spec\/nodes\/0\/icon\/name: icon "databse" .*near names: Database, /);
   assert.deepEqual(drawn, []);
+});
+
+test('a cloud icon goes in by its id, read once from the pack, in its own colors', async () => {
+  const { resolve, shown, read, drawn } = fixture();
+  const cloud = { name: 'aws/category/analytics' };
+  const input = { deck_id: 'open', operations: [{ op: 'add_graph', slide_id: 'blue', spec: graph({ icon: { ...cloud, decorative: false } }) }, { op: 'add_part', slide_id: 'blue', spec: part({ kind: 'icon_cards', cards: [cloud, { name: 'azure/entra/id' }, icon].map((value) => ({ label: 'A', icon: value })) }) }] };
+  const icons = iconsIn(await resolve('apply_operations', input, signal));
+  assert.deepEqual(icons.slice(0, 3).map(shows), [cloud.name, cloud.name, 'azure/entra/id']);
+  assert.deepEqual(icons.slice(0, 2).map(({ alt, decorative }) => [alt, decorative]), [['AWS Analytics', false], ['', true]]);
+  assert.deepEqual([read, drawn.length], [[[cloud.name, 'azure/entra/id']], 1]);
+  assert.deepEqual(await shown('create_part', { spec: part({ kind: 'icon_cards', cards: [{ label: 'A', icon: cloud }] }) }), [cloud.name]);
+  assert.equal(read.length, 1);
+  await assert.rejects(resolve('create_part', { spec: part({ cards: [{ icon: { name: 'aws/none' } }, { icon: { name: 'qqqq' } }] }) }, signal), { message: '/spec/data/cards/0/icon/name: icon "aws/none" is not in the catalog of cloud icons; search for one with find_icons\n/spec/data/cards/1/icon/name: icon "qqqq" is not in the installed Lucide library; search for one with find_icons' });
+  const { graphIcon, namedIcon } = iconSchemas(fields);
+  for (const schema of [graphIcon, namedIcon]) {
+    assert.ok(schema.safeParse(cloud).success);
+    assert.match(schema.safeParse({ ...cloud, color: '@accent1' }).error.issues[0].message, /^A cloud icon keeps its own colors/);
+  }
+});
+
+test('the handle of an SVG in an icon field is drawn, other handles stay', async () => {
+  const { vectors, drawn } = fixture();
+  const input = { spec: part({ kind: 'icon_cards', cards: [{ asset_id: 'drawing', alt: 'Own' }, { asset_id: 'drawing' }, { asset_id: 'raster' }, icon].map((value) => ({ label: 'A', icon: value })) }) };
+  const [first, second, ...others] = iconsIn(await vectors(input, signal));
+  assert.deepEqual([shows(first), first.alt, first.mime_type, first.asset_id], ['own 112233 1', 'Own', 'image/png', undefined]);
+  assert.deepEqual([shows(second), others], ['own 112233 1', [{ asset_id: 'raster' }, icon]]);
+  assert.equal(drawn.length, 1);
+  const plain = { spec: part({ cards: [{ icon }] }) };
+  assert.equal(await vectors(plain, signal), plain);
+});
+
+test('an icon by name is the picture of add_picture, in the accent of its slide or what stands out there', async () => {
+  const { resolve, drawn } = fixture();
+  const placed = (slide_id, more) => ({ op: 'add_picture', slide_id, id: 'mark', icon: { ...icon, ...more }, alt: 'Protected' });
+  const { operations } = await resolve('apply_operations', { deck_id: 'open', operations: [placed('blue'), placed('red'), placed('dark'), placed('blue', { color: '@accent2' }), placed('blue', { name: 'azure/entra/id' })] }, signal);
+  for (const operation of operations) assert.deepEqual([Object.keys(operation).sort(), operation.alt], [['alt', 'base64', 'id', 'mime_type', 'op', 'slide_id'], 'Protected']);
+  assert.deepEqual(operations.map(shows).map((text) => text.split(' ')[1]).filter(Boolean).slice(0, 2), ['0033AA', 'AA0011']);
+  assert.equal(shows(operations[3]), 'shield-check 005544 1.8');
+  assert.equal(shows(operations[4]), 'azure/entra/id');
+  assert.ok(contrastRatio(shows(operations[2]).split(' ')[1], defaultThemeColors.dk1) >= 3, 'readable on the dark page');
+  assert.equal(drawn.length, 4);
 });
 
 test('an icon is drawn once for all its uses, also in the next call, until 256 others have taken its place', async () => {

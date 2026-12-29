@@ -366,7 +366,7 @@ fn resolve_layout<'a>(design: &'a Design, requested: &str) -> Result<&'a SlideLa
     }
     let choices = design.layouts.iter().map(|layout| format!("{} ({:?})", layout.id, layout.name)).collect::<Vec<_>>().join(", ");
     let reason = if requested.starts_with("ppt/slideLayouts/") {
-        "This is a package-part source_id, not a document layout ID; use the mapped id from import_template or get_deck_summary"
+        "This is a package-part source_id, not a document layout ID; use the mapped id from open_presentation or get_deck_summary"
     } else if design.layouts.iter().filter(|layout| layout.name == requested).count() > 1 {
         "Layout name is ambiguous; use a unique document layout ID"
     } else { "Use a document layout ID or an unambiguous layout name from get_deck_summary" };

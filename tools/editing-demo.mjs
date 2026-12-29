@@ -170,7 +170,7 @@ async function featureDeck(design, font, options) {
     await assert.rejects(session.embedFont({ base64: font.base64, license_acknowledged: false }), /license/i);
     assert.equal(session.document.hash, hash);
     await session.embedFont({ base64: font.base64, license_acknowledged: true });
-    assert.equal((await session.listFonts()).fonts[0].sha256, font.info.sha256);
+    assert.equal((await client.request({ op: 'list_fonts', deck: session.view.deck })).fonts[0].sha256, font.info.sha256);
   }
   if (options.withParts) {
     await session.addPart('slide-12', { id: 'managed-part', spec: { version: 1, preset: 'flow/balanced', title: 'Synthetic stages', data: { kind: 'items', items: [{ label: 'Draft' }, { label: 'Check' }] } } });

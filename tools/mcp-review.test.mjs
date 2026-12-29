@@ -17,7 +17,7 @@ import { ROLES, elementPath, isTitled, pointNow, targetOf } from './review/place
 import { edit } from './testing/edits.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
-const reviewTools = ['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review', 'get_review_attachments', 'register_review_attachments'];
+const reviewTools = ['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review'];
 
 // A PNG image of width x height pixels, black or of random colors, which do not compress, and the start of a JPEG image of that size:
 // enough for the review server, which reads the size of an image from its header, though not for a decoder.
@@ -493,11 +493,11 @@ test('review mode is off by default: no review tools, no page and no instruction
   await assert.rejects(connect(['--review-mode', 'yes']), 'an unknown value stops the server at startup');
 });
 
-test('review mode puts its six tools in the initial list and adds the review step to the instructions and workflows', async () => {
+test('review mode puts its four tools in the initial list and adds the review step to the instructions and workflows', async () => {
   const { client } = await connect(['--review-mode', 'on']);
   try {
     const names = (await client.listTools()).tools.map(tool => tool.name);
-    assert.equal(names.length, 16);
+    assert.equal(names.length, 14);
     for (const name of reviewTools) assert.ok(names.includes(name), name);
     assert.match(client.getInstructions(), /Review mode is on: after you build a deck.*open_review.*list_review_comments.*wait_for_review.*update_review_comments/s);
     const proposal = await client.readResource({ uri: 'aislide://authoring/proposal-workflow' });
@@ -2009,13 +2009,14 @@ test('the assistant sees the images of a request once, again on request, and reg
     const listed = JSON.parse(read.content[0].text);
     assert.deepEqual(listed.images, [{ attachment_id: attachment.id, comment_id: comment.id, name: 'reference.png', mime_type: 'image/png', width: 40, height: 30 }]);
     assert.deepEqual(listed.comments[0].thread[0].attachments.map(item => item.attachment_id), [attachment.id]);
-    assert.match(listed.next_action, /register_review_attachments/);
+    assert.match(listed.next_action, /register_assets/);
     assert.deepEqual(read.content.slice(1).map(item => [item.type, item.mimeType, Buffer.from(item.data, 'base64').equals(png)]), [['image', 'image/png', true]]);
     const again = await deck.client.callTool({ name: 'list_review_comments', arguments: { deck_id: deck.deck_id } });
     assert.equal(again.content.length, 1, 'a later read does not show the image again');
-    const seen = await deck.client.callTool({ name: 'get_review_attachments', arguments: { deck_id: deck.deck_id, attachment_ids: [attachment.id] } });
+    const seen = await deck.client.callTool({ name: 'list_review_comments', arguments: { deck_id: deck.deck_id, attachment_ids: [attachment.id] } });
+    assert.match(await deck.refusal('list_review_comments', { deck_id: deck.deck_id, attachment_ids: [attachment.id], status: 'open' }), /leave out status/);
     assert.deepEqual([seen.content.length, JSON.parse(seen.content[0].text).images[0].attachment_id, seen.content[1].type], [2, attachment.id, 'image']);
-    // A response that holds images stays within 4 MiB: the images that do not fit are named, to see with get_review_attachments.
+    // A response that holds images stays within 4 MiB: the images that do not fit are named, to see with attachment_ids.
     const large = [0, 1, 2].map(() => pngImage(590, 590, true));
     assert.ok(large.every(bytes => bytes.length > 1000000 && bytes.length <= REVIEW_LIMITS.attachment_bytes));
     const ids = [];
@@ -2028,13 +2029,14 @@ test('the assistant sees the images of a request once, again on request, and reg
     const paged = await deck.client.callTool({ name: 'list_review_comments', arguments: { deck_id: deck.deck_id } });
     const pagedResult = JSON.parse(paged.content[0].text);
     assert.deepEqual([pagedResult.images.map(item => item.attachment_id), pagedResult.attachments_not_shown, paged.content.length], [ids.slice(0, 2), ids.slice(2), 3]);
-    assert.match(pagedResult.next_action, /1 image\(s\) did not fit in this response: see them with get_review_attachments/);
+    assert.match(pagedResult.next_action, /1 image\(s\) did not fit in this response: see them with list_review_comments and attachment_ids/);
     assert.ok(Buffer.byteLength(JSON.stringify(paged.content)) < 4 * 1048576);
     // Registered, the image is an asset of the server, with the size that the core reads from it.
-    const registered = await deck.call('register_review_attachments', { deck_id: deck.deck_id, attachment_ids: [attachment.id] });
+    const registered = await deck.call('register_assets', { assets: [{ deck_id: deck.deck_id, review_attachment: attachment.id }] });
     assert.deepEqual(registered.assets.map(asset => [asset.attachment_id, asset.comment_id, asset.format, asset.width, asset.height]), [[attachment.id, comment.id, 'png', 40, 30]]);
     assert.equal(typeof registered.assets[0].asset_id, 'string');
-    assert.match(await deck.refusal('get_review_attachments', { deck_id: deck.deck_id, attachment_ids: ['a0123456789abcdef'] }), /Unknown image/);
+    assert.match(await deck.refusal('list_review_comments', { deck_id: deck.deck_id, attachment_ids: ['a0123456789abcdef'] }), /Unknown image/);
+    assert.match(await deck.refusal('register_assets', { assets: [{ deck_id: deck.deck_id, review_attachment: 'a0123456789abcdef' }] }), /Unknown image/);
   } finally { await deck.close(); }
 });
 
@@ -2091,7 +2093,7 @@ test('an SVG image is registered for add_asset when the core keeps it as a vecto
     const declared = await upload('declared.svg', '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 48"><rect width="64" height="48" fill="#2266aa"/></svg>');
     const entity = await upload('entity.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 48"><title>Logo&nbsp;mark</title><rect width="64" height="48" fill="#2266aa"/></svg>');
     assert.equal((await deck.post('/comments', { target: 'deck', text: 'And these', attachments: [declared.id, entity.id] })).status, 201);
-    const registered = await deck.call('register_review_attachments', { deck_id: deck.deck_id, attachment_ids: [plain.id, styled.id, shot.id, declared.id, entity.id] });
+    const registered = await deck.call('register_assets', { assets: [plain, styled, shot, declared, entity].map(({ id }) => ({ deck_id: deck.deck_id, review_attachment: id })) });
     assert.deepEqual(registered.assets.map(asset => [asset.attachment_id, asset.format, asset.place_with, asset.source_mime_type]),
       [[plain.id, 'svg', 'add_asset', undefined], [styled.id, 'png', 'apply_operations: add_picture', 'image/svg+xml'], [shot.id, 'png', 'apply_operations: add_picture', undefined],
         [declared.id, 'png', 'apply_operations: add_picture', 'image/svg+xml'], [entity.id, 'png', 'apply_operations: add_picture', 'image/svg+xml']]);
@@ -2104,7 +2106,7 @@ test('an SVG image is registered for add_asset when the core keeps it as a vecto
     const raster = await edit(deck.call, 'add_picture', { deck_id: deck.deck_id, expected_revision: vector.revision, slide_id, id: 'review-styled', alt: 'Styled drawing', asset_id: registered.assets[1].asset_id, frame: { x: 400, y: 200, width: 128, height: 96 }, fit: 'contain' });
     assert.equal(raster.revision, vector.revision + 1);
     // add_picture takes PNG and JPEG only: an SVG asset is refused there.
-    assert.match(await edit(deck.call, 'add_picture', { deck_id: deck.deck_id, expected_revision: raster.revision, slide_id, id: 'review-wrong', alt: 'Wrong call', asset_id: registered.assets[0].asset_id }, deck.refusal), /image\/png|PNG/);
+    assert.match(await edit(deck.call, 'add_picture', { deck_id: deck.deck_id, expected_revision: raster.revision, slide_id, id: 'review-wrong', alt: 'Wrong call', asset_id: registered.assets[0].asset_id }, deck.refusal), /takes image\/png, image\/jpeg.* An SVG goes in with the tool add_asset/);
   } finally { await deck.close(); }
 });
 
@@ -2128,7 +2130,7 @@ test('a read of many small images with long names stays within 4 MiB, the entrie
     assert.ok(!read.isError, JSON.stringify(read.content).slice(0, 300));
     const listed = JSON.parse(read.content[0].text);
     assert.equal(listed.comments.length, REVIEW_LIMITS.comments);
-    // As many as fit are shown, and the rest are named, to see with get_review_attachments.
+    // As many as fit are shown, and the rest are named, to see with attachment_ids.
     assert.ok(listed.images.length > 400 && listed.attachments_not_shown.length > 0, `${listed.images.length} shown, ${listed.attachments_not_shown?.length} not`);
     assert.deepEqual([...listed.images.map(image => image.attachment_id), ...listed.attachments_not_shown].sort(), [...ids].sort());
     assert.equal(listed.images[0].name, name);

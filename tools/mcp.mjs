@@ -8,17 +8,17 @@ import { parseArgs } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, readFile, realpath, lstat } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requestCore as runCore, coreConcurrency, MAX_REQUEST_BYTES } from './core-client.mjs';
 import { CAPACITY_PROFILES, FONT_LIMITS } from '../packages/client/index.mjs';
 import { publishNewFile, publishNewBundle, BundlePublicationError, validatePlainFilename, validatePlainStem, normalizePlainFilename } from './atomic-output.mjs';
 import { AislideClient } from '../packages/client/index.mjs';
-import { McpAssets } from './mcp-assets.mjs';
-import { searchLucideIcons, resolveLucideIcon } from './lucide-search.mjs';
+import { McpAssets, assetMimeTypes, PHOTO } from './mcp-assets.mjs';
+import { searchLucideIcons } from './lucide-search.mjs';
 import { changedGuidedInput, guidedChangeNames } from './guided-changes.mjs';
 import { publishedSchema, seldom, askableNames, onRequest, help } from './tool-schemas.mjs';
-import { createIconNames, iconSchemas, catalogIcon, catalogPicture, withExampleIcons, pictureOnly, guidedNotes, iconSvg, iconLabel } from './icon-names.mjs';
+import { createIconNames, iconSchemas, catalogIcon, catalogPicture, withExampleIcons, pictureOnly, guidedNotes } from './icon-names.mjs';
 import { answerFor, removedTools } from './removed-tools.mjs';
 import { createReviewService, ATTACHMENT_ID, REVIEW_ATTACHMENTS, REVIEW_LIMITS, REVIEW_PREVIEW, PART_SAMPLE_PREVIEW } from './review-server.mjs';
 
@@ -78,9 +78,9 @@ const proposalModeTools = new Set(['propose_presentation', 'accept_proposal', 's
 // Review mode (experimental) is set at startup only: it opens a page on 127.0.0.1 (tools/review-server.mjs), which is the operator's
 // decision, not the assistant's.
 const reviewModeAtStartup = z.enum(['on', 'off']).parse(args['review-mode']) === 'on';
-const reviewModeInstruction = ' Review mode is on: after you build a deck or change it substantially, call open_review and give the user its URL; there the user comments on the whole deck, slides, elements or points. When the user asks you to apply the comments, call list_review_comments; when they will press Send to AI on the page instead, call wait_for_review, which returns finished once they press Finish review: then stop waiting. Edit the deck with the usual tools, then record each comment with update_review_comments. A request can carry images that the user attached: the read shows them once; register_review_attachments makes one an asset for the deck.';
+const reviewModeInstruction = ' Review mode is on: after you build a deck or change it substantially, call open_review and give the user its URL; there the user comments on the whole deck, slides, elements or points. When the user asks you to apply the comments, call list_review_comments; when they will press Send to AI on the page instead, call wait_for_review, which returns finished once they press Finish review: then stop waiting. Edit the deck with the usual tools, then record each comment with update_review_comments. A request can carry images that the user attached: the read shows them once; register_assets makes one an asset for the deck.';
 // While the mode is on these are part of the initial tool list. They hold no deck lock: a wait for the page must not hold up edits.
-const reviewModeTools = new Set(['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review', 'get_review_attachments', 'register_review_attachments']);
+const reviewModeTools = new Set(['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review']);
 const visualSelectionInstruction = 'Prefer explanatory visuals by default: diagrams, charts, parts and meaningful icons; vary by relation, never force decoration. Explicit user exclusions override this default.';
 // A client that defers its tools shows the first words of the initialization text only. So the tool that gives a whole deck one design comes
 // first, after the choice of photos that it needs, then the default for the visuals with its relationship targets, and the rules of the calls after them.
@@ -101,10 +101,10 @@ const revisionCandidates = new Map();
 const toolDefinitions = [];
 // The tools that get_tool_schema has added to the list, oldest first, and whether with their complete schema.
 const loadedTools = new Map();
-const compactTools = new Set(['discover_tools', 'get_tool_schema', 'get_deck_summary', 'compile_report', 'create_presentation', 'edit_slides', 'apply_operations', 'preview_presentation', 'finalize_presentation', 'register_asset']);
+const compactTools = new Set(['discover_tools', 'get_tool_schema', 'get_deck_summary', 'compile_report', 'create_presentation', 'edit_slides', 'apply_operations', 'preview_presentation', 'finalize_presentation', 'register_assets']);
 const alwaysPublished = name => compactTools.has(name) || (proposalMode.enabled && proposalModeTools.has(name)) || (reviewModeAtStartup && reviewModeTools.has(name));
 const loadedNow = name => toolProfile === 'full' || alwaysPublished(name) || loadedTools.has(name);
-const nestedAssetTools = new Set(['apply_operations', 'create_graph', 'layout_graph', 'apply_graph', 'create_part', 'create_guided_presentation', 'validate_guided_presentation', 'preview_slide_revision', 'preview_recipe', 'apply_recipe', 'compile_report']);
+const nestedAssetTools = new Set(['apply_operations', 'create_graph', 'layout_graph', 'apply_graph', 'create_part', 'create_guided_presentation', 'validate_guided_presentation', 'preview_slide_revision', 'preview_recipe', 'apply_recipe', 'compile_report', 'apply_image_edit']);
 const candidateLifetimeMs = 10 * 60 * 1000;
 const coreTimings = new AsyncLocalStorage();
 // A tool call, as requestCore knows it: the time it spends in the core, and how its requests are named and ordered in the queues of the
@@ -145,9 +145,8 @@ const MAX_QUEUED_CALLS = 32;
 // Names that a client may still call though they are no tools of this server, and what it is told.
 const notTools = new Map([...Object.keys(removedTools).map(name => [name, answerFor(name)]),
 	...(reviewModeAtStartup ? [] : [...reviewModeTools].map(name => [name, `${name} belongs to review mode, which is off: the user has to start this server with --review-mode on.`]))]);
-const LIGHTWEIGHT_NO_LOCK_TOOLS = new Set(['get_document', 'get_deck_summary', 'discover_tools', 'get_tool_schema', 'layout_patterns', 'set_proposal_mode', 'get_design', ...[...reviewModeTools].filter(name => name !== 'register_review_attachments')]);
-// register_review_attachments adds to the asset registry like register_asset, and holds no deck lock like the other review tools.
-const ASSET_LOCK_TOOLS = new Set(['register_asset', 'register_assets', 'prepare_assets', 'close_asset', 'register_review_attachments']);
+const LIGHTWEIGHT_NO_LOCK_TOOLS = new Set(['get_document', 'get_deck_summary', 'discover_tools', 'get_tool_schema', 'layout_patterns', 'set_proposal_mode', 'get_design', ...reviewModeTools]);
+const ASSET_LOCK_TOOLS = new Set(['register_assets', 'prepare_assets', 'close_asset']);
 
 class BusyTimeoutError extends Error {
 	constructor({ scope, deck_id, active_tool, active_read_only, queued_count, waited_ms }) {
@@ -306,13 +305,12 @@ async function acquireToolLocks(name, input, { readOnly, signal, timeoutMs, owne
 }
 const handle = z.string().uuid();
 // Where a picture goes in, a preset photo of the core stands by its name in the place of a handle.
-const PHOTO = 'photo:';
 const PICTURE_HANDLE = /^(photo:[a-z0-9-]{1,48}|[0-9a-f-]{36})$/;
-const pictureHandle = z.string().regex(PICTURE_HANDLE, 'An asset_id is a handle from register_asset, or a preset photo such as photo:meeting (preset_photos lists them)');
+const pictureHandle = z.string().regex(PICTURE_HANDLE, 'An asset_id is a handle from register_assets, or a preset photo such as photo:meeting (preset_photos lists them)');
 const shortText = z.string().max(120);
 const detailSchema = z.enum(['summary', 'full']).describe('Response detail level; defaults to summary across all tool profiles.').optional();
 const querySearchDescription = ' query splits on whitespace and matches items containing all terms as case-insensitive substrings in any order.';
-const catalogPage = { query: z.string().max(160).describe('Whitespace-separated terms matched as case-insensitive substrings in any order.').optional(), offset: z.number().int().min(0).max(2048).optional(), limit: z.number().int().min(1).max(50).optional(), detail: detailSchema };
+const catalogPage = { query: z.string().max(160).describe('Whitespace-separated terms matched as case-insensitive substrings in any order.').optional(), offset: z.number().int().min(0).max(8192).optional(), limit: z.number().int().min(1).max(50).optional(), detail: detailSchema };
 const fontBase64 = z.string().max(Math.ceil(FONT_LIMITS.face_bytes / 3) * 4);
 const capacityProfileSchema = z.enum(['legacy', 'standard', 'large']);
 const archiveBase64 = z.string().max(Math.ceil(CAPACITY_PROFILES.large.archive_bytes / 3) * 4);
@@ -448,9 +446,9 @@ const plainFilename = (extensions, maxStemScalars, extraSuffixBytes, label) => z
 	if (error) ctx.addIssue({ code: 'custom', message: error });
 }).describe(label);
 const filenameSchema = plainFilename(['pptx'], 80, 14, 'Plain .pptx filename (NFC-normalized Unicode letters/digits, _, -; 1-80 stem scalars; <=255 UTF-8 bytes including derived suffixes; no paths or reserved Windows names).');
-const staticFilename = plainFilename(['pdf', 'png', 'jpg'], 80, 13, 'Plain .pdf/.png/.jpg filename (NFC-normalized Unicode letters/digits, _, -; 1-80 stem scalars; <=255 UTF-8 bytes including -page-NNN suffix).');
+const exportFilename = plainFilename(['pptx', 'potx', 'thmx', 'pdf', 'png', 'jpg'], 80, 13, 'Plain filename with one of the endings .pptx, .potx, .thmx, .pdf, .png and .jpg (NFC-normalized Unicode letters/digits, _, -; 1-80 stem scalars; <=255 UTF-8 bytes including -page-NNN suffix; no paths or reserved Windows names).');
 const staticOptions = z.object({
-	format: z.enum(['pdf', 'png', 'jpeg']), page_indices: z.array(z.number().int().min(0).max(CAPACITY_PROFILES.large.slides - 1)).min(1).max(32).nullable().optional(),
+	page_indices: z.array(z.number().int().min(0).max(CAPACITY_PROFILES.large.slides - 1)).min(1).max(32).nullable().optional(),
 	scale: z.number().min(0.01).max(16).optional(), transparent: z.boolean().optional(), jpeg_quality: z.number().int().min(1).max(100).optional(),
 	jpeg_matte: z.tuple([z.number().int().min(0).max(255), z.number().int().min(0).max(255), z.number().int().min(0).max(255)]).optional(),
 	max_output_bytes: z.number().int().min(1).max(33554432).optional(), deny_warnings: z.boolean().optional(),
@@ -611,7 +609,7 @@ const operationTexts = {
 	set_picture_crop: 'Replace the crop of an existing picture. Omitted crop edges become zero; core validates the visible region.',
 	set_hyperlink: 'Set or clear a text/shape hyperlink. Core validates allowed link targets without fetching them.',
 	set_shape_adjustment: 'Set one named adjustment of a preset shape, such as the radius of its corners; the others stay. authoring_capabilities with topic shapes lists the names and standard values of each shape. Core rejects other names and values outside the range.',
-	add_picture: 'Add a picture (image, photo, logo): embedded PNG/JPEG bytes with optional final frame/crop, from base64 or a registered asset_id, whose MIME type can be inferred. No linked images or execution.',
+	add_picture: 'Add a picture (image, photo, logo): embedded PNG/JPEG bytes with optional final frame/crop, from a registered asset_id, whose MIME type can be inferred, from base64, or from icon, an icon by name such as {"name":"shield-check"}, drawn 256 pixels large. No linked images or execution.',
 	add_part: 'Add a managed part from part_catalog, such as a process diagram, steps, a timeline, a matrix or a swimlane. Chosen by relation: relationships, boundaries and handoffs use diagram/custom (data.kind "diagram"), flow/swimlane or correlation/c4-container rather than a list; more icons do not replace them, and an explicit no-diagram request wins. Placement does not rearrange existing content.' + iconNameDescription,
 	update_part: 'Update a managed part from its specification while retaining its placement. Give the entries of a list back with their ids. Rejects stale metadata after native edits; never restores a cached scene over external changes.' + iconNameDescription,
 	add_graph: 'Add an architecture graph or another diagram of nodes and edges as native shapes and attached connectors. Does not rearrange existing objects.' + iconNameDescription,
@@ -621,19 +619,17 @@ const operationTexts = {
 };
 const authoringOperations = z.array(z.discriminatedUnion('op', authoringVariants.map(variant => {
 	const op = variant.shape.op.value;
-	return (op === 'add_picture' ? withAssetReference(variant) : variant).meta(help(operationTexts[op]));
+	return (op === 'add_picture' ? withAssetReference(variant, z.lazy(() => namedIcon).meta(onRequest('{"name":"shield-check"}: an icon of find_icons in place of asset_id; get_tool_schema with only:["icon"] shows the other fields.', ['icon']))) : variant).meta(help(operationTexts[op]));
 }))).min(1).max(128);
 // What the tool list shows of apply_operations with its fields; the other operations and objects stand there by name.
 const everydayEdits = [...authoringVariants.map(variant => variant.shape.op.value).filter(op => !['update_part', 'add_graph', 'update_graph', 'compose_slide', 'set_rich_text', 'update_chart'].includes(op)), 'text', 'rect', 'shape', 'connector'];
-const templateKind = z.enum(['potx', 'thmx']);
 const templateSelectionSchema = z.object({ include_sample_slides: z.boolean().optional(), layout_ids: z.array(z.string().min(1).max(512)).max(32).optional(), layout_names: z.array(z.string().min(1).max(100)).max(32).optional(), master_ids: z.array(z.string().min(1).max(512)).max(8).optional(), master_names: z.array(z.string().min(1).max(100)).max(8).optional(), strip_sections: z.boolean().optional(), strip_transitions: z.boolean().describe('Remove slide transitions (p:transition) from the imported copy of the retained masters, layouts and sample slides. Default false; PowerPoint applies a master or layout transition to every slide that inherits it.').optional(), strip_animations: z.boolean().describe('Remove animations (p:timing) from the imported copy of the retained masters, layouts and sample slides. Default false.').optional(), source_sha256: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional() }).strict()
 	.refine(options => (options.layout_ids?.length ?? 0) + (options.layout_names?.length ?? 0) <= 32, 'Select at most 32 layouts')
 	.refine(options => (options.master_ids?.length ?? 0) + (options.master_names?.length ?? 0) <= 8, 'Select at most eight masters');
-const templateFilename = plainFilename(['potx', 'thmx'], 80, 5, 'Plain .potx/.thmx filename (NFC-normalized Unicode letters/digits, _, -; 1-80 stem scalars; <=255 UTF-8 bytes).');
 
 const graphId = z.string().min(1).max(24).regex(/^[A-Za-z0-9_-]+$/, 'Use 1-24 ASCII letters, digits, - or _');
 const graphPort = z.enum(['auto', 'top', 'left', 'bottom', 'right']);
-const { graphIcon, graphPicture } = iconSchemas({ base64: z.string().min(1).max(1398104), mime_type: z.enum(['image/png', 'image/jpeg']), alt: z.string().max(500), decorative: z.boolean().describe('true marks the picture decorative: alt must be empty. Drawing the part again keeps the mark. A prepared picture with neither is reported as image_alt_missing.'), asset_id: pictureHandle, color: colorSchema });
+const { namedIcon, graphIcon, graphPicture } = iconSchemas({ base64: z.string().min(1).max(1398104), mime_type: z.enum(['image/png', 'image/jpeg']), alt: z.string().max(500), decorative: z.boolean().describe('true marks the picture decorative: alt must be empty. Drawing the part again keeps the mark. A prepared picture with neither is reported as image_alt_missing.'), asset_id: pictureHandle, color: colorSchema });
 const graphLeftEdge = 'Left edge; x + width may not exceed the canvas width of 1152.';
 const graphTopEdge = 'Top edge; at least 88 (the title band) unless show_title is false, and y + height may not exceed the canvas height of 512.';
 const graphNode = z.object({ id: graphId, label: z.string().max(160), label_fit: z.enum(['wrap', 'shrink']).optional().describe('Default wrap is omitted: the label wraps at font_size, and one that is still too tall for the node is drawn smaller, down to 12px, with a GRAPH_NODE_LABEL_SHRUNK warning. Shrink prefers a single line down to 12px, preserves hard newlines, and may still wrap at the floor.'), detail: optional(z.string().max(480).refine(value => value.trim().length > 0 && Array.from(value).length <= 240, 'Detail requires 1-240 Unicode scalars and must not be blank').meta({ maxLength: 240 })), detail_font_size: optional(z.number().min(12).max(40)), detail_fit: z.enum(['wrap', 'shrink']).optional().describe('Default wrap is omitted and keeps the detail size, accepting a short last line. Shrink reduces the detail by 0.5px steps, down to 12px, to avoid a short last line and reports GRAPH_NODE_DETAIL_SHRUNK.'), text_align: optional(z.enum(['left', 'center', 'right'])), heading_bold: z.boolean().optional(), kind: z.enum(['rectangle', 'rounded_rectangle', 'ellipse', 'diamond', 'cylinder', 'cloud']).optional(), presentation: z.enum(['card', 'icon']).optional(), x: z.number().min(0).max(1088).describe(graphLeftEdge), y: z.number().min(0).max(472).describe(graphTopEdge), width: z.number().min(64).max(1152).optional(), height: z.number().min(40).max(512).optional(), fill: colorSchema.optional(), stroke: colorSchema.optional(), color: colorSchema.optional(), font_size: z.number().min(12).max(40).optional(), group: graphId.nullable().optional(), icon: graphIcon.nullable().optional() }).strict();
@@ -814,7 +810,7 @@ const { partSpec: lenientPartSpec } = buildPartSchemas(false);
 
 // The outline of compile_report. The core checks what each layout takes and names the field, so this schema holds the forms and the lengths.
 const reportText = (maximum, name) => z.string().max(maximum * 2).refine(value => Array.from(value).length <= maximum, `${name} exceeds ${maximum} Unicode scalars`).meta({ maxLength: maximum });
-const reportIcon = optional(graphIcon.meta(onRequest('{"name":"shield-check"}, an icon by name (lucide_icons finds names), or the asset_id of a prepared one; get_tool_schema with only:["icon"] shows the other fields.', ['icon'])));
+const reportIcon = optional(graphIcon.meta(onRequest('{"name":"shield-check"}, an icon by name (find_icons finds names), or the asset_id of a prepared one; get_tool_schema with only:["icon"] shows the other fields.', ['icon'])));
 const reportId = z.string().max(16).optional();
 const pictureFocus = optional(z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)])).describe('The point that stays in view when the picture is cut to its frame, as parts of width and height; default [0.5,0.5]');
 const reportSection = z.object({
@@ -829,7 +825,7 @@ const reportSection = z.object({
 	highlight: optional(z.number().int().min(0).max(31)).describe('What the slide is about, counted from 0: a column of the table, a category of the chart or an item of the timeline'),
 	part: optional(z.object({ preset: z.string().min(1).max(100).describe('From part_catalog, such as flow/swimlane, gantt-chart/schedule, matrix/swot, tree/org-chart or flow/sankey'), data: partData }).strict()),
 	graph: optional(graphLayoutInput.pick({ nodes: true, edges: true, groups: true, direction: true, columns: true }).meta(onRequest('{"nodes":[{"id","label","group"}],"edges":[{"id","source","target","label"}],"groups":[{"id","label"}]}, arranged along its arrows; get_tool_schema with only:["graph"] shows all fields.', ['graph']))),
-	image: optional(withAssetReference(z.object({ base64: z.string().min(1).max(1398104), mime_type: z.enum(['image/png', 'image/jpeg']), alt: z.string().max(500), caption: z.string().max(200).optional(), arrangement: optional(z.enum(['half', 'full', 'band'])).describe('Cover, section, statement, quote and closing only'), focus: pictureFocus }, pictureOnly).strict()).meta(onRequest('{"asset_id","alt","caption"}: a picture from register_asset. A cover, section, statement, quote or closing takes one too, or a preset photo, {"asset_id":"photo:meeting","alt":""}: meeting, team, desk, office, city, technology, finance, logistics, factory, construction, shop, cafe, energy, health, sky, stars, sea, mountain, forest, morning, road, books, community, food (preset_photos describes them); with arrangement (half beside the words, full under them, band above), no caption. get_tool_schema with only:["image"] shows all fields.', ['image']))),
+	image: optional(withAssetReference(z.object({ base64: z.string().min(1).max(1398104), mime_type: z.enum(['image/png', 'image/jpeg']), alt: z.string().max(500), caption: z.string().max(200).optional(), arrangement: optional(z.enum(['half', 'full', 'band'])).describe('Cover, section, statement, quote and closing only'), focus: pictureFocus }, pictureOnly).strict()).meta(onRequest('{"asset_id","alt","caption"}: a picture from register_assets. A cover, section, statement, quote or closing takes one too, or a preset photo, {"asset_id":"photo:meeting","alt":""}: meeting, team, desk, office, city, technology, finance, logistics, factory, construction, shop, cafe, energy, health, sky, stars, sea, mountain, forest, morning, road, books, community, food (preset_photos describes them); with arrangement (half beside the words, full under them, band above), no caption. get_tool_schema with only:["image"] shows all fields.', ['image']))),
 	source: reportText(180, 'Source').optional().describe('Shown at the foot of the slide'),
 	notes: z.string().max(4000).optional().describe('Speaker notes; without them the body'),
 }).strict().superRefine((value, context) => {
@@ -1142,13 +1138,15 @@ async function presetColors(preset_id, options, deck) {
 	const { name, colors } = presetThemes.get(preset_id) ?? {};
 	return deck?.design?.masters.some(master => master.id === 'preset-master' && master.name === name) ? undefined : colors;
 }
-const iconNames = createIconNames({ library: lucide, draw: (svg, options) => client.createGraphIcon({ ...svg, alt: '' }, options), together: sendTogether, concurrency: coreConcurrencyLimit, document: deck_id => getDeck(deck_id).view, guidedInput: guidedInputArgument, presetColors, designTokens: (deck, options) => client.designTokens(deck, options) });
+const iconNames = createIconNames({ library: lucide, draw: (svg, options) => client.createGraphIcon({ ...svg, alt: '' }, options), cloudIcons: options => client.architectureIcons(options), cloudPictures: (ids, options) => client.architectureIconAssets(ids, options),
+	vector: asset_id => { const asset = assets.get(asset_id); return asset.format === 'svg' ? asset : undefined; }, together: sendTogether, concurrency: coreConcurrencyLimit, document: deck_id => getDeck(deck_id).view, guidedInput: guidedInputArgument, presetColors, designTokens: (deck, options) => client.designTokens(deck, options) });
 
-function withAssetReference(schema) {
+// `icon`: the schema of an icon by name, where one can take the place of the picture (tools/icon-names.mjs).
+function withAssetReference(schema, icon) {
 	const hasMime = Boolean(schema.shape.mime_type);
-	return schema.safeExtend({ base64: schema.shape.base64.optional(), asset_id: (hasMime ? pictureHandle : handle).optional(), ...(hasMime ? { mime_type: schema.shape.mime_type.optional() } : {}) })
-		.refine(value => value.base64 === undefined ? value.asset_id !== undefined : value.asset_id === undefined && (!hasMime || value.mime_type !== undefined), 'Supply either base64 (with mime_type where applicable) or asset_id, never both')
-		.meta({ oneOf: [{ required: hasMime ? ['base64', 'mime_type'] : ['base64'], not: { required: ['asset_id'] } }, { required: ['asset_id'], not: { required: ['base64'] } }] });
+	return schema.safeExtend({ base64: schema.shape.base64.optional(), asset_id: (hasMime ? pictureHandle : handle).optional(), ...(hasMime ? { mime_type: schema.shape.mime_type.optional() } : {}), ...(icon ? { icon: icon.optional() } : {}) })
+		.refine(value => [value.base64, value.asset_id, value.icon].filter(given => given !== undefined).length === 1 && (value.base64 === undefined || !hasMime || value.mime_type !== undefined), `Supply either base64 (with mime_type where applicable) or asset_id${icon ? ' or icon' : ''}, never both`)
+		.meta({ oneOf: [{ required: hasMime ? ['base64', 'mime_type'] : ['base64'], not: { required: ['asset_id'] } }, { required: ['asset_id'], not: { required: ['base64'] } }, ...(icon ? [{ required: ['icon'] }] : [])] });
 }
 
 // Core's catalogs describe the inline GraphIcon only. This server also accepts a prepared handle, which expandAssetReferences
@@ -1163,7 +1161,7 @@ function withAssetHandleSchema(payload) {
 			const { required: _required, ...inline } = icon;
 			node[key].GraphIcon = catalogIcon({
 				...inline,
-				description: 'Prepared PNG or JPEG: inline {base64, mime_type, alt?}, or the {asset_id, mime_type?, alt?} handle returned by lucide_icon_assets, architecture_icon_assets, create_graph_icon or register_asset, or a preset photo such as photo:meeting. This server resolves a handle to inline data before calling core, which accepts only the inline form.',
+				description: 'Prepared PNG or JPEG: inline {base64, mime_type, alt?}, or {asset_id, mime_type?, alt?} with a handle from register_assets, of an SVG as well, which is drawn 256 pixels long, or with a preset photo such as photo:meeting. This server resolves a handle to inline data before calling core, which accepts only the inline form.',
 				properties: { ...icon.properties, asset_id: { type: 'string', pattern: PICTURE_HANDLE.source, description: 'Process-local asset handle or preset photo; supply it instead of base64.' } },
 			}, colorSchema);
 		}
@@ -1174,28 +1172,32 @@ function withAssetHandleSchema(payload) {
 	return payload;
 }
 
-function expandAssetReferences(input, name, rootMime, budget) {
+// Puts the bytes in the place of the asset handles of a call. rootTypes: the media types that its own asset_id takes, where the tool names them; the
+// fields inside take a picture. An SVG in an icon field is a picture by now (iconNames.vectors).
+const pictureTypes = pictureInput.mime_type.options;
+function expandAssetReferences(input, name, rootTypes, budget) {
 	let size = Buffer.byteLength(JSON.stringify(input));
 	if (size > budget) throw new Error('Expanded asset input exceeds selected capacity profile');
-	const expand = (value, root = false) => {
+	const expand = (value, path = []) => {
+		const root = !path.length;
 		if (!value || typeof value !== 'object') return value;
-		if (Array.isArray(value)) return value.map(item => expand(item));
+		if (Array.isArray(value)) return value.map((item, index) => expand(item, [...path, index]));
 		if (Object.hasOwn(value, 'asset_id')) {
-			// The core puts the bytes of a preset photo in, so that it takes none of the places for assets.
-			const asset = String(value.asset_id).startsWith(PHOTO) ? { format: 'jpeg', mime_type: 'image/jpeg', base64: value.asset_id } : assets.get(value.asset_id);
+			const asset = assets.get(value.asset_id);
 			const { asset_id: _assetId, ...fields } = value;
 			if (fields.base64 !== undefined) throw new Error('Supply base64 or asset_id, not both');
-			const expectedFormat = root && (['open_pptx', 'inspect_pptx_fonts'].includes(name) ? 'pptx' : name === 'ingest_source' ? fields.format : ['import_template', 'inspect_template', 'inspect_master_source'].includes(name) ? fields.kind : undefined);
-			if (expectedFormat && asset.format !== expectedFormat) throw new Error('Asset format does not match the requested input');
-			if (root && ['inspect_font', 'embed_font'].includes(name) && !['ttf', 'otf'].includes(asset.format)) throw new Error('Expected a registered TTF/OTF asset');
+			if (root && name === 'ingest_source' && asset.format !== fields.format) throw new Error('Asset format does not match the requested input');
+			if (root && name === 'embed_font' && !['ttf', 'otf'].includes(asset.format)) throw new Error('Expected a registered TTF/OTF asset');
+			const types = root ? rootTypes : pictureTypes;
+			if (types && !types.includes(asset.mime_type)) throw new Error(`/${[...path, 'asset_id'].join('/')} takes ${types.join(', ')}, and the asset ${asset.name} is ${asset.mime_type}${asset.format === 'svg' ? '. An SVG goes in with the tool add_asset, or in an icon field of a part, graph or report' : ''}`);
 			if (fields.mime_type !== undefined && fields.mime_type !== asset.mime_type) throw new Error('Asset MIME type mismatch');
 			size += asset.base64.length + 128;
 			if (size > budget) throw new Error('Expanded asset input exceeds selected capacity profile');
-			return { ...fields, base64: asset.base64, ...(!root || rootMime ? { mime_type: asset.mime_type } : {}) };
+			return { ...fields, base64: asset.base64, ...(types ? { mime_type: asset.mime_type } : {}) };
 		}
-		return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, expand(item)]));
+		return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, expand(item, [...path, key])]));
 	};
-	return expand(input, true);
+	return expand(input);
 }
 
 function getDeck(id) {
@@ -1328,12 +1330,18 @@ async function withFullDetailPageGuidance(detail, options, total, operation) {
 	}
 }
 
-function retainedImages(images) {
-	const retained = assets.retainMany(images.map(image => {
-		if (!['image/png', 'image/jpeg'].includes(image.mime_type)) throw new Error('Expected a core-prepared PNG/JPEG');
-		return { bytes: Buffer.from(image.base64, 'base64'), format: image.mime_type === 'image/png' ? 'png' : 'jpeg', name: image.id ?? 'generated-image' };
-	}));
-	return images.map(({ base64: _base64, ...image }, index) => ({ ...image, asset_id: retained[index].asset_id }));
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+// The name of a new file in the output directory, which only the operator can open.
+function newFilename(filename) {
+	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
+	return normalizePlainFilename(filename);
+}
+// Writes one new file into the output directory; a name that is taken is refused.
+async function publishBytes(filename, bytes, signal) {
+	if (signal.aborted) throw new Error('Operation cancelled');
+	const path = join(outputDirectory, filename);
+	const cleanup_errors = await publishNewFile(join(outputDirectory, `.aislide-${randomUUID()}.tmp`), path, bytes, signal);
+	return { path, bytes: bytes.length, sha256: sha256(bytes), ...(cleanup_errors.length ? { cleanup_errors } : {}) };
 }
 
 function previewResult(result, includeImages = true) {
@@ -1403,11 +1411,11 @@ const repeatedBytes = value => typeof value === 'string' ? Buffer.byteLength(JSO
 // What to ask for when the answer of a tool is too large. A tool without an entry gets the general advice.
 const SMALLER_ANSWER = {
 	get_document: ({ past, omitted }) => past
-		? 'It carries every picture, the opened file and the Undo history. Save the deck with export_pptx instead, or read it with binary:"omit" and without history.'
-		: `${omitted ? 'What is left without the base64 payloads is text.' : 'Call get_document with binary:"omit" to read it without the base64 payloads (pictures, icons, embedded fonts and the opened file).'} Read one slide with slide_id, or one object of it with slide_id and id; export_pptx saves all of it to a file.`,
+		? 'It carries every picture, the opened file and the Undo history. Save the deck with export_file instead, or read it with binary:"omit" and without history.'
+		: `${omitted ? 'What is left without the base64 payloads is text.' : 'Call get_document with binary:"omit" to read it without the base64 payloads (pictures, icons, embedded fonts and the opened file).'} Read one slide with slide_id, or one object of it with slide_id and id; export_file saves all of it to a file.`,
 	// A PPTX keeps the sources of its deck in the provenance
 	// record, which is at most 2 MiB (crates/aislide-core/src/provenance.rs), so a deck with this one could not be saved.
-	ingest_source: ({ source_id }) => `The source is kept as source_id ${source_id}. Release it with close_source and ingest a file with fewer rows or columns: a deck that compile_data_report makes from this one cannot be saved as PPTX, which holds at most 2 MiB of sources.`,
+	ingest_source: ({ source_id }) => `The source is kept as source_id ${source_id}. Release it with close_asset and ingest a file with fewer rows or columns: a deck that compile_data_report makes from this one cannot be saved as PPTX, which holds at most 2 MiB of sources.`,
 };
 const SMALLER_ANSWER_GENERAL = 'Ask for less in one call: fewer pages or slides (options.page_indices, offset and limit), a smaller max_dimension, detail:"summary" where the tool has it, or a tool that reads a part of the deck such as get_deck_summary.';
 const mebibytes = bytes => `${(bytes / 1048576).toFixed(1)} MiB`;
@@ -1477,7 +1485,7 @@ function withoutBinary(value) {
 			const pointer = `${path}/${key.replace(/~/g, '~0').replace(/\//g, '~1')}`;
 			if (!carries || typeof item !== 'string' || (key !== 'base64' && key !== 'svg') || item.startsWith(MEDIA_REFERENCE)) return [key, copy(item, pointer)];
 			binary.push({ path: pointer, bytes: Math.floor(item.length * 3 / 4) - (item.endsWith('==') ? 2 : item.endsWith('=') ? 1 : 0) });
-			return [key, pointer.startsWith('/report/') ? `${MEDIA_REFERENCE}${createHash('sha256').update(Buffer.from(item, 'base64')).digest('hex')}` : ''];
+			return [key, pointer.startsWith('/report/') ? `${MEDIA_REFERENCE}${sha256(Buffer.from(item, 'base64'))}` : ''];
 		}));
 	};
 	return { ...copy(value, ''), omitted: { binary } };
@@ -1514,7 +1522,7 @@ function listedTool(tool) {
 }
 
 function managedProgress(name, readOnly, extra) {
-	const managed = !readOnly || ['preview_presentation', 'preview_slide_revision', 'preflight_presentation', 'preview_master_import', 'preview_recipe', 'wait_for_review'].includes(name);
+	const managed = !readOnly || ['preview_presentation', 'preview_slide_revision', 'preflight_presentation', 'preview_master_import', 'preview_recipe', 'inspect_file', 'wait_for_review'].includes(name);
 	const token = extra._meta?.progressToken;
 	// Without a token, or with one that is too long to go back with every notification, the call runs without notifications.
 	if (!managed || !(typeof token === 'string' || Number.isSafeInteger(token)) || repeatedBytes(token) > MAX_REPEATED_BYTES || typeof extra.sendNotification !== 'function') return () => {};
@@ -1541,7 +1549,7 @@ function managedProgress(name, readOnly, extra) {
 }
 
 function register(name, description, inputSchema, readOnly, action, lenientShape) {
-	const selectsProfile = ['create_presentation', 'compile_report', 'open_pptx', 'import_template', 'inspect_template', 'inspect_master_source', 'create_guided_presentation', 'recover_presentation'].includes(name);
+	const selectsProfile = ['create_presentation', 'compile_report', 'open_presentation', 'inspect_file', 'create_guided_presentation', 'recover_presentation'].includes(name);
 	const selectsPages = ['preview_presentation', 'preflight_presentation', 'finalize_presentation'].includes(name);
 	if (selectsPages) description += ' Select pages with options.page_indices, e.g. options:{page_indices:[0]}; page_indices is not a top-level argument.';
 	const objectOf = shape => z.object({ ...shape, ...(selectsProfile ? { capacity_profile: capacityProfileSchema.optional() } : {}) }, {
@@ -1575,20 +1583,22 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 			const profile = capacity_profile ?? (input.deck_id ? getDeck(input.deck_id).capacityProfile : 'large');
 			const budget = CAPACITY_PROFILES[profile].request_bytes;
 			if (Buffer.byteLength(JSON.stringify(input), 'utf8') > budget) throw new Error('JSON input exceeds selected capacity profile');
-			const drawn = nestedAssetTools.has(name) ? await coreTimings.run(timing, () => iconNames.resolve(name, input, extra.signal)) : input;
+			const nested = nestedAssetTools.has(name);
+			const pictured = nested ? await coreTimings.run(timing, () => iconNames.vectors(input, extra.signal)) : input;
+			const drawn = nested ? await coreTimings.run(timing, () => iconNames.resolve(name, pictured, extra.signal)) : input;
 			if (extra.signal.aborted) throw new Error('Operation cancelled');
-			const expand = value => expandAssetReferences(value, name, Boolean(inputSchema.mime_type), budget);
-			const expanded = binary || nestedAssetTools.has(name) ? expand(drawn) : input;
+			const expand = value => expandAssetReferences(value, name, inputSchema.mime_type?.options, budget);
+			const expanded = binary || nested ? expand(drawn) : input;
 			const parse = value => {
 				const { capacity_profile: _capacityProfile, ...parameters } = (lenientSchema ?? originalSchema).parse(value);
 				return parameters;
 			};
 			const parameters = parse(expanded);
 			// The same parameters with the icons still by name, for an action that keeps them for a later call.
-			const byName = () => drawn === input ? parameters : parse(expand(input));
+			const byName = () => drawn === pictured ? parameters : parse(expand(pictured));
 			const documentRules = lenientSchema ? documentRuleIssues(originalSchema, expanded) : [];
 			stopProgress = managedProgress(name, readOnly, extra);
-			const result = await coreTimings.run(timing, () => action(parameters, extra.signal, { signal: extra.signal, capacityProfile: profile, chosenProfile: capacity_profile, documentRules, iconsByName: drawn !== input, byName }));
+			const result = await coreTimings.run(timing, () => action(parameters, extra.signal, { signal: extra.signal, capacityProfile: profile, chosenProfile: capacity_profile, documentRules, iconsByName: drawn !== pictured, byName }));
 			if (readOnly && extra.signal.aborted) throw new Error('Operation cancelled');
 			const metadata = result?.[imageResult] ? result.metadata : result;
 			const deck_id = metadata?.deck_id ?? input.deck_id;
@@ -1597,7 +1607,7 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 			if (!readOnly && state && !reviewModeTools.has(name)) {
 				const summary = state.getSummary({ limit: 0 });
 				const activity = { ...deckActivity.get(deck_id), last_operation: { name, revision: summary.revision, at: new Date().toISOString() } };
-				if (name === 'export_pptx' || name === 'finalize_presentation') activity.last_export = { revision: summary.revision, hash: summary.hash,
+				if (name === 'finalize_presentation' || name === 'export_file' && metadata.path?.endsWith('.pptx')) activity.last_export = { revision: summary.revision, hash: summary.hash,
 					path: metadata.path ?? metadata.files.find(file => file.kind === 'pptx')?.path, ...(metadata.manifest ? { manifest_path: metadata.manifest.path } : {}) };
 				deckActivity.set(deck_id, activity);
 				if (toolProfile === 'compact') Object.assign(metadata, { deck_id, revision: summary.revision, hash: summary.hash, can_undo: summary.can_undo, can_redo: summary.can_redo });
@@ -1714,28 +1724,55 @@ register('get_tool_schema', 'Return the input schema of one tool and expose it t
 });
 // What an own picture is, and its way into this server, which only the user can open.
 const ownPictures = 'a file of the user, or one that you make or get with the consent of the user. ' + (assets.list().root_count
-	? 'It has to be in a folder that this server was started with (--asset-dir); register_asset gives its asset_id.'
-	: 'This server was started without --asset-dir, so no such file has a way in now: the user has to start it again with --asset-dir and the folder of the pictures; until then take a preset photo or none.');
+	? 'It has to be in a folder that this server was started with (--asset-dir); register_assets gives its asset_id.'
+	: 'This server was started without --asset-dir, so only a client that sends the bytes itself (register_assets with base64) can bring one in: otherwise the user has to start it again with --asset-dir and the folder of the pictures; until then take a preset photo or none.');
 register('preset_photos', 'Photos that come with AISlide for covers, chapter pages and closing slides: stock picture, image, background, 写真, 画像. Returns all of them with what each shows, its mood and tone, and the side with room for words. Choose by the content of the deck and give use as the image of a section; the bytes are put in by the server. No download, no document change.', {}, true, async (_input, signal) => {
 	const { origin, license, photos } = await client.presetPhotos({ signal });
 	return { choose: 'Take a preset photo that fits the content, an own picture, or none. A preset photo sets a mood and shows neither the user nor the subject itself: never call it so in a text.', own: `An own picture is ${ownPictures}`, origin, license,
 		photos: photos.map(({ name, group, subject, shows, mood, tone, calm, people, author }) => ({ use: { asset_id: `${PHOTO}${name}`, alt: '' }, group, subject, shows, mood, tone, calm, people, author })) };
 });
 const assetFileSchema = z.object({ path: z.string().min(1).max(512), root: z.number().int().min(0).max(7).optional() }).strict();
-const inspectAssetRaster = (raster, signal) => requestCore({ op: 'inspect_raster', ...raster }, { signal });
-register('register_asset', 'Read one relative file in an operator-approved --asset-dir (root defaults to 0). Return reusable asset_id, name, type, size and SHA-256, never base64. PNG/JPEG also return core-validated pixel width/height; use add_picture fit=contain or cover for aspect-preserving placement. PNG/JPEG 1MiB, SVG 256KiB, PPTX/POTX/THMX 16MiB, TTF/OTF 12MiB, evidence 2MiB. At most 32 assets / 64MiB. Reject links, traversal, changing files and invalid rasters. Other formats are validated when used. No external fetch or writes. Returns usage for the process registry only, separate from document encoded/raster budgets; discover register_assets for atomic batches.', assetFileSchema.shape, false, async (input, signal) => assets.registerFile(input, signal, inspectAssetRaster));
-register('register_assets', 'Atomically register 1-32 relative files under existing startup --asset-dir roots (each root defaults to 0). Same type, link, traversal and changing-file checks as register_asset, including core raster inspection. Failure or cancellation retains no batch assets. Returns assets in input order and usage; equal content/type reuses handles. Registry limit is 32 handles / 64MiB raw bytes, separate from document encoded/raster budgets. No roots granted, network fetches or file writes. Other formats are validated when used.', { assets: z.array(assetFileSchema).min(1).max(32) }, false, async ({ assets: inputs }, signal) => assets.registerFiles(inputs, signal, inspectAssetRaster));
-register('prepare_assets', 'Atomically prepare 1-32 registered PNG/JPEG assets with the core image editor. Explicit resize, format and color adjustments; no model generation, file writes or document edits. Returns new reusable asset IDs, dimensions, per-image encoded/RGBA cost and registry usage. Keeps original assets and all limits. Per-image cost is not document capacity approval: encoded placement multiplicity and unique raster budgets still apply during insertion.', { assets: z.array(z.object({ asset_id: handle, params: imageParamsSchema }).strict()).min(1).max(32) }, false, async (input, signal) => assets.prepareRasters(input.assets, signal, (raster, signal) => client.editImage(raster, { signal })));
-register('close_asset', 'Release registered source bytes from this MCP process and return remaining registry usage. Pictures and source packages already stored in documents and their encoded/raster budgets remain unchanged.', { asset_id: handle }, false, async ({ asset_id }) => assets.close(asset_id));
-register('get_deck_summary', 'Resume work or read the compact state of a deck, without rendering or copying it. Without deck_id: everything that is open, with the room left: decks (title, revision/hash, slides, Undo, last operation and export; at most max_decks), registered assets with their usage, and ingested sources. With deck_id: masters, layouts (use the document layout id or an unambiguous name for insert/assign_layout; source_id is the inspected package-part ID) and a page of slides with IDs, titles, counts and open_comments. With slide_id: a page of its elements, flattened with parent IDs, local frames and 160-character excerpts, and of its comments with id, author, status and excerpt. Pass the returned revision/hash to guarded edits; next_offset indicates more.', { deck_id: handle.optional(), slide_id: slideId.optional(), offset: z.number().int().min(0).max(8192).optional(), limit: z.number().int().min(1).max(32).optional() }, true, async ({ deck_id, slide_id, offset, limit }) => {
+const attachmentId = z.string().regex(ATTACHMENT_ID);
+const assetEntries = [assetFileSchema, z.object({ base64: archiveBase64.min(1), mime_type: z.enum(assetMimeTypes), name: z.string().min(1).max(200).optional() }).strict()
+	.meta(onRequest('{"base64","mime_type":"image/png","name"}: the bytes, from a client without such a folder; never write them yourself. get_tool_schema with only:["base64"] shows the types.', ['base64'])),
+	...(review ? [z.object({ deck_id: handle, review_attachment: attachmentId.describe('An image of a review request, by the ID in its attachments') }).strict()] : [])];
+// What the core makes of a picture before it is kept: a PNG or JPEG has its size, and an SVG, EMF or WMF becomes the inert SVG that a deck holds, its
+// longer side 640. An image of a review request brings its PNG preview, which takes the place of an SVG that the core refuses (CORE_REFUSAL).
+async function inspectPicture({ base64, mime_type, preview }, signal) {
+	if (['image/png', 'image/jpeg'].includes(mime_type)) return requestCore({ op: 'inspect_raster', base64, mime_type }, { signal });
+	try {
+		const { svg, width, height } = await client.createAsset({ id: 'asset', base64, mime_type, alt: '', size: 640 }, { signal });
+		return { base64: svg, mime_type: 'image/svg+xml', width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) };
+	} catch (error) {
+		if (!preview || signal?.aborted || !CORE_REFUSAL.test(error?.message ?? '')) throw error;
+		const image = { base64: preview.bytes.toString('base64'), mime_type: preview.mime_type };
+		return { ...await inspectPicture(image, signal), ...image };
+	}
+}
+register('register_assets', 'Register 1-32 files for later calls, all or none: images (PNG, JPEG, SVG, EMF, WMF), PPTX, POTX, THMX, fonts (TTF, OTF), evidence. path: a relative file in an operator-approved --asset-dir (root defaults to 0). Returns asset_id, name, type, size and SHA-256 of each, never base64, and width/height of images: pixels for add_picture with fit contain or cover; of an SVG its shape. An SVG goes in with add_asset, an EMF or WMF becomes one. At most PNG/JPEG 1MiB, SVG/EMF/WMF 256KiB, PPTX/POTX/THMX 16MiB, fonts 12MiB, evidence 2MiB; 32 assets / 64MiB in all, apart from document encoded/raster budgets; close_asset frees them. Rejects links, traversal, changing files and invalid images. No external fetch or writes.', { assets: z.array(z.union(assetEntries)).min(1).max(32) }, false, async ({ assets: inputs }, signal) => {
+	const attached = new Map();
+	const { assets: registered, usage } = await assets.register(inputs.map((input, index) => {
+		if (input.review_attachment === undefined) return input;
+		const [{ bytes, mime_type, name, preview, attachment_id, comment_id }] = review.attachmentSources(input.deck_id, [input.review_attachment]);
+		attached.set(index, { attachment_id, comment_id });
+		return { bytes, mime_type, name, preview };
+	}), signal, inspectPicture);
+	return { assets: registered.map((asset, index) => attached.has(index) ? { ...attached.get(index), ...asset, place_with: asset.format === 'svg' ? 'add_asset' : 'apply_operations: add_picture' } : asset), usage,
+		...(attached.size ? { next_action: 'Place each image where its request asks, with the call that its place_with names and its asset_id: the operation add_picture with fit contain or cover, or the tool add_asset, then the operation set_frame to size and move it. Then record the comment with update_review_comments.' } : {}) };
+});
+register('prepare_assets', 'Edit 1-32 registered PNG/JPEG images (assets) or preset photos with the core image editor, all or none: resize, convert PNG/JPEG, brightness, contrast, saturation, grayscale, and an RGB background key that makes a flat background transparent (not segmentation). JPEG alpha requires an explicit matte. No model generation, file writes or document edits. Returns new reusable asset IDs, dimensions, per-image encoded/RGBA cost and registry usage. Keeps original assets and all limits. Per-image cost is not document capacity approval: encoded placement multiplicity and unique raster budgets still apply during insertion.', { assets: z.array(z.object({ asset_id: pictureHandle, params: imageParamsSchema }).strict()).min(1).max(32) }, false, async (input, signal) => assets.prepareRasters(input.assets, signal, (raster, signal) => client.editImage(raster, { signal })));
+register('close_asset', 'Release registered bytes (asset_id) or an ingested source (source_id) from this MCP process; for an asset it returns the remaining registry usage. Pictures, source packages and sources already stored in documents and their encoded/raster budgets remain unchanged.', { asset_id: handle.optional(), source_id: handle.optional() }, false, async ({ asset_id, source_id }) => {
+	if ((asset_id === undefined) === (source_id === undefined)) throw new Error('Pass exactly one of asset_id and source_id');
+	if (asset_id !== undefined) return assets.close(asset_id);
+	if (!sources.delete(source_id)) throw new Error('Unknown source handle; get_deck_summary lists the ingested sources');
+	return { closed: source_id };
+});
+register('get_deck_summary', 'Resume work, list the open decks, or read the compact state of one, without rendering or copying it. Without deck_id: everything that is open, with the room left: decks (title, revision/hash, slides, Undo, last operation and export; at most max_decks), registered assets with their usage, and ingested sources. With deck_id: masters, layouts (use the document layout id or an unambiguous name for insert/assign_layout; source_id is the inspected package-part ID) and a page of slides with IDs, titles, counts and open_comments. With slide_id: a page of its elements, flattened with parent IDs, local frames and 160-character excerpts, and of its comments with id, author, status and excerpt. Pass the returned revision/hash to guarded edits; next_offset indicates more.', { deck_id: handle.optional(), slide_id: slideId.optional(), offset: z.number().int().min(0).max(8192).optional(), limit: z.number().int().min(1).max(32).optional() }, true, async ({ deck_id, slide_id, offset, limit }) => {
 	if (deck_id !== undefined) return deckSummary(deck_id, { slideId: slide_id, offset, limit });
 	if ([slide_id, offset, limit].some(value => value !== undefined)) throw new Error('slide_id, offset and limit belong to deck_id');
 	return { persisted: false, mutation_in_progress: hasActiveMutation(), max_decks: MAX_OPEN_DECKS, decks: [...decks.keys()].map(id => deckSummary(id)),
 		max_sources: MAX_SOURCES, sources: [...sources].map(([source_id, { name, format, byte_length, sha256, tables }]) => ({ source_id, name, format, byte_length, sha256, table_count: tables.length })), ...assets.list() };
 });
-register('inspect_font', 'Inspect explicitly selected TTF/OTF bytes, family/style, OS/2 fsType and hash. No installation, file access or license verification. Metadata-only fonts are not usable.', { base64: fontBase64 }, true, async ({ base64 }, signal) => client.inspectFont(base64, { signal }));
-register('inspect_pptx_fonts', 'Inspect only the presentation-root embedded font list and referenced internal bytes. Reports hashes and opaque encodings. Never loads fonts, follows external relationships or removes protection.', { base64: z.string().max(MAX_REQUEST_BYTES - 1024) }, true, async ({ base64 }, signal) => client.inspectPptxFonts(base64, { signal }));
-register('list_fonts', 'List supported document font metadata without raw font bytes or filesystem paths. Office compatibility is unverified.', { deck_id: handle }, true, async ({ deck_id }, signal) => getDeck(deck_id).listFonts({ signal }));
 register('embed_font', 'Attach a selected complete static TTF/OTF after explicit license confirmation. fsType is not proof of a license. Installable/editable rights only, eight faces, 12 MiB per face and 24 MiB combined, additionally constrained by the full document including immutable origin. Full EOT v1; no subsetting, variable fonts or collections. Undo/revision checked; no global installation.', { ...mutationInput, base64: fontBase64, license_acknowledged: z.literal(true) }, false, async ({ deck_id, expected_revision, base64, license_acknowledged }, signal) => {
 	const state = getDeck(deck_id); await state.embedFont({ base64, license_acknowledged }, { signal, expectedRevision: expected_revision }); return editAnswer(deck_id, state, { office_verified: false });
 });
@@ -1781,16 +1818,12 @@ register('set_reading_order', 'Set all top-level IDs exactly once or clear the e
 	const state = getDeck(deck_id); const result = await state.setReadingOrder(slide_id, order, { signal, expectedRevision: expected_revision }); return editAnswer(deck_id, state, { warnings: result.warnings });
 });
 register('export_clean_copy', 'Export only a NEW PPTX to give away, with confirmed=true. Source session/history are unchanged. Without categories it removes definition: the report, sources, part definitions and removed IDs together (slides stay editable, but not with update_part/update_graph). custom_xml includes it. Stale part definitions always go. Notes and comments stay unless selected. Refuses signed, encrypted or protected packages; never unprotects. Classification-labelled packages are refused unless categories has only definition and custom_xml. Inspection is incomplete, not a guarantee of secret removal. Requires the approved output directory and a new filename.', { ...mutationInput, categories: cleanCategories.optional(), confirmed: z.literal(true), filename: filenameSchema }, false, async ({ deck_id, expected_revision, categories, confirmed, filename }, signal) => {
-	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
+	filename = newFilename(filename);
 	const state = getDeck(deck_id); if (state.revision !== expected_revision) throw new Error('Revision conflict');
 	const new_document_id = randomUUID();
 	const result = await state.exportCleanCopy({ new_document_id, ...(categories ? { categories } : {}), confirmed }, { signal });
 	if (result.document.id !== new_document_id || result.document.revision !== 0) throw new Error('Core did not return a new clean document');
-	if (signal.aborted) throw new Error('Operation cancelled');
-	const normalizedFilename = normalizePlainFilename(filename);
-	const bytes = Buffer.from(result.base64, 'base64'); const destination = join(outputDirectory, normalizedFilename);
-	const cleanup_errors = await publishNewFile(join(outputDirectory, `.aislide-${randomUUID()}.tmp`), destination, bytes, signal);
-	return { new_document_id, path: destination, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), inspection: result.inspection, ...(result.warnings?.length ? { warnings: result.warnings } : {}), ...(cleanup_errors.length ? { cleanup_errors } : {}) };
+	return { new_document_id, ...await publishBytes(filename, Buffer.from(result.base64, 'base64'), signal), inspection: result.inspection, ...(result.warnings?.length ? { warnings: result.warnings } : {}) };
 });
 register('search_text', 'Search current scene text using Unicode-scalar ranges and bounded literal matching. Returns {matches, truncated}: at most max_matches matches (default 100, up to 1024) in document order, and truncated=true when more exist; raise max_matches or narrow the query. Does not mutate the document. Unsupported rich content follows the current core support contract.', { deck_id: handle, options: searchSchema }, true, async ({ deck_id, options }, signal) => getDeck(deck_id).searchText(options, { signal }));
 register('proof_text', 'Local word-list membership check, up to five one-edit suggestions, synonyms and exact bilingual term lookup. Without a supplied dictionary only a tiny representative en-US sample is available. dictionary takes the words themselves, or the content of a file as {format,content}: a wordlist with one word per line, or JSON with language, words, synonyms and translations; at most 512 KiB, and the user must have the rights to it. Not grammar checking, a complete dictionary, or sentence translation.', { text: z.string().max(8000), language: proofLanguageSchema, dictionary: optional(z.union([proofDictionarySchema, z.object({ format: z.enum(['wordlist', 'json']), content: z.string().max(524288) }).strict()])), term: z.string().min(1).max(128).optional(), target_language: proofLanguageSchema.optional() }, true, async ({ dictionary, ...input }, signal) => client.proofText({ ...input, dictionary: dictionary?.format ? await client.importProofingDictionary({ language: input.language, ...dictionary }, { signal }) : dictionary }, { signal }));
@@ -1812,7 +1845,7 @@ for (const [name, method, schema, description] of [
 	['replace_text_content', 'replaceTextContent', { text: z.string().max(4000) }, 'Replace the text of a text box or shape with rich-format preservation; synchronize plain text and paragraphs.'],
 	['update_paragraphs', 'updateParagraphs', { paragraphs: paragraphsSchema }, 'Replace typed rich paragraphs and synchronize plain text in one revision. Empty paragraphs clear the text.'],
 	['edit_table', 'editTable', { operations: tableOperationsSchema }, 'Edit a table and set the text of its cells. Typed edits for rows, columns, merged cells and looks apply all at once or not at all. set_cell_style and update_format.cells merge only supplied cell properties (including nested text_style/text_format fields; pass null to clear a field, [] clears all cells/merges, null clears a track). Use replace_cell_style or replace_format for explicit full replacement (cleared explicit cell properties are reported in renderWarnings). Cell text_format supports alignment, bullet, font_family, italic, underline and paragraphs; set vertical alignment on cell style.vertical and padding on style.padding. A new row or column takes the look of its neighbor. insert_row/remove_row/insert_column/remove_column edit table XML locally when safe, preserving PowerPoint a16:rowId/a16:colId extensions on surviving rows/columns; tables with unrepresented custom native formatting reject structural replacement with the first differing XML path. Reject nonempty merge subordinates and edits crossing merges.'],
-	['apply_image_edit', 'applyImageEdit', { image: preparedImageSchema }, 'Apply explicitly prepared PNG/JPEG bytes to a picture, retaining its frame, crop and alt text; a picture of another shape is cut to that frame anew. Verify actual dimensions; discard any superseded SVG source. No implicit image processing.'],
+	['apply_image_edit', 'applyImageEdit', { image: withAssetReference(preparedImageSchema) }, 'Replace a picture with explicitly prepared PNG/JPEG bytes, or with an asset_id and its width and height as register_assets and prepare_assets give them, retaining its frame, crop and alt text; a picture of another shape is cut to that frame anew. Verify actual dimensions; discard any superseded SVG source. No implicit image processing.'],
 ]) {
 	register(name, `${description} Requires revision and passes native preservation validation before SDK acceptance.`, { ...mutationInput, slide_id: slideId, id: slideId, ...schema }, false, async ({ deck_id, expected_revision, slide_id, ...input }, signal) => {
 		const state = getDeck(deck_id); await state[method](slide_id, input, { signal, expectedRevision: expected_revision }); return editAnswer(deck_id, state);
@@ -1827,30 +1860,63 @@ register('edit_selection', 'Transform, align, distribute, group, ungroup, copy, 
 register('resize_canvas', 'Resize the pages of a deck (page size, such as 4:3 or 16:9), both dimensions within 320..4096, using scale or keep. scale scales masters, layouts and slide content alike, text sizes by the smaller factor; every managed part becomes stale, and update_part refuses it until the page has its former size again. keep leaves slide content where it is, scales masters and layouts down to a smaller page, and is refused with the slide, the element and its frame when an element would lie outside. To give one part another size, send update_part with a new layout in apply_operations instead. One undoable document revision.', { ...mutationInput, width: z.number().int().min(320).max(4096), height: z.number().int().min(320).max(4096), mode: z.enum(['scale', 'keep']) }, false, async ({ deck_id, expected_revision, ...input }, signal) => {
 	const state = getDeck(deck_id); await state.resizeCanvas(input, { signal, expectedRevision: expected_revision }); return editAnswer(deck_id, state);
 });
-register('edit_image', 'Prepare a locally edited PNG/JPEG object without document or file mutation. Explicit brightness, contrast, saturation, grayscale, RGB background key and resize; JPEG alpha requires an explicit matte. Keying is not segmentation.', { base64: preparedImageSchema.shape.base64, mime_type: preparedImageSchema.shape.mime_type, params: imageParamsSchema }, true, async (input, signal) => client.editImage(input, { signal }));
 register('text_assist', 'Generate a review-only full-text proofreading or translation candidate with a configured local loopback model. Strict JSON, 8000 scalar limit, no remote providers, no fallback or automatic application. Model quality is unverified.', { input: z.object({ task: z.enum(['proofread', 'translate']), text: z.string().min(1).max(16000), language: proofLanguageSchema, target_language: proofLanguageSchema.nullable().optional() }).strict() }, true, async ({ input }, signal) => client.textAssist(input, { signal }));
 register('apply_text_assist', 'Apply a reviewed candidate atomically after checking revision, source SHA-256 and expected old text. Preserves paragraph formatting via rich replacement; fields and unsafe native content reject. One Undo.', { ...mutationInput, slide_id: slideId, id: slideId, expected_text: z.string().min(1).max(16000), candidate: z.object({ text: z.string().min(1).max(16000), source_sha256: z.string().regex(/^[0-9a-f]{64}$/) }).strict() }, false, async ({ deck_id, expected_revision, slide_id, ...input }, signal) => {
 	const state = getDeck(deck_id); await state.applyTextAssist(slide_id, input, { signal, expectedRevision: expected_revision }); return editAnswer(deck_id, state);
 });
 register('segment_image', 'Generate a review-only PNG with U2NetP general saliency on local CPU. Explicit model setup and dataset terms acknowledgement required. Fixed pinned model, no path/URL inputs or runtime downloads, no color-key fallback. Native inference is non-preemptible; cancelled results are discarded. Use apply_image_edit separately.', { base64: preparedImageSchema.shape.base64, mime_type: preparedImageSchema.shape.mime_type }, true, async (input, signal) => client.segmentImage(input, { signal }));
-register('inspect_template', 'Inspect bounded POTX topology before the 32-layout document limit: up to eight masters, 256 layouts and 256 sample slides. Returns exact package-part IDs, names, ownership and source SHA-256, and theme_fonts per master: each major/minor Latin, East Asian and complex-script slot with the package\'s font, whether it is specified, empty or omitted, and whether AISlide has it installed. An empty slot means PowerPoint chooses by language and installation; AISlide previews with a stand-in. Each master and layout also reports its transition (p:transition; layouts add the effective one a slide inherits), whether it sets animations (p:timing) and the count and uncompressed size of the image parts it references (layouts also with their master\'s), and sample_slides counts the samples that set their own; AISlide does not play or edit these, and PowerPoint applies a master\'s or layout\'s transition to every slide that inherits it. Optional options (as for import_template) add import: what that import would retain and remove, without creating a document. Inspection is not editable-content or Office-parity approval. Inert external hyperlinks are preserved without fetching; external resources and protected content reject. No files, network or document mutation.', { kind: z.literal('potx'), base64: archiveBase64, options: templateSelectionSchema.optional() }, true, async (input, _signal, options) => client.inspectTemplate(input, options));
-register('import_template', 'Create a NEW document from explicit POTX or THMX bytes. POTX options select inspected master/layout IDs or unambiguous names, optionally exclude sample slides and explicitly strip sections, transitions (strip_transitions) or animations (strip_animations) from the imported copy; they default to keeping everything. Returns compact masters and layouts with source_id, document id, name and master_id, theme_fonts (the fonts each theme names and the slots it leaves empty, as get_design reports them) and template_effects (the transitions, animations and images of what was retained, and how many transitions and animations were removed, as inspect_template reports them); use document id or an unambiguous name for insert/assign_layout. Retained samples must use selected layouts. Selection is not sanitization: unselected payloads remain embedded. Defaults preserve prior behavior; THMX rejects POTX options. No files, fetches, original overwrite or protection changes.', { kind: templateKind, base64: archiveBase64, options: templateSelectionSchema.optional(), plan_id: planArgument }, false, async ({ plan_id, ...input }, signal, options) => {
-	const plan = planFor(plan_id, 'import_template');
+register('open_presentation', 'Open a PowerPoint file, or import a template or theme: an existing presentation (PPTX), or a NEW deck from a POTX or THMX, such as that of a customer or a company (開く, テンプレート). asset_id is the registered file (register_assets takes a path or bytes), whose format decides; close_asset frees it afterwards. '
+	+ 'PPTX: one standard unencrypted Open XML file. Its current native XML is authoritative; embedded provenance is optional. Unknown parts are preserved and unsupported edits fail. Encrypted/protected OLE containers and legacy .ppt are rejected without removing protection. '
+	+ 'POTX: template selects inspected master/layout IDs or unambiguous names (inspect_file shows them and what a choice would keep), optionally excludes sample slides and explicitly strips sections, transitions (strip_transitions) or animations (strip_animations) from the imported copy; by default everything is kept. Retained samples must use selected layouts. Selection is not sanitization: unselected payloads remain embedded. A PPTX and a THMX take no template. '
+	+ 'A new deck answers with compact masters and layouts with source_id, document id, name and master_id, theme_fonts (the fonts each theme names and the slots it leaves empty, as get_design reports them) and, for a POTX, template_effects (the transitions, animations and images of what was retained, and how many transitions and animations were removed, as inspect_file reports them); use document id or an unambiguous name for insert/assign_layout. plan_id belongs to a new deck only. No fetches, original overwrite or protection changes.', { asset_id: handle, template: templateSelectionSchema.optional(), plan_id: planArgument }, false, async ({ asset_id, template, plan_id }, signal, options) => {
+	const { base64, format } = assets.get(asset_id);
+	if (format === 'pptx') {
+		if (template || plan_id !== undefined) throw new Error('This asset is a PPTX, which is opened as it is: template and plan_id belong to a new deck from a POTX or THMX');
+		assertDeckCapacity();
+		const id = randomUUID(); const { session, warnings } = await client.openPresentation(id, base64, options); storeHandle(decks, id, session);
+		return { deck_id: id, revision: 0, slides: session.slideCount, format, warnings };
+	}
+	if (!['potx', 'thmx'].includes(format)) throw new Error(`open_presentation takes a PPTX, POTX or THMX; this asset is ${format}`);
+	const plan = planFor(plan_id, 'open_presentation with a template');
 	assertDeckCapacity();
-	const id = randomUUID(); const state = await client.importTemplate(id, input, options);
+	const id = randomUUID(); const state = await client.importTemplate(id, { kind: format, base64, ...(template ? { options: template } : {}) }, options);
 	const { theme_fonts } = await client.designTokens(state.view.deck, { signal });
 	let template_effects;
-	if (input.kind === 'potx') {
+	if (format === 'potx') {
 		// The same selection and stripping run again on the original bytes, without a document, so the report matches what was imported.
-		try { template_effects = (await client.inspectTemplate({ kind: 'potx', base64: input.base64, options: input.options ?? {} }, { signal })).import; }
+		try { template_effects = (await client.inspectTemplate({ kind: 'potx', base64, options: template ?? {} }, { signal })).import; }
 		catch (reason) { if (signal.aborted) throw reason; template_effects = { unavailable: reason instanceof Error ? reason.message : String(reason) }; }
 	}
 	if (signal.aborted) throw new Error('Operation cancelled');
 	storeHandle(decks, id, state);
 	const summary = state.getSummary({ limit: 0 });
-	return { deck_id: id, revision: state.revision, slides: summary.slide_count, kind: input.kind, masters: summary.masters, layouts: summary.layouts, theme_fonts, ...(template_effects ? { template_effects } : {}), ...(state.importWarnings.length ? { warnings: state.importWarnings } : {}), ...planReceipt(plan_id, plan) };
+	return { deck_id: id, revision: state.revision, slides: summary.slide_count, format, masters: summary.masters, layouts: summary.layouts, theme_fonts, ...(template_effects ? { template_effects } : {}), ...(state.importWarnings.length ? { warnings: state.importWarnings } : {}), ...planReceipt(plan_id, plan) };
 });
-register('inspect_master_source', 'Inspect supplied PPTX/POTX bytes for source SHA-256, page size and selectable master/slide IDs with importability reasons. No files, source handles, network access or document mutation; not Office visual parity.', masterSourceSchema.shape, true, async (input, _signal, options) => client.inspectMasterSource(input, options));
+// What each section of inspect_file reads, and from which files. `else` says why a file of another kind does not have it.
+const fileSections = {
+	template: { formats: ['potx'], else: 'only a POTX has a choice of masters and layouts for a new deck; open_presentation takes a THMX whole', read: ({ base64 }, options, template) => client.inspectTemplate({ kind: 'potx', base64, ...(template ? { options: template } : {}) }, options) },
+	masters: { formats: ['pptx', 'potx'], else: 'masters and sample slides to import stand in a PPTX or POTX', read: ({ base64, format }, options) => client.inspectMasterSource({ kind: format, base64 }, options) },
+	fonts: { formats: ['pptx', 'potx', 'ttf', 'otf'], else: 'fonts stand in a TTF, OTF, PPTX or POTX', read: ({ base64, format }, options) => ['ttf', 'otf'].includes(format) ? client.inspectFont(base64, options) : client.inspectPptxFonts(base64, options) },
+};
+register('inspect_file', 'Inspect a registered file before it is opened or imported: the masters and layouts of a template, the masters to import, the fonts. include names the sections, by default all that the kind of file can have; one that cannot be read says why in unavailable. '
+	+ 'template (POTX), for open_presentation: bounded topology before the 32-layout document limit, up to eight masters, 256 layouts and 256 sample slides, with exact package-part IDs, names, ownership and source SHA-256, and theme_fonts per master: each major/minor Latin, East Asian and complex-script slot with the package\'s font, whether it is specified, empty or omitted, and whether AISlide has it installed. An empty slot means PowerPoint chooses by language and installation; AISlide previews with a stand-in. Each master and layout also reports its transition (p:transition; layouts add the effective one a slide inherits), whether it sets animations (p:timing) and the count and uncompressed size of the image parts it references (layouts also with their master\'s), and sample_slides counts the samples that set their own; AISlide does not play or edit these, and PowerPoint applies a master\'s or layout\'s transition to every slide that inherits it. The argument template, the same choice as in open_presentation, adds import: what that choice would retain and remove. '
+	+ 'masters (PPTX, POTX), for import_masters: source SHA-256, page size and selectable master/slide IDs with importability reasons. '
+	+ 'fonts: of a TTF/OTF the family/style, OS/2 fsType and hash, for embed_font, without a license verification (metadata-only fonts are not usable); of a PPTX or POTX the embedded font list at the presentation root with hashes and opaque encodings. '
+	+ 'Inspection is not editable-content or Office-parity approval, and installs or loads no font. Inert external hyperlinks are preserved without fetching; external resources and protected content reject, and protection stays. No network or document mutation.', { asset_id: handle, include: z.array(z.enum(Object.keys(fileSections))).min(1).max(3).optional(), template: templateSelectionSchema.optional() }, true, async ({ asset_id, include, template }, signal, { capacityProfile }) => {
+	const asset = assets.get(asset_id);
+	const every = Object.keys(fileSections);
+	const possible = every.filter(name => fileSections[name].formats.includes(asset.format));
+	const names = [...new Set(include ?? (possible.length ? possible : every))];
+	if (template && !names.includes('template')) throw new Error('template belongs to the section template of a POTX');
+	const answers = await sendTogether(signal, together => names.map(async name => {
+		const { formats, read, else: why } = fileSections[name];
+		if (!formats.includes(asset.format)) return { unavailable: why };
+		try { return await read(asset, { signal: together, capacityProfile }, template); }
+		catch (error) { if (together.aborted || !CORE_REFUSAL.test(error?.message ?? '')) throw error; return { unavailable: error.message }; }
+	}));
+	if (answers.every(({ unavailable }) => unavailable)) throw new Error(`This ${asset.format} asset has nothing to show: ${[...new Set(answers.map(({ unavailable }) => unavailable))].join('; ')}`);
+	return { asset_id, format: asset.format, ...Object.fromEntries(names.map((name, index) => [name, answers[index]])) };
+});
 register('preview_master_import', 'Preview 1-8 distinct inspected source masters or sample slides as editable design content under exact source and base revision/hash guards. Returns candidate hash, Design and preview_slides as JSON only; no cached candidate, files, document or Undo changes. Not Office visual parity.', { ...mutationInput, expected_hash: expectedHash, input: masterImportSchema }, true, async ({ deck_id, expected_revision, expected_hash, input }, signal) => {
 	return { deck_id, ...await getDeck(deck_id).previewMasterImport(input, { signal, expectedRevision: expected_revision, expectedHash: expected_hash }) };
 });
@@ -1859,24 +1925,13 @@ register('import_masters', 'Import selected PPTX/POTX master or sample-slide des
 	await state.importMasters(input, expected_candidate_hash, { signal, expectedRevision: expected_revision, expectedHash: expected_hash });
 	return editAnswer(deck_id, state, { office_visual_parity: false });
 });
-register('export_template', 'Save a new POTX or THMX only inside the operator-approved output directory. Filename extension must exactly match kind. A POTX has no report, but it keeps the sources, part definitions and guided input: make it from a clean copy to give it away. Never overwrites a file or converts protected/signed/macro content.', { deck_id: handle, kind: templateKind, filename: templateFilename }, false, async ({ deck_id, kind, filename }, signal) => {
-	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
-	filename = normalizePlainFilename(filename);
-	if (!filename.endsWith(`.${kind}`)) throw new Error('Template filename extension must match kind');
-	const result = await getDeck(deck_id).exportTemplate(kind, { signal });
-	if (result.filename !== `template.${kind}`) throw new Error('Core returned an unexpected template format');
-	if (signal.aborted) throw new Error('Operation cancelled');
-	const bytes = Buffer.from(result.base64, 'base64'); const destination = join(outputDirectory, filename);
-	const cleanup_errors = await publishNewFile(join(outputDirectory, `.aislide-${randomUUID()}.tmp`), destination, bytes, signal);
-	return { path: destination, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), kind, ...(cleanup_errors.length ? { cleanup_errors } : {}) };
-});
 register('create_presentation', 'Create a blank one-slide presentation, for freeform pages or an exact recreation; compile_report makes a whole designed deck from an outline in one call. Optional setup applies a design preset, then explicit theme and font family before revision zero. Set fonts before inserting parts or graphs. Font names do not install fonts. No synthetic report, file writes or network access.', { title: z.string().min(1).max(120), setup: z.object({ design_preset: z.enum(['public', 'minimal', 'stylish', 'pop', 'dynamic', 'trust', 'luxury']).optional(), theme: themeSchema.optional(), font_family: z.string().min(1).max(100).refine(value => value.trim().length > 0 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value), 'Use a nonempty font name without control characters').optional() }).strict().optional(), plan_id: planArgument }, false, async ({ title, setup, plan_id }, signal, options) => {
 	const plan = planFor(plan_id, 'create_presentation');
 	assertDeckCapacity();
 	const id = randomUUID(); const state = await client.createPresentation(id, title, { ...options, setup }); storeHandle(decks, id, state);
 	return { deck_id: id, revision: state.revision, slides: 1, ...planReceipt(plan_id, plan) };
 });
-register('recover_presentation', 'Open a deck again from the JSON that get_document returned: a whole document, with an empty Undo/Redo history, or the session of history:true, with its history and its limits, unless capacity_profile names others. The core verifies shape, content hash, source bindings, native origin and both receipt chains. A session of an earlier version of AISlide is refused (SESSION_FROM_EARLIER_VERSION): open the last saved PPTX with open_pptx instead. Always a new deck_id: never replaces an open deck, reads a recovery database or removes protection.', { document_json: recoveryJson }, false, async ({ document_json }, signal, options) => {
+register('recover_presentation', 'Open a deck again from the JSON that get_document returned: a whole document, with an empty Undo/Redo history, or the session of history:true, with its history and its limits, unless capacity_profile names others. The core verifies shape, content hash, source bindings, native origin and both receipt chains. A session of an earlier version of AISlide is refused (SESSION_FROM_EARLIER_VERSION): open the last saved PPTX with open_presentation instead. Always a new deck_id: never replaces an open deck, reads a recovery database or removes protection.', { document_json: recoveryJson }, false, async ({ document_json }, signal, options) => {
 	assertDeckCapacity();
 	const saved = JSON.parse(document_json);
 	const state = saved?.format === 'aislide.session' ? await client.recoverSession({ ...saved, ...(options.chosenProfile ? { capacity_profile: options.chosenProfile } : {}) }, { signal }) : await client.recoverPresentation(saved, options);
@@ -1899,7 +1954,7 @@ const deckChecks = {
 	personal_data: ({ view }) => ({ op: 'inspect_document', document: view }),
 };
 register('preflight_presentation', 'Check a deck for what is wrong or not yet right: overflow, overlap and design, text fit, accessibility, contrast, personal data. The answer has one report for each of checks: layout (default), measurements, accessibility, personal_data. '
-	+ 'layout: bounded visual diagnostics for the 1-8 pages of options.page_indices, by default the first eight (its page_scope counts those left out): renderer clipping/glyph/font warnings, transformed off-slide frames, text overlap, connector-label interference, rounded-container corner and padding heuristics, small text and density. Template-owned SMALL_TEXT and FONT_FALLBACK are informational, deduplicated with affected-page coverage; include_inherited:false omits inherited-only findings. THEME_FONT_UNSET is a warning, one per page, for text that depends on a theme font the template leaves empty (PowerPoint chooses by language and installation); it stays a warning for template-owned text. SLIDE_TRANSITION and SLIDE_ANIMATIONS are info findings, per page, for the slide-show transition a slide shows (set on the slide, else on its layout, else on its master) and the animations an imported template defines; AISlide neither plays nor edits them, and import_template can strip them; include_inherited:false keeps only the ones the slide itself sets. The report field deck_composition is the part mix of the whole deck (slides per preset, longest runs, relationship diagrams, slides without a managed part, and stale_parts when a managed part was edited by hand after it was created), information for review and never a quota. The report field design_advice is a list of its own: what might make the deck better to look at and to follow, for the whole deck (no opening, sections or page numbers, runs of text-only or equal slides, titles that jump, many fonts) and for the selected pages (mostly empty boxes or slides, crowding, a second headline, near misses in alignment, uneven gaps, poor line ends, enlarged pictures). It has no severity: take up what serves the content, and never invent content for it. SMALL_TEXT is information for part text at a preset-fixed size, for the unchanged 12px source and page text of guided slides, and for the dates, footers and slide numbers of an opened presentation, each as one finding for all the selected pages (affected_page_indices). Verified managed graph badge/own-edge pairs are excluded, and the group frame of a verified diagram only collides with a connector over its heading text; hand-made, changed or other-edge crossings remain reportable. For a verified managed diagram the report repeats what the diagram finds about its labels, which is otherwise only in graphDiagnostics: GRAPH_LABEL_OVERLAP and GRAPH_LABEL_BORDER_OVERLAP (an edge label over a node, another label or a group border), GRAPH_EDGE_LABEL_WRAPPED (info; an edge label broken into lines for want of a one-line position), GRAPH_NODE_LABEL_SHRINK_LIMIT, and GRAPH_NODE_LABEL_SHRUNK and GRAPH_NODE_DETAIL_SHRUNK (node text drawn smaller than it asks for, because it does not fit the node). Generic chart parity notices are summarized once per page as info with element_ids; include_preview_notices:false omits them. Specific chart limits remain warnings. Returns IDs, part_ids (the managed part to repair through update_part or update_graph), scopes, bounds, evidence and repair suggestions. No automatic edits, external fetch, factual verification, Office parity or accessibility certification. Backgrounds are not text collisions; attached connector endpoints are excluded. '
+	+ 'layout: bounded visual diagnostics for the 1-8 pages of options.page_indices, by default the first eight (its page_scope counts those left out): renderer clipping/glyph/font warnings, transformed off-slide frames, text overlap, connector-label interference, rounded-container corner and padding heuristics, small text and density. Template-owned SMALL_TEXT and FONT_FALLBACK are informational, deduplicated with affected-page coverage; include_inherited:false omits inherited-only findings. THEME_FONT_UNSET is a warning, one per page, for text that depends on a theme font the template leaves empty (PowerPoint chooses by language and installation); it stays a warning for template-owned text. SLIDE_TRANSITION and SLIDE_ANIMATIONS are info findings, per page, for the slide-show transition a slide shows (set on the slide, else on its layout, else on its master) and the animations an imported template defines; AISlide neither plays nor edits them, and open_presentation can strip them from a template; include_inherited:false keeps only the ones the slide itself sets. The report field deck_composition is the part mix of the whole deck (slides per preset, longest runs, relationship diagrams, slides without a managed part, and stale_parts when a managed part was edited by hand after it was created), information for review and never a quota. The report field design_advice is a list of its own: what might make the deck better to look at and to follow, for the whole deck (no opening, sections or page numbers, runs of text-only or equal slides, titles that jump, many fonts) and for the selected pages (mostly empty boxes or slides, crowding, a second headline, near misses in alignment, uneven gaps, poor line ends, enlarged pictures). It has no severity: take up what serves the content, and never invent content for it. SMALL_TEXT is information for part text at a preset-fixed size, for the unchanged 12px source and page text of guided slides, and for the dates, footers and slide numbers of an opened presentation, each as one finding for all the selected pages (affected_page_indices). Verified managed graph badge/own-edge pairs are excluded, and the group frame of a verified diagram only collides with a connector over its heading text; hand-made, changed or other-edge crossings remain reportable. For a verified managed diagram the report repeats what the diagram finds about its labels, which is otherwise only in graphDiagnostics: GRAPH_LABEL_OVERLAP and GRAPH_LABEL_BORDER_OVERLAP (an edge label over a node, another label or a group border), GRAPH_EDGE_LABEL_WRAPPED (info; an edge label broken into lines for want of a one-line position), GRAPH_NODE_LABEL_SHRINK_LIMIT, and GRAPH_NODE_LABEL_SHRUNK and GRAPH_NODE_DETAIL_SHRUNK (node text drawn smaller than it asks for, because it does not fit the node). Generic chart parity notices are summarized once per page as info with element_ids; include_preview_notices:false omits them. Specific chart limits remain warnings. Returns IDs, part_ids (the managed part to repair through update_part or update_graph), scopes, bounds, evidence and repair suggestions. No automatic edits, external fetch, factual verification, Office parity or accessibility certification. Backgrounds are not text collisions; attached connector endpoints are excluded. '
 	+ 'measurements: every text and table cell of the whole deck, unused layouts included, measured with installed fonts and cosmic-text: overflow, missing glyphs and fallback fonts. Not Office parity; charts and images are not measured. '
 	+ 'accessibility: bounded findings and coverage limitations for the whole deck. Text contrast is compared with one known solid color behind the text (the fill of the shape that holds it, where the outline of a rectangle, rounded rectangle or ellipse contains the text and a turned shape is judged like an upright one, a covering shape below it, or the inherited or own slide background; a connector or an unfilled outline whose stroke crosses the text, and the reach of a shadow, glow or reflection, are unsupported), including text in groups; contrast_checked and contrast_unsupported count text elements, and each unsupported issue names its reason (background_not_solid, partial_cover, unsupported_backdrop, transformed_text, text_highlight_or_baseline). checked_features lists capabilities, not what ran on this deck. Not WCAG certification or a screen-reader test. '
 	+ 'personal_data: what a deck to give away still holds: counts of the categories that export_clean_copy removes, and masked email, phone and personal-property candidates with numeric locations in the scopes current_deck and embedded_origin. unused_media counts every part that no slide shows or uses, such as old charts and workbooks, not only images. definition is how the slides were made (report, sources, parts, removed IDs), with report_sections, managed_parts and stale_parts. file_details names what the file says beside its slides: thumbnail (picture of the first slide), slide_titles, comment_authors; every clean copy drops the first and fits the others. No values, snippets, paths or author names are returned. Candidates require manual review and cannot be clean-copy categories. Bounded scan, no OCR or external access; the Undo history keeps content. Not proof of complete detection. '
@@ -1916,8 +1971,7 @@ register('set_references', 'Explicitly arrange approved distribution references 
 	return { ...deckSummary(deck_id), publication: getDeck(deck_id).referencePublication };
 });
 register('finalize_presentation', 'Publish a delivery from the exact revision/hash in the approved output directory. Always includes the complete PPTX and manifest; optional PDF/PNG preview select at most eight zero-based pages. Compact default (detail="summary" in all profiles): 640px contact sheet of the first eight pages and preflight of every page; page_indices limits both to its pages. page_scope counts the pages this call actually rendered or preflighted (manifest checks list them), and as drawn those in the PDF or preview where they are fewer; with preview=none, preflight=false and no pdf it is selected:0, a PPTX-only delivery with no page checked. detail=full restores core defaults. PDF/notes/source-report are off by default; notes/source_report explicitly export plaintext. All generation, byte budgets and destination names are checked before publication; manifest last. A name that is taken fails with code NAME_TAKEN and existing_filenames; choose another name. No overwrite, source mutation, automatic persistence, factual verification or Office parity guarantee. Partial failures report published paths; multi-file output is not crash-atomic. Returns one preview unless include_images=false.', { ...mutationInput, expected_hash: expectedHash, name: deliveryName, options: deliveryOptions.optional(), include_images: z.boolean().optional(), detail: detailSchema }, false, async ({ deck_id, expected_revision, expected_hash, name, options, include_images, detail }, signal) => {
-	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
-	name = normalizePlainFilename(name);
+	name = newFilename(name);
 	const state = getDeck(deck_id);
 	const total = state.getSummary({ limit: 0 }).slide_count;
 	if (compactResponse(detail)) {
@@ -1933,7 +1987,7 @@ register('finalize_presentation', 'Publish a delivery from the exact revision/ha
 	if (state.revision !== expected_revision || state.hash !== expected_hash) throw new Error('Delivery base changed; inspect the current deck before exporting');
 	const items = result.files.map(file => {
 		const bytes = Buffer.from(file.base64, 'base64');
-		if (bytes.length !== file.byte_length || createHash('sha256').update(bytes).digest('hex') !== file.sha256) throw new Error('Core delivery artifact hash mismatch');
+		if (bytes.length !== file.byte_length || sha256(bytes) !== file.sha256) throw new Error('Core delivery artifact hash mismatch');
 		return { filename: `${name}${file.suffix}`, bytes };
 	});
 	const files = result.files.map(({ base64: _base64, suffix: _suffix, byte_length, ...file }, index) => ({ ...file, filename: items[index].filename, path: join(outputDirectory, items[index].filename), bytes: byte_length }));
@@ -1948,7 +2002,7 @@ register('finalize_presentation', 'Publish a delivery from the exact revision/ha
 		files: files.map(({ path: _path, ...file }) => file) };
 	const manifestBytes = Buffer.from(JSON.stringify(manifestValue, null, 2));
 	const manifestFilename = `${name}.manifest.json`;
-	const manifest = { filename: manifestFilename, path: join(outputDirectory, manifestFilename), bytes: manifestBytes.length, sha256: createHash('sha256').update(manifestBytes).digest('hex') };
+	const manifest = { filename: manifestFilename, path: join(outputDirectory, manifestFilename), bytes: manifestBytes.length, sha256: sha256(manifestBytes) };
 	items.push({ filename: manifestFilename, bytes: manifestBytes });
 	if (items.reduce((total, item) => total + item.bytes.length, 0) > (options?.max_output_bytes ?? 32 * 1048576)) throw new Error('Delivery including manifest exceeds output budget');
 	const thumbnail = result.files.find(file => file.kind === 'preview');
@@ -1993,34 +2047,6 @@ register('apply_slide_revision', 'Apply one unexpired immutable preview candidat
 	revisionCandidates.delete(candidate_id);
 	return editAnswer(deck_id, state, { slide_id: candidate.slide_id, candidate_id, can_undo: state.canUndo });
 });
-register('export_static', 'Export selected/all pages as one multipage PDF or individual PNG/JPEG files in the approved output directory. Exact extension pdf/png/jpg must match format. Multiple images use name-page-NNN.ext in selection order. All names preflight before exclusive publication; racing partial outputs are retained and reported, never deleted. Shared core only, no Office. PDF retains outlined appearance with a positioned searchable/selectable Unicode overlay and basic reading-order/table/alt-text tags; visible text is not editable. Not PDF/UA, WCAG or Office parity certification. 8192px/32MiB core caps and stricter 4MiB JSON bundle cap apply. Does not print.', { deck_id: handle, filename: staticFilename, options: staticOptions }, false, async ({ deck_id, filename, options }, signal) => {
-	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
-	filename = normalizePlainFilename(filename);
-	const extension = options.format === 'jpeg' ? 'jpg' : options.format;
-	if (!filename.endsWith(`.${extension}`)) throw new Error('Static filename extension must match format');
-	const result = await getDeck(deck_id).exportStatic(options, { signal });
-	const files = result.files.map(file => {
-		if (!file.filename.endsWith(`.${extension}`)) throw new Error('Core returned an unexpected static format');
-		const name = result.files.length === 1 ? filename : `${filename.slice(0, -extension.length - 1)}-page-${String(file.page_indices[0] + 1).padStart(3, '0')}.${extension}`;
-		return { ...file, path: join(outputDirectory, name) };
-	});
-	if (new Set(files.map(file => file.path)).size !== files.length) throw new Error('Duplicate static output names');
-	for (const file of files) {
-		try { await lstat(file.path); throw new Error(`${basename(file.path)} already exists in the output directory; choose another filename`); }
-		catch (error) { if (error.code !== 'ENOENT') throw error; }
-	}
-	const published = [];
-	const cleanup_errors = [];
-	try {
-		for (const file of files) {
-			const bytes = Buffer.from(file.base64, 'base64');
-			cleanup_errors.push(...await publishNewFile(join(outputDirectory, `.aislide-${randomUUID()}.tmp`), file.path, bytes, signal));
-			const { base64: _base64, ...metadata } = file;
-			published.push({ ...metadata, filename: file.path.split(/[\\/]/).at(-1), sha256: createHash('sha256').update(bytes).digest('hex') });
-		}
-	} catch (error) { throw new Error(`Static publication failed; public paths were not removed. Published: ${JSON.stringify(published.map(file => file.path))}. ${error.message}`); }
-	return { ...result, files: published, ...(cleanup_errors.length ? { cleanup_errors } : {}) };
-});
 const slideIds = state => state.view.deck.slides.map(slide => slide.id);
 // The slides that a call has added and whose IDs its caller did not give.
 const addedSlides = (state, before, given = []) => {
@@ -2032,13 +2058,6 @@ register('edit_slides', 'Insert (add), duplicate, remove (delete), move or renam
 	const state = getDeck(deck_id); const before = slideIds(state); await state.editSlides(operations, { expectedRevision: expected_revision, signal });
 	return editAnswer(deck_id, state, { slides: state.slideCount, ...addedSlides(state, before, operations.map(operation => operation.id)) });
 });
-register('create_asset', 'Validate PNG/JPEG or prepare inert SVG with a PNG fallback. Compact mode returns an asset_id and dimensions for add_asset; detail=full returns the complete native Element. SVG permits only bounded inert content; supported EMF/WMF records convert explicitly, unknown records reject. Vector input 256KiB. No scripts, external targets, OS execution or network fetches.', { ...assetInput, detail: detailSchema }, true, async ({ detail, ...input }, signal) => {
-	const element = await client.createAsset(input, { signal });
-	if (!compactResponse(detail)) return element;
-	signal.throwIfAborted();
-	const format = element.svg ? 'svg' : element.mime_type === 'image/png' ? 'png' : 'jpeg';
-	return { ...assets.retain(Buffer.from(element.svg ?? element.base64, 'base64'), format, input.id), width: element.width, height: element.height, alt: element.alt };
-});
 register('edit_elements', 'Duplicate, remove or reorder a top-level element in one undoable revision. Preserve part metadata and bindings; reject lossy native copies and remove connectors that lose their target.', { deck_id: handle, expected_revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), slide_id: slideId, operations: elementOperations }, false, async ({ deck_id, expected_revision, slide_id, operations }, signal) => {
 	const state = getDeck(deck_id); await state.editElements(slide_id, operations, { expectedRevision: expected_revision, signal });
 	return editAnswer(deck_id, state, { slide_id });
@@ -2047,28 +2066,6 @@ register('add_asset', 'Insert an SVG/PNG/JPEG asset in one undoable revision. SV
 	const state = getDeck(deck_id); await state.addAsset(slide_id, input, { expectedRevision: expected_revision, signal });
 	return editAnswer(deck_id, state, { element_id: input.id });
 });
-register('architecture_icons', 'Search the fixed 1498-entry Azure/Entra, AWS and GCP catalog. Compact mode returns 20 entries per page with vendor notices/provenance; query/provider/offset/limit narrow results. detail=full without filters returns the full catalog. configured checks consent, not integrity or redistribution rights. No artwork, downloads, installation or external fetching.' + querySearchDescription, { ...catalogPage, provider: z.enum(['azure', 'aws', 'gcp']).optional() }, true, async ({ query, provider, offset, limit, detail }, signal) => {
-	const catalog = await client.architectureIcons({ signal });
-	const hasFilters = Boolean((query ?? '').trim()) || provider !== undefined || offset !== undefined || limit !== undefined;
-	if (!compactResponse(detail) && !hasFilters) return catalog;
-	const candidates = catalog.icons.filter(icon => !provider || icon.provider === provider);
-	const { matching, diagnostics } = filterByQueryTerms(candidates, query, icon => [icon.id, icon.name, ...icon.categories, ...icon.aliases].join(' '));
-	const start = offset ?? 0, count = limit ?? 20;
-	return { ...catalog, icons: matching.slice(start, start + count), total: matching.length, next_offset: start + count < matching.length ? start + count : null, ...diagnostics };
-});
-register('architecture_icon_assets', 'Read selected local catalog PNGs after consent, SHA-256 and raster checks. Compact mode returns reusable asset_id instead of base64 (up to 32 IDs and available registry capacity). detail=full returns original bytes for up to 60 distinct IDs, 4MiB per batch. No paths, downloads or transformations. Use asset_id/mime_type/alt for GraphIcon; strip id/width/height.', { ids: z.array(z.string().min(1).max(256)).min(1).max(60).refine(ids => new Set(ids).size === ids.length, 'Duplicate architecture icon IDs are not allowed'), detail: detailSchema }, true, async ({ ids, detail }, signal) => {
-	if (compactResponse(detail) && ids.length > 32) throw new Error('Compact icon batches allow at most 32 IDs; request a smaller batch or detail=full');
-	const result = await client.architectureIconAssets(ids, { signal });
-	if (!compactResponse(detail)) return result;
-	signal.throwIfAborted();
-	return { ...result, icons: retainedImages(result.icons) };
-});
-register('create_graph_icon', 'Prepare a node icon from SVG/PNG/JPEG, fitted to a 256px longest side. Compact mode returns asset_id/mime_type/alt for GraphNode.icon; detail=full returns image bytes. External resources and active SVG reject. No document or filesystem mutation.', { base64: assetInput.base64, mime_type: assetInput.mime_type, alt: z.string().max(500).optional(), detail: detailSchema }, true, async ({ detail, ...input }, signal) => {
-	const result = await client.createGraphIcon(input, { signal });
-	if (!compactResponse(detail)) return result;
-	signal.throwIfAborted();
-	return retainedImages([result])[0];
-});
 let lucideLibrary;
 async function lucide() {
 	lucideLibrary ??= Promise.all([import('lucide-react'), import('react'), import('react-dom/server'), readFile(new URL('../apps/studio/src/lucide-categories.json', import.meta.url), 'utf8')])
@@ -2076,27 +2073,36 @@ async function lucide() {
 		.catch(() => { lucideLibrary = undefined; throw new Error('The installed Lucide icon library is unavailable; install the project dependencies (lucide-react, react, react-dom) on the MCP host'); });
 	return lucideLibrary;
 }
-const lucideName = z.string().regex(/^[A-Z][A-Za-z0-9]{0,63}$/);
-register('lucide_icons', 'Search the locally installed Lucide icon library (ISC license) by canonical name, name words, tag, category or concept (security, cost, approval; English or Japanese). Kebab-case, snake_case and PascalCase normalize alike; complete names rank first and word-prefix matches do not match inside unrelated words. Returns canonical PascalCase names: icon fields of parts and graphs take one as {"name":"ShieldCheck"}, and so does lucide_icon_assets. Use one icon per concept, the same through the deck, and none where the label is a number or a date. Compact pages default to 20 entries. No downloads, model calls or document changes.', { ...catalogPage, category: z.string().regex(/^[a-z0-9-]{1,64}$/).optional() }, true, async ({ query, category, offset, limit }) => {
-	const { icons, metadata } = await lucide();
-	const entries = Object.entries(metadata.icons).filter(([name, entry]) => Object.hasOwn(icons, name) && (!category || entry.categories.includes(category)));
-	const matching = searchLucideIcons(entries, query);
-	const start = offset ?? 0, count = limit ?? 20;
-	return { library: 'lucide-react', version: metadata.version, license: 'ISC', total: matching.length, icons: matching.slice(start, start + count).map(([name, entry]) => ({ name, categories: entry.categories, tags: entry.tags.slice(0, 8) })), next_offset: start + count < matching.length ? start + count : null, ...(!category && !(query ?? '').trim() && start === 0 ? { categories: Object.keys(metadata.categories) } : {}) };
-});
-register('lucide_icon_assets', 'Render 1-32 installed Lucide icons as transparent PNG icon assets (256px longest side), for handles to reuse or a field that takes a picture; icon fields of parts and graphs also take an icon by name without this tool. Each result has icon:{asset_id,mime_type,alt}; pass that object unchanged to part or graph icon fields. color is six-digit RGB (default 0F6CBD); stroke_width 1-3 (default 1.8). Identical renders reuse one handle; close unused assets after insertion because the registry holds 32. No downloads or document changes.', { icons: z.array(z.object({ name: lucideName, color: z.string().regex(/^[0-9a-fA-F]{6}$/).optional(), stroke_width: z.number().min(1).max(3).optional(), alt: z.string().max(500).optional() }).strict()).min(1).max(32) }, true, async ({ icons: requested }, signal) => {
-	const { icons, exports, createElement, render } = await lucide();
-	const prepared = [];
-	for (const icon of requested) {
-		const resolved = resolveLucideIcon(exports, icon.name, icons);
-		if (!resolved) throw new Error(`Unknown Lucide icon ${icon.name}; search with lucide_icons`);
-		const color = (icon.color ?? '0F6CBD').toUpperCase();
-		const svg = iconSvg({ createElement, render }, resolved.component, color, icon.stroke_width);
-		prepared.push({ ...(await client.createGraphIcon({ ...svg, alt: icon.alt ?? iconLabel(resolved.name) }, { signal })), id: resolved.name, color });
-		signal.throwIfAborted();
+const cloudLibraries = ['azure', 'aws', 'gcp'];
+register('find_icons', 'Find an icon (pictogram, symbol, service logo, アイコン) for an icon field of a part or graph, or for add_picture, which take its name: {"name":"ShieldCheck"} or {"name":"aws/category/analytics"}. Searches four libraries, or the one named: lucide, installed line icons (ISC license) by name, tag, category or concept (security, cost, approval; English or Japanese), drawn in a color of the deck, and the architecture icons of azure (with Entra), aws and gcp, 1498 cloud services in their own colors. Lucide hits come first; found counts the hits of each library. Use one icon per concept, the same through the deck, and none where the label is a number or a date. Lucide: kebab-case, snake_case and PascalCase normalize alike, complete names rank first and word-prefix matches do not match inside unrelated words. Cloud: all terms must match, in any order; the icons need the pack that the operator installs after accepting the vendor terms (configured says whether), and libraries has the notice of each vendor: keep appearance and service names. 20 hits per page by default; without query, categories lists what category takes. detail:"full" returns all hits at once unless limit is given, with all tags, sources, hashes and sizes. No artwork, downloads, model calls or document changes.', { ...catalogPage, library: z.enum(['lucide', ...cloudLibraries]).optional(), category: z.string().min(1).max(64).optional() }, true, async ({ query, library, category, offset = 0, limit, detail }, signal) => {
+	const full = !compactResponse(detail);
+	const inCategory = ({ categories }) => !category || categories.some(name => name.toLowerCase() === category.toLowerCase());
+	const searched = library ? [library] : ['lucide', ...cloudLibraries];
+	const icons = [];
+	const categories = {};
+	let diagnostics = {};
+	let lucideMetadata;
+	if (searched.includes('lucide')) {
+		const { icons: installed, metadata } = await lucide();
+		lucideMetadata = metadata;
+		categories.lucide = Object.keys(metadata.categories);
+		const entries = Object.entries(metadata.icons).filter(([name, entry]) => Object.hasOwn(installed, name) && inCategory(entry));
+		icons.push(...searchLucideIcons(entries, query).map(([name, entry]) => ({ name, library: 'lucide', categories: entry.categories, tags: full ? entry.tags : entry.tags.slice(0, 8) })));
 	}
-	const retained = retainedImages(prepared.map(({ color: _color, ...image }) => image));
-	return { library: 'lucide-react', license: 'ISC', icons: retained.map(({ id, asset_id, mime_type, alt }, index) => ({ name: id, color: prepared[index].color, icon: { asset_id, mime_type, alt } })), usage: assets.usage() };
+	const { icons: cloudIcons = [], providers = [], ...cloud } = library === 'lucide' ? {} : await client.architectureIcons({ signal });
+	if (library !== 'lucide') {
+		const candidates = cloudIcons.filter(({ provider }) => searched.includes(provider));
+		for (const name of searched) if (name !== 'lucide') categories[name] = [...new Set(candidates.filter(({ provider }) => provider === name).flatMap(({ categories }) => categories))].sort();
+		const found = filterByQueryTerms(candidates.filter(inCategory), query, icon => [icon.id, icon.name, ...icon.categories, ...icon.aliases].join(' '), ({ id, name }) => ({ name: id, title: name }));
+		if (!icons.length) ({ diagnostics } = found);
+		icons.push(...found.matching.map(({ id, provider, name, kind, categories, aliases, ...source }) => ({ name: id, library: provider, title: name, kind, categories, aliases, ...(full ? source : {}) })));
+	}
+	const end = offset + (limit ?? (full ? icons.length : 20));
+	const page = icons.slice(offset, end);
+	const shown = name => page.some(icon => icon.library === name);
+	return { total: icons.length, found: Object.fromEntries(searched.map(name => [name, icons.filter(icon => icon.library === name).length])), icons: page, next_offset: end < icons.length ? end : null,
+		libraries: [...(lucideMetadata ? [{ id: 'lucide', name: 'lucide-react', version: lucideMetadata.version, license: 'ISC' }] : []), ...providers.filter(({ id }) => shown(id)).map(({ archives, ...provider }) => full ? { ...provider, archives } : provider)],
+		...(library === 'lucide' ? {} : { cloud }), ...(!category && !(query ?? '').trim() && offset === 0 ? { categories } : {}), ...diagnostics };
 });
 register('create_graph', 'Render a typed graph without inserting it. Default returns the native Element; include_diagnostics=true returns {element,diagnostics}, at most 64 findings and 32 KiB diagnostics. Status is complete/partial/unavailable, not visual approval. Node label_fit=shrink prefers one line down to 12px and preserves hard newlines; default wrap keeps font_size while the wrapped label fits the node and reports GRAPH_NODE_LABEL_SHRUNK (warning, both sizes) where it does not. Node detail_fit=shrink may reduce the detail down to 12px to avoid a short last line and reports GRAPH_NODE_DETAIL_SHRUNK; default wrap keeps detail_font_size. Group header_color accepts RGB/theme, default @dk1. Prefer apply_operations with add_graph and explicit layout for regenerable metadata. create_graph plus add_elements is an explicit unmanaged choice, never a timeout fallback. Canvas: 1152x512; y starts at 88 unless show_title=false. Core checks bounds and detail font size. No HTML, executable content or draw.io XML.', { id: z.string().min(1).max(40), spec: graphSpec, theme: themeSchema.optional(), include_diagnostics: z.boolean().optional() }, true, async (input, signal) => client.createGraph(input, { signal }));
 register('layout_graph', 'Arrange a diagram from its nodes and edges, without coordinates. The flow follows the arrows to the right or down, whichever leaves the larger text; groups frame the nodes that name them. Node and text sizes that are left out are chosen, given ones stay. Give columns (1-8) only for a plain grid in input order, with nodes of 176x80 by default. Returns canonical GraphSpec for managed add_graph through apply_operations. In a slide, use the graph block of compose_slide instead: it arranges the diagram for the frame of its slot. Canvas is 1152x512, y>=88 unless show_title=false. Fails if the nodes do not fit. 1-48 nodes, 64 edges, 16 groups. No document mutation, network or Undo changes.', { input: graphLayoutInput }, true, async ({ input }, signal) => iconNames.keepNames(input, named => client.layoutGraph(named, { signal })));
@@ -2206,7 +2212,7 @@ register('part_catalog', 'Search 145 original presets including five typed inter
 }
 // Not read-only: turning the mode off lifts the requirement that a plan the user chose exists, so a client that runs read-only tools without
 // asking does not run this one unasked.
-register('set_proposal_mode', 'Turn proposal mode on or off for this server process, or read its state with mode=status. Use it when the user asks to decide a new deck together before it is built (which slides, which diagrams, what information), or asks to stop doing so. While it is on, the tools that start a new deck (create_presentation, create_guided_presentation, compile_report, generate_report, compile_data_report, import_template) require the plan_id of a plan the user chose through propose_presentation and accept_proposal; opening and editing existing decks is unchanged. The server checks that such a plan exists, not that the deck follows it: only validate_guided_presentation and create_guided_presentation compare an input with the plan (plan_alignment), and a difference does not stop them. The startup --proposal-mode flag only sets the initial state; this choice lasts until the server restarts and is not saved. Turning it on publishes propose_presentation and accept_proposal and returns the instruction to follow. No document, file or history changes.', { mode: z.enum(['on', 'off', 'status']) }, false, async ({ mode }) => {
+register('set_proposal_mode', 'Turn proposal mode on or off for this server process, or read its state with mode=status. Use it when the user asks to decide a new deck together before it is built (which slides, which diagrams, what information), or asks to stop doing so. While it is on, the tools that start a new deck (create_presentation, create_guided_presentation, compile_report, generate_report, compile_data_report, and open_presentation with a template) require the plan_id of a plan the user chose through propose_presentation and accept_proposal; opening and editing existing decks is unchanged. The server checks that such a plan exists, not that the deck follows it: only validate_guided_presentation and create_guided_presentation compare an input with the plan (plan_alignment), and a difference does not stop them. The startup --proposal-mode flag only sets the initial state; this choice lasts until the server restarts and is not saved. Turning it on publishes propose_presentation and accept_proposal and returns the instruction to follow. No document, file or history changes.', { mode: z.enum(['on', 'off', 'status']) }, false, async ({ mode }) => {
 	const changed = mode !== 'status' && proposalMode.enabled !== (mode === 'on');
 	if (mode !== 'status') {
 		proposalMode.enabled = mode === 'on';
@@ -2260,11 +2266,10 @@ if (review) {
 	const reviewParts = result => (result.comments?.some(comment => comment.status === 'open' && comment.thread.some(entry => entry.parts))
 		? ' A request with parts names part_catalog presets: read each with part_catalog preset_id, then use it as the request says.' : '')
 		+ (result.comments?.some(comment => comment.status === 'open' && comment.thread.some(entry => entry.attachments))
-			? ' A request with attachments carries images that the user attached: follow one as a reference, or put it in the deck with register_review_attachments and the call that its place_with names, as the request says; see an image again with get_review_attachments.' : '');
-	const attachmentId = z.string().regex(ATTACHMENT_ID);
+			? ' A request with attachments carries images that the user attached: follow one as a reference, or put it in the deck with register_assets ({deck_id,review_attachment}) and the call that its place_with names, as the request says; see an image again with list_review_comments and attachment_ids.' : '');
 	// The images of review requests go with the comments as image content, as many as the response has room for: a tool response that holds
 	// images stays within 4 MiB, the text of the comments included. images names the attachment of each image in the order of the content;
-	// those that did not fit are named in attachments_not_shown, for get_review_attachments. The result of a read names the images by a
+	// those that did not fit are named in attachments_not_shown, for attachment_ids. The result of a read names the images by a
 	// symbol (REVIEW_ATTACHMENTS), which stays out of the response.
 	// An image takes the room of its content, base64 in JSON, and of its entry in images, which the text holds escaped once more and
 	// structuredContent holds again while the text is small enough for it: with a long name, the entry weighs as much as a small image. The
@@ -2292,7 +2297,7 @@ if (review) {
 			metadata: {
 				...metadata,
 				...(shown.length ? { images: shown.map(({ bytes: _bytes, ...image }) => image) } : {}),
-				...(notShown.length ? { attachments_not_shown: notShown, next_action: `${metadata.next_action ?? ''} ${notShown.length} image(s) did not fit in this response: see them with get_review_attachments.`.trim() } : {}),
+				...(notShown.length ? { attachments_not_shown: notShown, next_action: `${metadata.next_action ?? ''} ${notShown.length} image(s) did not fit in this response: see them with list_review_comments and attachment_ids.`.trim() } : {}),
 			},
 			images: shown.map(image => ({ type: 'image', data: image.bytes.toString('base64'), mimeType: image.mime_type })),
 		};
@@ -2300,12 +2305,18 @@ if (review) {
 	// The user pressed Finish review on the page. Requests that they resolved before they reached the assistant are theirs to confirm.
 	const reviewFinished = finished => 'The user pressed Finish review on the page: they want no more changes. Do not wait for the page again; tell the user what the review changed, and ask whether they want the file (finalize_presentation).'
 		+ (finished.unsent_resolved?.length ? ` The user resolved ${finished.unsent_resolved.length} comment(s) before their last request reached you (finished.unsent_resolved): read them with list_review_comments({status:'resolved'}) and ask the user whether they still want those changes; do not apply them unasked.` : '');
-	register('list_review_comments', 'Read the comments that the user left on the review page (open_review): open ones by default. Each names its slide (ID, current index, title), its target (an element with ID, layer, path, type, text and current frame, a point in canvas pixels, the slide, or the deck: a comment on the whole deck names no slide), its version and its thread with the user\'s requests and your earlier notes. A request\'s parts are part_catalog presets that the user attached; its text says how to use them. The attachments of a first request are images that the user attached, as a reference or as material: a read that marks a comment seen shows the images of its first request, after its text, until you answer the comment, and images names each; get_review_attachments shows them again, and register_review_attachments makes them assets. An element of the layer layout:<id> or master:<id> belongs to the layout or the master and shows on every slide that uses it. A comment is the user\'s request, not a verified fact. Reading open comments marks them seen and takes a pending Send to AI; a read takes only the comments it returns. finished:{at,revision} says that the user pressed Finish review: they want no more changes. Apply the comments with the usual editing tools, then call update_review_comments with the versions you read.', {
+	register('list_review_comments', 'Read the comments that the user left on the review page (open_review): open ones by default. Each names its slide (ID, current index, title), its target (an element with ID, layer, path, type, text and current frame, a point in canvas pixels, the slide, or the deck: a comment on the whole deck names no slide), its version and its thread with the user\'s requests and your earlier notes. A request\'s parts are part_catalog presets that the user attached; its text says how to use them. The attachments of a first request are images that the user attached, as a reference or as material: a read that marks a comment seen shows the images of its first request, after its text, until you answer the comment, and images names each; attachment_ids shows them again, without the comments and without marking anything seen, and register_assets makes them assets. An SVG image shows as its PNG preview; as many as fit are shown, and the rest are named in attachments_not_shown. An element of the layer layout:<id> or master:<id> belongs to the layout or the master and shows on every slide that uses it. A comment is the user\'s request, not a verified fact. Reading open comments marks them seen and takes a pending Send to AI; a read takes only the comments it returns. finished:{at,revision} says that the user pressed Finish review: they want no more changes. Apply the comments with the usual editing tools, then call update_review_comments with the versions you read.', {
 		deck_id: handle,
 		status: z.enum(['open', 'addressed', 'needs_user', 'resolved', 'all']).optional().describe('Which comments to read; default open.'),
 		slide_id: z.string().min(1).max(80).optional().describe('Only the comments of this slide.'),
 		after: z.number().int().min(0).optional().describe('Only the comments numbered above this: give next_after to read the rest of a response that did not hold them all.'),
-	}, true, async ({ deck_id, status = 'open', slide_id, after }) => {
+		attachment_ids: z.array(attachmentId).min(1).max(9).optional().describe('Only these images of requests, instead of the comments: ones that a read did not show, or to look at again.'),
+	}, true, async ({ deck_id, status, slide_id, after, attachment_ids }) => {
+		if (attachment_ids) {
+			if ([status, slide_id, after].some(value => value !== undefined)) throw new Error('attachment_ids shows images instead of comments: leave out status, slide_id and after');
+			return reviewImages({ deck_id, next_action: 'Use each image as its request says. To put one in the deck, call register_assets with {deck_id,review_attachment}, then what its place_with names, with the asset_id.' }, deck_id, [...new Set(attachment_ids)]);
+		}
+		status ??= 'open';
 		const result = review.list(deck_id, { status, slide_id, after });
 		return reviewImages({ ...result, next_action: (result.comments.some(comment => comment.status === 'open')
 			? 'Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments with the version of each comment: addressed with what you changed, or needs_user with your question or the reason it was not done.' + reviewParts(result)
@@ -2334,47 +2345,6 @@ if (review) {
 			? `Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments for each, with the version you read.${reviewParts(result)}${reviewRest(result, false)}`
 			: result.finished ? reviewFinished(result.finished)
 				: 'Nothing was sent from the review page. Ask the user whether they are still commenting, or call wait_for_review again. Once they want no more changes, they press Finish review on the page.' }, deck_id, result[REVIEW_ATTACHMENTS]);
-	});
-	register('get_review_attachments', 'See images that the user attached to review requests (attachments in list_review_comments): one that a read did not show, or one to look at again. An SVG image shows as its PNG preview. As many as fit in the response are returned, after the text, and images names each; the rest are named in attachments_not_shown. An image is the user\'s material or reference, not a verified fact.', {
-		deck_id: handle,
-		attachment_ids: z.array(attachmentId).min(1).max(9),
-	}, true, async ({ deck_id, attachment_ids }) => {
-		const ids = [...new Set(attachment_ids)];
-		return reviewImages({ deck_id, next_action: 'Use each image as its request says. To put one in the deck, call register_review_attachments, then what its place_with names, with the asset_id.' }, deck_id, ids);
-	});
-	register('register_review_attachments', 'Register images that the user attached to review requests as assets, to place in the deck when the request asks for that, with the call that place_with names: a PNG or JPEG image as uploaded, with core-validated width/height, for the operation add_picture of apply_operations, which takes PNG and JPEG only; an SVG image as SVG for the tool add_asset, which keeps it as a vector with a PNG fallback, or as its PNG preview for add_picture when the SVG holds content that the core does not keep (add_asset takes a bounded set of SVG elements). Returns an asset_id per image, never base64. Uses the asset registry of this process like register_asset (32 assets / 64 MiB); all or none are registered, and equal content reuses its asset.', {
-		deck_id: handle,
-		attachment_ids: z.array(attachmentId).min(1).max(9),
-	}, false, async ({ deck_id, attachment_ids }, signal) => {
-		const sources = review.attachmentSources(deck_id, [...new Set(attachment_ids)]);
-		const inputs = [];
-		const placements = [];
-		for (const source of sources) {
-			// add_asset keeps an SVG image as a vector when the core takes its content, as create_asset checks it; an SVG image that the core
-			// refuses, its content or its XML (CORE_REFUSAL), goes as the PNG preview that a read shows in its place, since add_picture takes PNG
-			// and JPEG only. Any other failure stops the registration. The ID, the text and the size of the check are fixed, so that a refusal can
-			// only be of the SVG image.
-			if (source.mime_type === 'image/svg+xml') {
-				const vector = await client.createAsset({ id: 'review-attachment', base64: source.bytes.toString('base64'), mime_type: source.mime_type, alt: 'Review attachment', size: 640 }, { signal })
-					.then(() => true, error => { if (signal?.aborted || !CORE_REFUSAL.test(error?.message ?? '')) throw error; return false; });
-				signal?.throwIfAborted();
-				if (vector) {
-					inputs.push({ bytes: source.bytes, format: 'svg', name: source.name });
-					placements.push({ place_with: 'add_asset' });
-					continue;
-				}
-			}
-			const image = source.mime_type === 'image/svg+xml' ? source.preview : source;
-			const format = image.mime_type === 'image/png' ? 'png' : 'jpeg';
-			const info = await inspectAssetRaster({ base64: image.bytes.toString('base64'), mime_type: image.mime_type }, signal);
-			signal?.throwIfAborted();
-			if (!info || info.mime_type !== image.mime_type || ![info.width, info.height].every(value => Number.isInteger(value) && value > 0 && value <= 4096)) throw new Error(`Image ${source.attachment_id} is not a valid ${format.toUpperCase()} image`);
-			inputs.push({ bytes: image.bytes, format, name: source.name, width: info.width, height: info.height });
-			placements.push({ place_with: 'apply_operations: add_picture', ...(image === source ? {} : { source_mime_type: source.mime_type }) });
-		}
-		const retained = assets.retainMany(inputs);
-		return { deck_id, assets: retained.map((asset, index) => ({ attachment_id: sources[index].attachment_id, comment_id: sources[index].comment_id, ...asset, ...placements[index] })), usage: assets.usage(),
-			next_action: 'Place each image where its request asks, with the call that its place_with names and its asset_id: the operation add_picture with fit contain or cover, or the tool add_asset, then the operation set_frame to size and move it. Then record the comment with update_review_comments.' };
 	});
 }
 register('best_practice_guide', 'Retrieve the English five-stage workflow, profile-specific guidance and strict creation schema of one profile; without profile_id the four profiles: consulting decisions, technical explanations, event talks and reports. The consulting catalog retains 48 patterns with honest native-template, composition-required or guidance-only status. Read this before planning; guidance does not verify truth.', { profile_id: authoringProfile.optional() }, true, async ({ profile_id }, signal) => profile_id ? withAssetHandleSchema(await client.bestPracticeGuide(profile_id, { signal })) : client.bestPracticeProfiles({ signal }));
@@ -2414,8 +2384,6 @@ register('create_guided_presentation', 'Create a NEW evidence-led presentation a
 });
 register('create_part', 'Preview a part without inserting it. Choose a preset from part_catalog by information relationship and use_when/avoid_when, not item count alone; relationships, boundaries and handoffs use diagram/custom, flow/swimlane or correlation/c4-container, not a list. Prefer apply_operations with add_part and PartSpec.layout for regenerable metadata. create_part plus add_elements is an explicit unmanaged choice, never a timeout fallback. Core validates bounds, numeric meaning and references. Deterministic design, not AI generation.', { id: z.string().min(1).max(40), spec: partSpec, theme: themeSchema.optional(), look: z.object({ surface: z.enum(['tint', 'outline', 'open', 'header']), radius: z.number().min(0).max(64).optional() }).strict().optional().describe('How the boxes of the part look. Give card.surface and card.radius of get_design to match a deck; add_part does so by itself.') }, true, async (input, signal) => client.createPart(input, { signal }));
 register('preview_interactive', 'Project a typed interactive part at a transient selection/filter/dimension/scale without changing any document or Undo history. Choose interactive/* presets from part_catalog. PPTX/PDF stores only the native editable initial_state view, not interactive HTML. No imported HTML, JavaScript, external URL, network or Office catalogue is executed.', { id: z.string().min(1).max(40), spec: partSpec, state: interactiveState.optional(), theme: themeSchema.optional() }, true, async (input, signal) => client.previewInteractive(input, { signal }));
-register('compile_interactive', 'Compile every permitted interaction state with the shared core for the AISlide HTML content-add-in runtime. Returns bounded typed views, not arbitrary JavaScript or imported HTML. Does not fetch a URL or change a document.', { id: z.string().min(1).max(40), spec: partSpec, theme: themeSchema.optional() }, true, async (input, signal) => client.compileInteractive(input, { signal }));
-register('powerpoint_addin_manifest', 'Create the AISlide-owned content add-in manifest for an explicitly supplied HTTPS runtime URL ending in /office.html. No installation, trust changes or network access. Not the Microsoft Copilot add-in.', { runtime_url: z.string().min(1).max(2048) }, true, async ({ runtime_url }, signal) => client.powerpointAddinManifest(runtime_url, { signal }));
 register('detach_part', 'Remove only one managed part metadata record, including stale records, in one revision and Undo. Native figures, manual edits, sources, bindings and original PPTX are retained. The group becomes ordinary geometry and is no longer regenerated by update_part. Use this explicit recovery before duplicating stale parts; no raw patch path or cached-scene replacement.', { ...mutationInput, expected_hash: expectedHash.optional(), slide_id: slideId, id: z.string().min(1).max(40) }, false, async ({ deck_id, expected_revision, expected_hash, slide_id, id }, signal) => {
 	const state = getDeck(deck_id);
 	await state.detachPart(slide_id, { id }, { signal, expectedRevision: expected_revision, expectedHash: expected_hash });
@@ -2545,11 +2513,6 @@ register('get_document', 'Read a deck as it is held: the whole document with its
 	const read = history ? state.recoveryEnvelope : slide_id === undefined ? state.view : { deck_id, ...documentPart(state, slide_id, id) };
 	return binary === 'omit' ? withoutBinary(read) : read;
 });
-register('open_pptx', 'Open one standard unencrypted Open XML PPTX. Current native XML is authoritative; embedded provenance is optional. Unknown parts are preserved and unsupported edits fail. Encrypted/protected OLE containers and legacy .ppt are rejected without removing protection.', { base64: archiveBase64 }, false, async ({ base64 }, signal, options) => {
-	assertDeckCapacity();
-	const id = randomUUID(); const opened = await client.openPresentation(id, base64, options); storeHandle(decks, id, opened.session);
-	return { deck_id: id, revision: 0, slides: opened.session.slideCount, format: opened.format, warnings: opened.warnings };
-});
 register('update_text', 'Set a text element without re-layout. The geometry stays fixed; renderWarnings names the text when it does not fit. Optional expected_revision protects against stale edits.', { deck_id: handle, slide_id: shortText, element_id: shortText, text: z.string().max(4000), expected_revision: z.number().int().min(0).optional() }, false, async ({ deck_id, slide_id, element_id, text, expected_revision }, signal) => {
 	const state = getDeck(deck_id);
 	const revision = state.revision;
@@ -2570,77 +2533,105 @@ async function restore(deck_id, step, signal) {
 }
 register('undo', 'Undo the previous complete transaction using core-verified inverse operations. Returns the revision and hash that the next edit starts from, and whether another undo or redo is possible.', { deck_id: handle }, false, async ({ deck_id }, signal) => restore(deck_id, 'undo', signal));
 register('redo', 'Reapply the last undone transaction; later edits invalidate redo history.', { deck_id: handle }, false, async ({ deck_id }, signal) => restore(deck_id, 'redo', signal));
-register('export_pptx', 'Save one native PPTX with its report, sources and parts inside; export_clean_copy leaves them out. Uses the operator-approved --output-dir and never overwrites an existing file: a filename that is taken is refused, choose another. A plain .pptx filename is required.', { deck_id: handle, filename: filenameSchema }, false, async ({ deck_id, filename }, signal) => {
-	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
-	filename = normalizePlainFilename(filename);
-	const { base64, warnings } = await getDeck(deck_id).exportPresentation({ signal });
-	if (signal.aborted) throw new Error('Operation cancelled');
-	const bytes = Buffer.from(base64, 'base64');
-	const destination = join(outputDirectory, filename);
-	const temporary = join(outputDirectory, `.aislide-${randomUUID()}.tmp`);
-	const cleanup_errors = await publishNewFile(temporary, destination, bytes, signal);
-	return { path: destination, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), ...(warnings?.length ? { warnings } : {}), ...(cleanup_errors.length ? { cleanup_errors } : {}) };
+// The endings of export_file that name a picture or a PDF, and the format of each.
+const staticFormats = { pdf: 'pdf', png: 'png', jpg: 'jpeg' };
+register('export_file', 'Save or export the deck as PowerPoint, PDF, image or template (保存, 書き出し): one new file in the operator-approved output directory; the ending of filename decides: .pptx, .potx, .thmx, .pdf, .png or .jpg. Never overwrites: a name that is taken is refused, choose another. finalize_presentation instead checks the deck and writes a manifest beside it. '
+	+ '.pptx: one native PPTX with its report, sources and parts inside; export_clean_copy leaves them out. '
+	+ '.potx, .thmx: a template or theme of the deck. A POTX has no report, but it keeps the sources, part definitions and guided input: make it from a clean copy to give it away. Never converts protected/signed/macro content. '
+	+ '.pdf, .png, .jpg: selected (options.page_indices, zero-based) or all pages, as one PDF of up to 32 pages or as an image of each; several images use name-page-NNN.ext in selection order. options belong to these three. All names are checked before the first is written; racing partial outputs are retained and reported, never deleted. Shared core only, no Office. PDF retains outlined appearance with a positioned searchable/selectable Unicode overlay and basic reading-order/table/alt-text tags; visible text is not editable. Not PDF/UA, WCAG or Office parity certification. 8192px/32MiB core caps and stricter 4MiB JSON bundle cap apply. Does not print.', { deck_id: handle, filename: exportFilename, options: staticOptions.optional() }, false, async ({ deck_id, filename, options }, signal) => {
+	filename = newFilename(filename);
+	const state = getDeck(deck_id);
+	const extension = filename.split('.').at(-1);
+	const format = staticFormats[extension];
+	if (!format) {
+		if (options) throw new Error('options belong to a .pdf, .png or .jpg file');
+		if (extension === 'pptx') {
+			const { base64, warnings } = await state.exportPresentation({ signal });
+			return { ...await publishBytes(filename, Buffer.from(base64, 'base64'), signal), ...(warnings?.length ? { warnings } : {}) };
+		}
+		const result = await state.exportTemplate(extension, { signal });
+		if (result.filename !== `template.${extension}`) throw new Error('Core returned an unexpected template format');
+		return publishBytes(filename, Buffer.from(result.base64, 'base64'), signal);
+	}
+	const result = await state.exportStatic({ ...options, format }, { signal });
+	const files = result.files.map(file => {
+		if (!file.filename.endsWith(`.${extension}`)) throw new Error('Core returned an unexpected static format');
+		return { ...file, filename: result.files.length === 1 ? filename : `${filename.slice(0, -extension.length - 1)}-page-${String(file.page_indices[0] + 1).padStart(3, '0')}.${extension}` };
+	});
+	if (new Set(files.map(file => file.filename)).size !== files.length) throw new Error('Duplicate static output names');
+	for (const { filename } of files) {
+		try { await lstat(join(outputDirectory, filename)); throw new Error(`${filename} already exists in the output directory; choose another filename`); }
+		catch (error) { if (error.code !== 'ENOENT') throw error; }
+	}
+	const published = [];
+	const cleanup_errors = [];
+	try {
+		for (const { base64, ...file } of files) {
+			const { cleanup_errors: left = [], path, sha256 } = await publishBytes(file.filename, Buffer.from(base64, 'base64'), signal);
+			cleanup_errors.push(...left);
+			published.push({ ...file, path, sha256 });
+		}
+	} catch (error) { throw new Error(`Static publication failed; public paths were not removed. Published: ${JSON.stringify(published.map(file => file.path))}. ${error.message}`); }
+	return { ...result, files: published, ...(cleanup_errors.length ? { cleanup_errors } : {}) };
 });
-register('export_powerpoint_interactive', 'Export a NEW PPTX with AISlide-owned content add-ins and native static fallback plus its manifest. Requires approved output directory, installation of this own add-in and reachable trusted HTTPS runtime on each recipient machine. Not Copilot add-in impersonation, not standalone embedded HTML. Does not install, trust certificates, fetch URLs or mutate the source document. Office playback needs separate verification.', {
-    deck_id: handle, filename: filenameSchema,
-    options: z.object({ runtime_url: z.string().min(1).max(2048), catalog: z.discriminatedUnion('kind', [
-        z.object({ kind: z.literal('file_system'), location: z.string().min(1).max(2048) }).strict(),
-    ]) }).strict(),
-}, false, async ({ deck_id, filename, options }, signal) => {
-    if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
-    filename = normalizePlainFilename(filename);
-    const result = await getDeck(deck_id).exportPowerpointInteractive(options, { signal });
-    const manifestName = `${filename.slice(0, -5)}.addin.xml`;
-    const bytes = Buffer.from(result.base64, 'base64');
-    const items = [
-        { filename, bytes }, { filename: manifestName, bytes: Buffer.from(result.manifest, 'utf8') },
-    ];
-    const receipt = { format: 'aislide.office-content', version: 1, addin_id: result.addin_id,
-        powerpoint_playback_verified: false, requires_addin_installation: true, runtime_url: options.runtime_url,
-        files: items.map(item => ({ filename: item.filename, bytes: item.bytes.length, sha256: createHash('sha256').update(item.bytes).digest('hex') })) };
-    items.push({ filename: `${filename.slice(0, -5)}.manifest.json`, bytes: Buffer.from(JSON.stringify(receipt, null, 2)) });
-    const publication = await publishNewBundle(outputDirectory, items, signal);
-    const { base64: _base64, manifest: _manifest, ...metadata } = result;
-    return { ...metadata, ...publication, sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length };
+// What each target of export_interactive takes, and how its bundle is made: the files beside the PPTX, and the head of the manifest.
+const interactiveTargets = {
+	powerpoint: {
+		needs: ['runtime_url', 'catalog'], may: [],
+		make: async (state, options, signal) => {
+			const { base64, manifest, ...metadata } = await state.exportPowerpointInteractive(options, { signal });
+			return { base64, metadata, beside: { '.addin.xml': Buffer.from(manifest, 'utf8') }, receipt: { format: 'aislide.office-content', version: 1, addin_id: metadata.addin_id,
+				powerpoint_playback_verified: false, requires_addin_installation: true, runtime_url: options.runtime_url } };
+		},
+	},
+	copilot: {
+		needs: ['acknowledged_experimental'], may: ['javascript_labs'],
+		make: async (state, options, signal) => {
+			const { base64, ...metadata } = await state.exportCopilotInteractive(options, { signal });
+			return { base64, metadata, beside: {}, receipt: { format: 'aislide.experimental-copilot-content', version: 1, ...metadata } };
+		},
+	},
+};
+register('export_interactive', 'Save a NEW PPTX whose interactive parts work in the slide show (HTML content), with a native static fallback, and its manifest beside it, in the approved output directory. All permitted states of the parts are written into it. '
+	+ 'target "powerpoint" takes runtime_url (HTTPS, ending in /office.html) and catalog: AISlide-owned content add-ins with their add-in manifest (.addin.xml). Requires installation of this own add-in and a reachable trusted HTTPS runtime on each recipient machine. Not Copilot add-in impersonation, not standalone embedded HTML. Does not install, trust certificates or fetch URLs. Office playback needs separate verification. '
+	+ 'target "copilot" takes acknowledged_experimental:true and optionally javascript_labs. EXPERIMENTAL: generated AISlide HTML as a JSON-string contentBlockHtml using the observed Microsoft fa000000210 / sdxcatalog / en-US reference. This unpublished authoring contract may be rejected or change; no verified Copilot playback, Microsoft approval, license bypass or imported HTML execution. Includes native/PNG static fallbacks. '
+	+ 'Never overwrites a file and never changes the deck or the trust settings.', {
+	deck_id: handle, filename: filenameSchema, target: z.enum(Object.keys(interactiveTargets)),
+	runtime_url: z.string().min(1).max(2048).optional().describe('Target powerpoint'),
+	catalog: z.discriminatedUnion('kind', [z.object({ kind: z.literal('file_system'), location: z.string().min(1).max(2048) }).strict()]).optional().describe('Target powerpoint'),
+	acknowledged_experimental: z.literal(true).optional().describe('Target copilot'),
+	javascript_labs: z.array(z.object({ slide_id: z.string().min(1).max(80), element_id: z.string().min(1).max(40),
+		kind: z.enum(['simulator', 'network', 'priority', 'playback', 'comparison', 'quiz', 'explorer', 'canvas']) }).strict()).max(8).optional()
+		.describe('Target copilot. Explicit trusted built-in JavaScript experiments only; runtime calculations/drag/animation. Their static fallback is explanatory, not an identical live UI. No arbitrary scripts or URLs.'),
+}, false, async ({ deck_id, filename, target, ...options }, signal) => {
+	const { needs, may, make } = interactiveTargets[target];
+	const missing = needs.filter(name => options[name] === undefined);
+	const foreign = Object.keys(options).filter(name => options[name] !== undefined && ![...needs, ...may].includes(name));
+	if (missing.length || foreign.length) throw new Error([...(missing.length ? [`target "${target}" needs ${missing.join(' and ')}`] : []), ...(foreign.length ? [`${foreign.join(' and ')} ${foreign.length === 1 ? 'belongs' : 'belong'} to the other target`] : [])].join('; '));
+	filename = newFilename(filename);
+	const { base64, metadata, beside, receipt } = await make(getDeck(deck_id), options, signal);
+	const stem = filename.slice(0, -'.pptx'.length);
+	const items = [{ filename, bytes: Buffer.from(base64, 'base64') }, ...Object.entries(beside).map(([ending, bytes]) => ({ filename: `${stem}${ending}`, bytes }))];
+	const files = items.map(({ filename, bytes }) => ({ filename, bytes: bytes.length, sha256: sha256(bytes) }));
+	items.push({ filename: `${stem}.manifest.json`, bytes: Buffer.from(JSON.stringify({ ...receipt, files }, null, 2)) });
+	const publication = await publishNewBundle(outputDirectory, items, signal);
+	return { ...metadata, ...publication, bytes: files[0].bytes, sha256: files[0].sha256 };
 });
 register('close_deck', `Release the in-memory deck and its undo history; this frees one of the ${MAX_OPEN_DECKS} open-deck slots. Export unsaved work first. Saved files remain unchanged.`, { deck_id: handle }, false, async ({ deck_id }) => {
 	getDeck(deck_id);
 	releaseDeck(deck_id);
 	return { closed: deck_id };
 });
-register('export_copilot_interactive', 'EXPERIMENTAL: export generated AISlide HTML as a JSON-string contentBlockHtml using the observed Microsoft fa000000210 / sdxcatalog / en-US reference. This unpublished authoring contract may be rejected or change; no verified Copilot playback, Microsoft approval, license bypass or imported HTML execution. Requires explicit acknowledged_experimental=true, a new filename and approved output directory. Does not install an add-in or change trust. Keeps the editable source unchanged and includes native/PNG static fallbacks.', {
-    deck_id: handle, filename: filenameSchema, acknowledged_experimental: z.literal(true),
-    javascript_labs: z.array(z.object({ slide_id: z.string().min(1).max(80), element_id: z.string().min(1).max(40),
-        kind: z.enum(['simulator','network','priority','playback','comparison','quiz','explorer','canvas']) }).strict()).max(8).optional()
-        .describe('Explicit trusted built-in JavaScript experiments only; runtime calculations/drag/animation. Their static fallback is explanatory, not an identical live UI. No arbitrary scripts or URLs.'),
-}, false, async ({ deck_id, filename, acknowledged_experimental, javascript_labs }, signal) => {
-    if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
-    filename = normalizePlainFilename(filename);
-    const result = await getDeck(deck_id).exportCopilotInteractive({ acknowledged_experimental, ...(javascript_labs ? { javascript_labs } : {}) }, { signal });
-    const bytes = Buffer.from(result.base64, 'base64');
-    const { base64: _base64, ...metadata } = result;
-    const receipt = { format: 'aislide.experimental-copilot-content', version: 1, ...metadata,
-        files: [{ filename, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }] };
-    const publication = await publishNewBundle(outputDirectory, [
-        { filename, bytes },
-        { filename: `${filename.slice(0, -5)}.manifest.json`, bytes: Buffer.from(JSON.stringify(receipt, null, 2)) },
-    ], signal);
-    return { ...metadata, ...publication, bytes: bytes.length, sha256: receipt.files[0].sha256 };
-});
 
 register('ingest_source', 'Read a caller-provided CSV, JSON, XLSX, UTF-8 text/Markdown, PDF or PNG/JPEG evidence file. Keeps hashes and cell/page locators. Optional image OCR uses installed Windows languages locally; results require review. Never fetches URLs, evaluates formulas or executes content.', {
 	name: z.string().min(1).max(200), format: z.enum(['csv', 'json', 'xlsx', 'markdown', 'text', 'pdf', 'png', 'jpeg']), base64: z.string().max(2_796_204), ocr: z.boolean().default(false), ocr_language: z.string().max(35).optional(),
 	attribution: z.object({ citation: z.string().max(1000), url: z.string().max(2048), license: z.string().max(500), derived_from_sha256: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(), transformation: z.string().max(2000).default('') }).strict().optional(),
 }, false, async (input, signal) => {
-	if (sources.size + reservedSlots.get(sources) >= MAX_SOURCES) throw new Error(`At most ${MAX_SOURCES} sources per session; get_deck_summary lists them and close_source releases one`);
+	if (sources.size + reservedSlots.get(sources) >= MAX_SOURCES) throw new Error(`At most ${MAX_SOURCES} sources per session; get_deck_summary lists them and close_asset releases one`);
 	reserveSlot(sources);
 	const source = await client.ingest(input, { signal });
 	const source_id = randomUUID(); storeHandle(sources, source_id, source);
 	return { source_id, source };
-});
-register('close_source', 'Release an ingested source handle. Sources already attached to documents remain available in those documents.', { source_id: handle }, false, async ({ source_id }) => {
-	if (!sources.delete(source_id)) throw new Error('Unknown source handle; get_deck_summary lists the ingested sources');
-	return { closed: source_id };
 });
 const mappingSchema = z.object({ title: shortText, period: z.string().max(80), table_index: z.number().int().min(0).max(7), category_column: z.number().int().min(0).max(31), value_columns: z.array(z.number().int().min(0).max(31)).min(1).max(6), row_start: z.number().int().min(0).max(999), row_count: z.number().int().min(1).max(32), chart_kind: chartKinds }).strict();
 register('compile_data_report', 'Create a report of twelve slides, or more where the rows need the room, from explicitly selected source cells. Numeric parsing is strict; no missing-value imputation or model request. Includes native charts, tables, a process diagram and source bindings.', { source_id: handle, mapping: mappingSchema, plan_id: planArgument }, false, async ({ source_id, mapping, plan_id }, signal) => {
@@ -2670,15 +2661,15 @@ const authoringWorkflow = [
 	`Decide about photos before the outline. Preset: the usual case for a general subject, {"asset_id":"photo:meeting","alt":""} as image of a section; preset_photos describes all. Do not ask, but tell the user at the end which photos the deck has, and that they are from Wikimedia Commons. Own: ${ownPictures} Take one where the user gave it, or ask for one where the deck is about a real place, product, site or person, for which a general photo would be mistaken; without one take a preset or none. Before you make or get one, say how you make it, or name its source and license, and wait for the consent. None: the user wants none, or nothing fits. Put a photo on the cover and at most a few dividers or the closing slide, no photo twice, none on a content slide for decoration, and never one as evidence: no title, caption, note or alternative text calls a preset photo the office, the customer or the site of the user. With arrangement full choose one whose calm side is the left. To exchange one later, send the report with its deck_id and the changed image to compile_report: only that slide is made anew. A deck with set_references refuses that, so settle the photos before.`,
 	'For a new deck from an outline, start with compile_report and a design_preset: one section per slide, its message as the title, and the layout its content has. Every slide then keeps the decorations, spacing, type scale and colors of one design, which texts and rectangles placed one by one do not get. Refine the slides that need more with apply_operations: a managed part for a relation, a native chart or table for values, an approved picture, notes and alternative text. Write each title as the statement the slide proves, keep figures with their unit, period and source, and give a relation, a comparison or a number the room before a list of sentences. To change its outline later, change yours, or the report with its ids that get_document returns, and send it whole to compile_report with the deck_id.',
 	visualSelectionInstruction,
-	'For new content, consider one primary visual before a bullet-only layout: architecture graphs with boundaries and labeled edges for system connections; concept maps for supported relations; flows/swimlanes for handoffs; timelines for real time/phase information; native charts for verified values with units, periods and denominators; comparisons/tables for shared criteria; approved source figures with callouts for evidence. Meaningful icons support recognition without requiring an icon-led style. Discover part_catalog, supported recipes and graph tools for that relation; give suitable icons by name, such as {"name":"shield-check"} (lucide_icons finds names; lucide_icon_assets prepares handles): one icon per concept, the same icon for it through the deck, and none where the label is a number or a date. Prefer editable native objects for original diagrams and charts, retaining required source images. A request for more icons or a visual style does not replace a relationship diagram: when content relates, bounds or hands off named things, use diagram/custom (search part_catalog; add_part with data.kind "diagram", or add_graph), flow/swimlane or correlation/c4-container instead of a list; an explicit no-diagram request still wins.',
+	'For new content, consider one primary visual before a bullet-only layout: architecture graphs with boundaries and labeled edges for system connections; concept maps for supported relations; flows/swimlanes for handoffs; timelines for real time/phase information; native charts for verified values with units, periods and denominators; comparisons/tables for shared criteria; approved source figures with callouts for evidence. Meaningful icons support recognition without requiring an icon-led style. Discover part_catalog, supported recipes and graph tools for that relation; give suitable icons by name, such as {"name":"shield-check"} (find_icons finds names, also of Azure, AWS and GCP icons): one icon per concept, the same icon for it through the deck, and none where the label is a number or a date. Prefer editable native objects for original diagrams and charts, retaining required source images. A request for more icons or a visual style does not replace a relationship diagram: when content relates, bounds or hands off named things, use diagram/custom (search part_catalog; add_part with data.kind "diagram", or add_graph), flow/swimlane or correlation/c4-container instead of a list; an explicit no-diagram request still wins.',
 	'Apply visual preferences only within the authorized scope and approved ledger. text-only or no visuals requests suppress the visual-first preference. No diagrams excludes diagrams, not an otherwise permitted chart; No icons excludes only icons. Honor page-specific exclusions without a new tool toggle. A cover, quotation, short decision or no suitable visual can remain text-led. Preserve original facts and templates; do not invent values, links or assets, redesign untouched slides or rasterize native charts merely for polish. Review deck-wide repetition when relationships differ, while retaining consistent roles and intentional repeated comparisons. There is no fixed quota for figures or variety; record a concise visual choice or text-only reason in the same ledger. These notes are not new API fields.',
 	'Serialize core-backed AISlide calls per deck, including previews and read-only inspections; calls targeting the same deck wait in FIFO order up to the server busy timeout (default 30s). A call does not wait for work on another deck. ' + (coreConcurrencyLimit > 1 ? `The core runs up to ${coreConcurrencyLimit} requests at a time (--core-concurrency), so independent calls can be sent together in one turn: calls for different decks, catalog and guide lookups, and validations of separate inputs. Requests beyond that number, and requests that run alone (a model or network call, a payload above 16 MiB), take turns in arrival order under the same timeout.` : 'The core runs one request at a time (--core-concurrency 1), so core requests from different decks take turns in arrival order under the same timeout.') + ' There is no automatic retry or revision rebase: concurrent mutations with the same expected_revision reject with Revision conflict once queued work finishes. Plan final content, notes and metadata together, then execute bounded typed batches without returning to the model for each target. Stop on a conflict or unexpected failure; inspect current state before replanning.',
 	'A compile_report section says what its slide is about: items with a label, a short detail and an icon for things side by side (columns), steps (process), dated events (timeline) and next steps (closing); a chart or table with its highlight; a diagram as part or graph; a picture by asset_id, on a cover or divider also a preset photo; dividers (section), from whose titles the agenda is made. body is then one sentence below them. Constraint errors name the input path and actual count. Correct only that field, retaining the intended slide count and facts. Do not respond to a repeated validation failure by shortening and resending the entire deck.',
 	'For freeform, exact recreation or high-volume authoring, use create_presentation and apply_operations with complete add_elements at their final frames. Each atomic batch accepts 1..128 typed operations; successful changed batches create one Undo entry, while no-ops create none. Supply expected_revision and expected_hash from the last successful compact mutation response or get_deck_summary. Its operation set_frame changes geometry only; set_text_style, set_surface and set_effects are partial updates that retain unspecified properties. apply_format copies a complete compatible style and can unify mixed run formatting; kind:"filled" changes only surface/effects and preserves rich text. Do not delete/re-add a shape to change its appearance. Do not force a preview_slide_revision candidate for every frame change. Finish with preview_presentation and preflight_presentation.',
-	'Register local files once with register_asset using an operator-approved asset root. Pass asset_id instead of base64 to image/archive/source/font tools, batch add_picture, and GraphNode.icon or GraphGroup.icon. PNG/JPEG registration returns validated pixel width/height. Set add_picture fit="contain" to keep the whole cropped image inside a frame, or fit="cover" for centered additional cropping; omitted fit keeps legacy stretch. Prepared graph icons and catalog icon assets return reusable IDs. get_deck_summary without deck_id recovers IDs; close_asset releases unused bytes. Original files are never overwritten and imported content is never executed or fetched.',
+	'Register local files once with register_assets using an operator-approved asset root; a client without one sends base64 with mime_type there. Pass asset_id instead of base64 to image/source/font tools, batch add_picture, and GraphNode.icon or GraphGroup.icon, where an SVG is drawn; open_presentation and inspect_file take nothing else. PNG/JPEG registration returns validated pixel width/height. Set add_picture fit="contain" to keep the whole cropped image inside a frame, or fit="cover" for centered additional cropping; omitted fit keeps legacy stretch. add_picture also takes an icon by name in the place of asset_id. get_deck_summary without deck_id recovers IDs; close_asset releases unused bytes. Original files are never overwritten and imported content is never executed or fetched.',
 	'Compact preview_presentation defaults to a 640px JPEG contact sheet and first eight pages. detail defaults to summary in every tool profile; page_scope reports unselected pages; explicitly select later pages before claiming review of the whole deck. The answer brings the preflight of its pages in short: errors and warnings by page, and design_advice (options.preflight=false leaves it out). include_images=false still renders; metadata-only reads use get_deck_summary. Catalogs accept query/offset/limit and part_catalog(preset_id) returns one example. detail=full on these tools restores full detail; get_document without a slide_id remains an explicit large plaintext read, not the routine progress path.',
 	'When parts or graphs need later regeneration, prefer apply_operations with add_part/add_graph and explicit layouts: the batch retains both native elements and managed metadata in one transaction. Use create_part/create_graph plus add_elements ONLY as an explicit unmanaged choice; never automatically fall back to ordinary groups after a timeout or rejection. Editing a managed child then update_part/update_graph in the same batch rejects the stale render hash atomically.',
-	'Choose the information relationship before the layout: peers, ordered stages, comparisons, definitions or grouped categories. For peers, prefer list/rows (2-8 heading/detail rows), list-horizontal/columns (2-4 open columns), or list-enumeration/grid (2-8 unordered topics). Read recommended, use_when and avoid_when in part_catalog. Steps, ranks and comparisons should use their matching diagrams rather than a list selected only by item count. When an icon-led technical briefing style is explicitly chosen, use list-horizontal/icon-cards, list/icon-rows, before-after/shift, flow/cards or list/agenda: they render at the PartSpec.layout frame with text up to the body size of the slide, fit card heights to content and reject overflow. Their icon fields take icons by name; an icon object that lucide_icon_assets returned is passed unchanged.',
+	'Choose the information relationship before the layout: peers, ordered stages, comparisons, definitions or grouped categories. For peers, prefer list/rows (2-8 heading/detail rows), list-horizontal/columns (2-4 open columns), or list-enumeration/grid (2-8 unordered topics). Read recommended, use_when and avoid_when in part_catalog. Steps, ranks and comparisons should use their matching diagrams rather than a list selected only by item count. When an icon-led technical briefing style is explicitly chosen, use list-horizontal/icon-cards, list/icon-rows, before-after/shift, flow/cards or list/agenda: they render at the PartSpec.layout frame with text up to the body size of the slide, fit card heights to content and reject overflow. Their icon fields take icons by name.',
 	'For non-card expressions, use flow/open-steps (2-5 ordered stages on a common axis), vertical-flow/rail (2-5 stages with aligned explanations), flow/roadmap (2-4 categorical phases, never a time-proportional axis), list-horizontal/icon-columns (2-4 peers), fact-columns (2-6 verbatim headline facts preserving units and denominators), or image-columns (2-4 approved images kept in full). Do not turn unrelated facts into a causal flow. Review repeated card compositions when relationships differ, but retain intentional comparative consistency. Do not change values, omit qualifiers or force arbitrary visual variety.',
 	'Use aligned typography and whitespace before enclosing every item. Do not assign a different accent color to every item by position; color should encode an explicit category, state or selected emphasis. Do not stack a background, outline, accent rail, icon disc and number by default. Keep the visual language consistent across the deck and change composition when the information relationship changes; do not randomize layouts or rotate decorations merely for variety. Legacy preset IDs keep their existing rendering and remain explicit choices; existing slides are never migrated automatically.',
 	'Set the theme before you add icons: an icon by name keeps the color it was drawn in. Managed parts and graphs go along with a theme that is applied afterward and stay current; one that was edited by hand is stale and keeps its fixed colors. Use set_accessibility after its target exists, including as a later operation in the same apply_operations batch. Batch update_notes (8000 Unicode scalars), set_table_headers and set_accessibility across slides in one Undo; metadata is not nested in PartSpec/GraphSpec. A batch with accessibility, part or graph operations has at least 65 seconds, more for a large document and for each further one, with a finite cap of 300 seconds and opt-in MCP progress. Do not blindly retry mutations. All three venn variants support PartSpec.layout.show_title=false; this does not remove clipping guards from other presets.',
@@ -2697,8 +2688,8 @@ const authoringWorkflow = [
 	'Keep card text at least 8 slide pixels from the container edges and clear of rounded corners. Give a box a pale fill or a thin even frame, or none at all, as card of get_design says for this deck; do not mark it with a strong line along one edge. Reserve separate regions for connector labels, numbered badges and node descriptions instead of shrinking every font. CONTAINER_CORNER_OVERFLOW and CONTAINER_PADDING infer containers and require preview review. CONNECTOR_BADGE_OVERLAP is info for a compact opaque numbered ellipse over a center-crossing line, not a visual approval; retain real label-interference warnings. For an existing native slide, propose guarded edits and inspect before/after previews instead of silently moving objects or suppressing all overlap findings.',
 	'When a correction needs before/after review before mutation, use preview_slide_revision with deck_id, expected_revision, expected_hash, slide_id and typed edits. Inspect before/after images, affected_ids, stale_part_ids and source_bindings_stale. No changes have been applied yet.',
 	'Apply only the agreed candidate using apply_slide_revision with the candidate_id and exact base revision/hash. Candidates expire after ten minutes, deck closure or any revision change; at most sixteen are retained. Undo reverses one applied batch. Native preservation may reject unsupported edits.',
-	'With review mode on (--review-mode on), open_review gives the user a local page that shows each slide as rendered, where they comment on an element, a point, a whole slide or the whole deck. Read the comments with list_review_comments when the user asks, or with wait_for_review when they will press Send to AI there; apply them with the tools above, look at the result, and record each with update_review_comments. A first request can carry images that the user attached: follow one as a reference, or register it with register_review_attachments and place it, as the request says. The page shows the new revision and your notes, and the user resolves or reopens each comment. Once they want no more changes, they press Finish review: wait_for_review returns finished, and you stop waiting; comments that finished.unsent_resolved names were resolved before their request reached you, and you ask the user about them.',
-	'Review again, then finalize_presentation with deck_id, exact expected_revision/expected_hash and a new plain name under the operator-approved output directory. It always exports the complete PPTX and manifest. Optional PDF/previews cover selected pages only (at most eight, by default the first), and the preflight every page unless page_indices names some; its page_scope counts the pages actually rendered or preflighted (drawn: only those rendered), 0 when none of the three ran, so a PPTX-only delivery is not a page review; notes and source_report require explicit opt-in because they may contain sensitive plaintext. The PPTX itself retains notes and may include source data. Individual export_pptx/export_static remain available.',
+	'With review mode on (--review-mode on), open_review gives the user a local page that shows each slide as rendered, where they comment on an element, a point, a whole slide or the whole deck. Read the comments with list_review_comments when the user asks, or with wait_for_review when they will press Send to AI there; apply them with the tools above, look at the result, and record each with update_review_comments. A first request can carry images that the user attached: follow one as a reference, or register it with register_assets ({deck_id,review_attachment}) and place it, as the request says. The page shows the new revision and your notes, and the user resolves or reopens each comment. Once they want no more changes, they press Finish review: wait_for_review returns finished, and you stop waiting; comments that finished.unsent_resolved names were resolved before their request reached you, and you ask the user about them.',
+	'Review again, then finalize_presentation with deck_id, exact expected_revision/expected_hash and a new plain name under the operator-approved output directory. It always exports the complete PPTX and manifest. Optional PDF/previews cover selected pages only (at most eight, by default the first), and the preflight every page unless page_indices names some; its page_scope counts the pages actually rendered or preflighted (drawn: only those rendered), 0 when none of the three ran, so a PPTX-only delivery is not a page review; notes and source_report require explicit opt-in because they may contain sensitive plaintext. The PPTX itself retains notes and may include source data. export_file saves a single PPTX, PDF, image or template.',
 	'Finalization stages all files and publishes the manifest last without overwriting existing files. Verify requested picture IDs, images and notes in the actual output; disclose substitutions and unmet requirements, including replacing an image with a reconstructed diagram. Return paths, sizes, SHA-256 hashes and check scopes. Partial failures retain published files; do not blindly retry the same name. Complete means output generation, not a visual or factual approval; Office parity remains unverified.',
 	'Optional response _meta.aislide_timing reports handler_elapsed_ms, core_calls and summed core_roundtrip_ms without content. Requests of one call that ran side by side each count in full, so the sum can exceed handler_elapsed_ms. Core round trips include serialization, process startup, execution and response parsing, including failed attempts; they are not pure compute time. Handler timing begins after SDK input validation and excludes model/service wait. handler_elapsed_ms also includes the time a call waited for its deck or for the core in the FIFO queues; core_roundtrip_ms does not. Log these alongside host model-turn intervals; do not attribute all non-tool time to inference or claim a duration speedup from call-count reduction alone.',
 	'No automatic persistence, restart recovery, source freshness verification or background model generation is provided by this workflow.',
@@ -2712,7 +2703,7 @@ const proposalWorkflow = [
 	'Call propose_presentation and show the user the result in their language: the recommended outline and why, how the other outlines differ, for every slide the primary visual with its alternatives and the candidates held back with the reason, the information each slide needs, and what is still missing. Ask the questions marked for the user. Answer the questions marked for the author yourself when the instruction tells, and ask the user when it does not. Say with them which picture opens the deck: a preset photo that fits (preset_photos), an own one or none. The question and section of a slide are templates: rewrite them for the content.',
 	'Revise with the user. To add, remove, split or reorder points, to set the order the user gave (keep_order), to drop visuals the user does not want (exclusions) or to change the length, change the brief and call propose_presentation again. A point whose items no visual holds on one slide comes with split, the number of slides it needs: offer to divide it into that many points or to reduce its items, because accept_proposal refuses it undivided unless the user chooses "text" or a visual that holds them. With keep_order, a slide the outline adds may name in overlaps_point a point elsewhere that covers the same ground: ask the user whether to keep both.',
 	'When the user has chosen, call accept_proposal with the outline they chose, the slides whose visual they changed and the slides they removed. Set confirmed_by_user to true only after the user chose or approved; the server cannot verify who confirmed. A request to decide for them ("you choose") is their approval of the recommended outline: say which outline and visuals you took. A visual that the brief rules out for its slide is refused with the reason and what to change: tell the user and choose again with them.',
-	'Build from the plan. Keep its slide IDs. inputs holds a synthetic example per part preset that shows the shape only: replace every label, value and image with the real content. Pass plan_id to the tool that creates the deck; while proposal mode is on, create_presentation, create_guided_presentation, compile_report, generate_report, compile_data_report and import_template refuse to start a deck without it. The server checks that the plan exists, not that the deck follows it: following the plan is your part. Opening and editing an existing deck needs no plan.',
+	'Build from the plan. Keep its slide IDs. inputs holds a synthetic example per part preset that shows the shape only: replace every label, value and image with the real content. Pass plan_id to the tool that creates the deck; while proposal mode is on, create_presentation, create_guided_presentation, compile_report, generate_report, compile_data_report and open_presentation with a template refuse to start a deck without it. The server checks that the plan exists, not that the deck follows it: following the plan is your part. Opening and editing an existing deck needs no plan.',
 	'For the guided path, pass plan_id to validate_guided_presentation and read plan_alignment: slides the plan has and the input lacks, slides the plan does not have, a repeated slide ID, a different visual, profile or language, and a changed order. A difference is a question to settle with the user, not an error. Guided creation has no text-only page: leave the planned text-led pages out of the input, where plan_alignment lists them in added_after_creation, and add them after creation. Then create from the input_id of the validation.',
 	'Review the built deck with the user. With review mode on (--review-mode on), call open_review and give the user the URL: they look at every slide there and comment on elements, points, whole slides or the whole deck, and press Finish review once they want no more changes. Apply the comments as list_review_comments and update_review_comments describe, and keep the slide IDs of the plan while you do. Without review mode, show the slides with preview_presentation and ask.',
 	'Keep every open item of the plan visible as an assumption or an unknown until the user confirms it. Never invent a fact, a number or a source; leave an unknown number as xx.',

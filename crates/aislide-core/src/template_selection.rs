@@ -344,7 +344,7 @@ pub(super) fn select_with_report(bytes: Vec<u8>, options: &TemplateImportOptions
         if !requested_layouts.is_empty() { requested_layouts.contains(&layout.id) }
         else { requested_masters.is_empty() || requested_masters.contains(&layout.master_id) }
     }).map(|layout| layout.id.clone()).collect();
-    if layouts.is_empty() || layouts.len() > 32 { return Err(Error::Limit("template import requires 1-32 selected layouts; run inspect_template and select layout_ids/layout_names or a smaller master".into())); }
+    if layouts.is_empty() || layouts.len() > 32 { return Err(Error::Limit("template import requires 1-32 selected layouts; run inspect_file and select layout_ids/layout_names or a smaller master".into())); }
     if !requested_masters.is_empty() && topology.layouts.iter().filter(|layout| layouts.contains(&layout.id)).any(|layout| !requested_masters.contains(&layout.master_id)) { return Err(Error::Invalid("selected layout is outside the selected masters".into())); }
     let mut masters: BTreeSet<_> = topology.layouts.iter().filter(|layout| layouts.contains(&layout.id)).map(|layout| layout.master_id.clone()).collect();
     masters.extend(requested_masters);

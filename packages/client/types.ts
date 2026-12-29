@@ -268,7 +268,6 @@ export type FontStyle = 'regular' | 'bold' | 'italic' | 'bold_italic'
 export type FontPermission = 'installable' | 'editable' | 'preview_print' | 'restricted' | 'bitmap_only' | 'unknown'
 export type EmbeddedFont = { family: string; style: FontStyle; base64: string; license_acknowledged: boolean }
 export type FontInfo = { family: string; style: FontStyle; fs_type: number | null; permission: FontPermission; no_subsetting: boolean; byte_length: number; sha256: string; format: 'ttf' | 'otf'; usable: boolean; license_verified: false; copyright: string | null; license_description: string | null; license_url: string | null }
-export type FontInspection = { fonts: FontInfo[]; office_verified: false }
 export type NativeFontInspection = { fonts: { family: string; style: FontStyle; sha256: string | null; byte_length: number; info: FontInfo | null; status: string }[]; office_verified: false }
 export type EmbedFontInput = { base64: string; license_acknowledged: boolean }
 export type Deck = { version: 1; title: string; width: number; height: number; slides: Slide[]; design?: Design | null; auxiliary_design?: AuxiliaryDesign | null; embedded_fonts?: EmbeddedFont[] }

@@ -1,6 +1,6 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
@@ -8,11 +8,14 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { answerFor, removedTools, tableForDocs } from './removed-tools.mjs';
+import { register } from './testing/edits.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 // What only the caller knows, in a form that every schema takes.
-const known = { deck_id: randomUUID(), expected_revision: 0, expected_hash: 'a'.repeat(64), document_json: '{}', asset_id: randomUUID(), text: 'a slide' };
+const known = { deck_id: randomUUID(), expected_revision: 0, expected_hash: 'a'.repeat(64), document_json: '{}', asset_id: randomUUID(), source_id: randomUUID(), attachment_ids: ['a0123456789abcdef'], assets: [{ path: 'logo.png' }], text: 'a slide' };
 const removed = Object.keys(removedTools);
+
+const exampleSvg = removedTools.create_asset.example.assets[0].base64;
 
 async function server(run, args = []) {
   const client = new Client({ name: 'removed-tools', version: '1.0.0' });
@@ -34,6 +37,8 @@ test('a removed name is no tool, and its example is a call that the server takes
       assert.ok(!tools.has(name), `${name} is a tool`);
       assert.ok(tools.has(tool), `${name}: ${tool} is no tool`);
       const input = { ...Object.fromEntries(given.map(field => [field, known[field]])), ...example };
+      if (name === 'edit_image') input.assets = [{ asset_id: known.asset_id, params: { grayscale: true } }];
+      if (name === 'register_review_attachments') input.assets = [{ deck_id: known.deck_id, review_attachment: known.attachment_ids[0] }];
       const { valid, errorMessage } = validators.getValidator(tools.get(tool))(input);
       assert.ok(valid, `${name}: ${errorMessage}`);
       if (tool === 'apply_operations') assert.deepEqual(only, [...new Set(example.operations.map(({ op }) => op))], name);
@@ -101,12 +106,12 @@ test('the examples do their work in the core, and the answers of an old name cha
     ({ revision, hash } = await call('apply_operations', { deck_id, expected_revision: at, expected_hash: read, operations }));
 
     // The reads and checks, each with what its former tool answered.
-    await call('export_pptx', { deck_id, filename: 'examples.pptx' });
-    const { asset_id } = await call('register_asset', { path: 'examples.pptx' });
-    const now = (name, more = {}) => {
+    await call('export_file', { deck_id, filename: 'examples.pptx' });
+    const { asset_id } = await register(call, { path: 'examples.pptx' });
+    const now = (name, more = {}, instead = {}) => {
       const { tool, given, example } = removedTools[name];
       const values = { ...known, deck_id, expected_revision: revision, asset_id, ...more };
-      return call(tool, { ...Object.fromEntries(given.map(field => [field, values[field]])), ...example });
+      return call(tool, { ...Object.fromEntries(given.map(field => [field, values[field]])), ...example, ...instead });
     };
     for (const name of ['transform_graph', 'format_text_element', 'replace_element_text', 'set_table_cell_text']) ({ revision, hash } = await now(name));
     const { slide, parts } = await call('get_document', { deck_id, slide_id: 's2' });
@@ -159,6 +164,46 @@ test('the examples do their work in the core, and the answers of an old name cha
     const proof = await now('import_proofing_dictionary');
     assert.deepEqual([proof.sample_dictionary, proof.issues.map(({ word }) => word)], [false, ['a']]);
     assert.equal((await now('set_layout_patterns')).total, 61);
+    // Files in and out, and icons.
+    const opened = await now('open_pptx');
+    assert.deepEqual([opened.format, opened.slides], ['pptx', 10]);
+    await call('close_deck', { deck_id: opened.deck_id });
+    assert.deepEqual(Object.keys(await now('inspect_master_source')), ['asset_id', 'format', 'masters']);
+    assert.deepEqual((await now('inspect_pptx_fonts')).fonts.fonts, []);
+    assert.deepEqual((await now('list_fonts')).embedded_fonts, []);
+    assert.ok((await now('export_pptx')).path.endsWith('deck.pptx'));
+    assert.equal((await call('get_deck_summary', { deck_id })).last_export.revision, revision);
+    await now('export_template');
+    const template = await register(call, { path: 'deck.potx' });
+    assert.ok((await now('inspect_template', { asset_id: template.asset_id })).template.layouts.length);
+    const started = await now('import_template', { asset_id: template.asset_id });
+    assert.deepEqual([started.format, started.revision, started.template_effects.removed], ['potx', 0, { transitions: 0, animations: 0 }]);
+    await call('close_deck', { deck_id: started.deck_id });
+    const { files: [pdf] } = await now('export_static');
+    assert.deepEqual([pdf.filename, pdf.page_indices, (await readFile(pdf.path)).subarray(0, 5).toString()], ['deck.pdf', [0], '%PDF-']);
+    await writeFile(join(folder, 'logo.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64'));
+    const { assets: [logo] } = await now('register_asset');
+    assert.deepEqual([logo.name, logo.width, logo.height], ['logo.png', 1, 1]);
+    const { assets: [gray] } = await now('edit_image', { assets: [{ asset_id: logo.asset_id, params: { grayscale: true } }] });
+    assert.deepEqual([gray.source_asset_id, gray.width], [logo.asset_id, 1]);
+    const { assets: [vector] } = await now('create_asset');
+    assert.deepEqual([vector.format, vector.width, vector.height], ['svg', 640, 640]);
+    assert.equal((await now('create_graph_icon')).assets[0].asset_id, vector.asset_id);
+    ({ revision, hash } = await call('add_asset', { deck_id, expected_revision: revision, slide_id: 's2', id: 'vector', asset_id: vector.asset_id, alt: 'A square', size: 64 }));
+    await apply(example('lucide_icon_assets'));
+    await apply([{ op: 'add_part', slide_id: 's2', id: 'marked', spec: { version: 1, preset: 'list/icon-rows', title: 'Marked', data: { kind: 'icon_rows', rows: [{ label: 'Own', icon: { asset_id: vector.asset_id } }, { label: 'Named', icon: { name: 'ShieldCheck' } }] } } }]);
+    const pictures = new Map((await call('get_document', { deck_id, slide_id: 's2' })).slide.elements.filter(({ type }) => type === 'picture').map(picture => [picture.id, picture]));
+    assert.equal(Buffer.from(pictures.get('vector').svg, 'base64').toString(), Buffer.from(exampleSvg, 'base64').toString());
+    assert.deepEqual([pictures.get('mark').mime_type, pictures.get('mark').alt], ['image/png', 'Protected']);
+    assert.equal((await now('lucide_icons')).icons[0].name, 'ShieldCheck');
+    assert.ok((await now('architecture_icons')).icons.every(({ name }) => name.startsWith('azure/')));
+    assert.ok((await now('architecture_icon_assets')).icons.some(({ name }) => name === 'aws/category/analytics'));
+    const { source_id } = await call('ingest_source', { name: 'a.csv', format: 'csv', base64: Buffer.from('a,b\n1,2').toString('base64') });
+    assert.equal((await now('close_source', { source_id })).closed, source_id);
+    const { presets: [{ example: dashboard }] } = await call('part_catalog', { preset_id: 'interactive/dashboard' });
+    await apply([{ op: 'add_part', slide_id: 'more-0', id: 'lab', spec: dashboard }]);
+    for (const [index, name] of ['export_powerpoint_interactive', 'compile_interactive', 'powerpoint_addin_manifest', 'export_copilot_interactive'].entries())
+      assert.equal((await now(name, {}, { filename: `lab-${index}.pptx` })).paths.length, name === 'export_copilot_interactive' ? 2 : 3, name);
     assert.equal((await now('replace_deck')).revision, revision + 1);
   }, ['--output-dir', folder, '--asset-dir', folder]);
   await rm(folder, { recursive: true, force: true });
@@ -174,11 +219,14 @@ test('a search finds what an operation or a tool is named and what it is for, th
     // Plain words of somebody who asks for a change: the right one is among the first three.
     for (const [query, expected] of [['change the theme', 'apply_theme'], ['replace a word everywhere', 'replace_text'], ['align three boxes', 'edit_selection'], ['answer a comment', 'reply_comment'], ['resize to 4:3', 'resize_canvas'],
       ['page size', 'resize_canvas'], ['find and replace', 'replace_text'], ['logo', 'add_picture (operation)'], ['personal data', 'preflight_presentation'], ['open decks', 'get_deck_summary'],
-      ['move a box', 'set_frame (operation)'], ['move a text', 'set_frame (operation)'], ['change the color of a box', 'set_surface (operation)'], ['list open decks', 'get_deck_summary'], ['open a file', 'open_pptx'], ['delete a slide', 'edit_slides'],
+      ['move a box', 'set_frame (operation)'], ['move a text', 'set_frame (operation)'], ['change the color of a box', 'set_surface (operation)'], ['list open decks', 'get_deck_summary'], ['open a file', 'open_presentation'], ['delete a slide', 'edit_slides'],
       ['theme colors', 'get_design'], ['design presets', 'get_design'], ['which shapes are there', 'authoring_capabilities'], ['limits', 'authoring_capabilities'], ['column layout', 'layout_patterns'], ['spelling dictionary', 'proof_text'], ['page recipes', 'recommend_recipes'],
       // What the tools that are gone were found by.
       ['proofing language', 'set_text_style (operation)'], ['insert an arrow', 'add_elements (operation)'], ['insert a text box', 'add_elements (operation)'], ['insert a table', 'add_elements (operation)'], ['insert chart', 'add_elements (operation)'],
       ['process diagram', 'add_part (operation)'], ['align nodes', 'apply_graph'], ['move a node', 'apply_graph'], ['graph operations', 'apply_graph'], ['provider', 'authoring_capabilities'], ['chart types', 'authoring_capabilities'],
+      ['customer template', 'open_presentation'], ['import a template', 'open_presentation'], ['inspect font', 'inspect_file'], ['embedded fonts', 'get_design'], ['register a file', 'register_assets'], ['svg', 'register_assets'], ['edit an image', 'prepare_assets'], ['grayscale', 'prepare_assets'],
+      ['close source', 'close_asset'], ['find an icon', 'find_icons'], ['azure icon', 'find_icons'], ['save the deck as pdf', 'export_file'], ['export png', 'export_file'], ['save a template', 'export_file'], ['add-in', 'export_interactive'], ['copilot', 'export_interactive'],
+      ['開く', 'open_presentation'], ['書き出し', 'export_file'], ['アイコン', 'find_icons'], ['画像', 'preset_photos'],
       ['set cell text', 'edit_table'], ['bold word', 'format_text'], ['design tokens', 'get_design']]) assert.ok((await hits(query)).slice(0, 3).includes(expected), `${query}: ${await hits(query)}`);
     const { inputSchema } = await call('get_tool_schema', { name: 'apply_operations', complete: true });
     for (const { properties, description } of inputSchema.properties.operations.items.oneOf) assert.ok(description && (await hits(properties.op.const))[0] === `${properties.op.const} (operation)`, `${properties.op.const} has a text and is found`);
@@ -227,7 +275,7 @@ test('no text and no script calls a removed name a tool', { timeout: 60000 }, as
   const inCore = new Set(removed.filter(name => new RegExp(`\\bfn ${name}\\b|\\b${name.replace(/(?:^|_)([a-z])/g, (_, letter) => letter.toUpperCase())} \\{`).test(rust)));
   const forClients = where => /^the |skills/.test(where);
   // How a text speaks of a tool: "the tool x", "x tool", "call x", a tools/call request, a call in a script, a question for its schema.
-  const asTool = name => new RegExp([`\\b[Tt]ools? \`?${name}\\b`, `\\b${name}\`?(?: MCP)? tools?\\b`, `\\bMCP(?::| tool|では|の)? ?\`?${name}\\b`, `\\b[Cc]all(?:s|ed|ing)? \`?${name}\\b`, `"name": ?"${name}"`, `\\b(?:call|callTool|refused|invoke)\\(\\s*(?:\\{ ?name: ?)?'${name}'`, `\\{name:"${name}"`, `name: '${name}', arguments`].join('|'));
+  const asTool = name => new RegExp([`\\b[Tt]ools? \`?${name}\\b`, `\\b${name}\`?(?: MCP)? tools?\\b`, `\\bMCP(?::| tool|では|の)? ?\`?${name}\\b`, `\\b${name}\`?(?:による|では|で|を|が|は)`, `\\b[Cc]all(?:s|ed|ing)? \`?${name}\\b`, `"name": ?"${name}"`, `\\b(?:call|callTool|refused|invoke)\\(\\s*(?:\\{ ?name: ?)?'${name}'`, `\\{name:"${name}"`, `name: '${name}', arguments`].join('|'));
   for (const [where, text] of texts) for (const name of removed) {
     const found = (operations.has(name) || inCore.has(name) && !forClients(where) ? asTool(name) : new RegExp(`(?<!\\.)\\b${name}\\b`)).exec(text);
     assert.ok(!found, `${where}: ${found && text.slice(Math.max(0, found.index - 60), found.index + 80)}`);

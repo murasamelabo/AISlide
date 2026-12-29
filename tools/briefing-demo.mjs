@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { edit } from './testing/edits.mjs';
+import { edit, openFile, register } from './testing/edits.mjs';
 
 const { values, positionals } = parseArgs({ options: { 'font-family': { type: 'string' }, editorial: { type: 'boolean', default: false } }, allowPositionals: true });
 assert.ok(positionals.length <= 1, 'Usage: node tools/briefing-demo.mjs [new-output-directory] [--font-family installed-font] [--editorial]');
@@ -28,12 +28,6 @@ const invoke = async (name, arguments_ = {}) => {
 };
 const call = async (name, arguments_) => JSON.parse((await invoke(name, arguments_)).content[0].text);
 const text = (id, value, x, y, width, height, font_size, color, bold = false, alignment = 'left') => ({ type: 'text', id, text: value, x, y, width, height, font_size, color, bold, format: { font_family: '@minor', alignment } });
-
-const iconRequests = [
-  ['FileText', '0F6CBD'], ['Target', '0F6CBD'], ['Zap', '0F6CBD'], ['Users', '0F6CBD'], ['Flag', '0F6CBD'], ['CircleCheck', '0F6CBD'], ['Rocket', 'FFFFFF'],
-  ['Layers', '0F6CBD'], ['RefreshCw', '0B7A6E'], ['Bot', '1B2530'], ['Search', 'C4314B'], ['Zap', 'C4314B'], ['Bot', 'C4314B'],
-  ['Database', '0B7A6E'], ['Workflow', '0B7A6E'], ['Network', '0B7A6E'], ['Search', '0F6CBD'], ['Users', '4B58B5'],
-];
 
 async function editorialSlides(icon) {
   const slides = [];
@@ -92,7 +86,7 @@ async function editorialSlides(icon) {
   for (const [index, image] of rendered.entries()) {
     const path = `source-${index + 1}.png`;
     await writeFile(join(directory, path), Buffer.from(image.data, 'base64'), { flag: 'wx' });
-    const asset = await call('register_asset', { path });
+    const asset = await register(call, { path });
     assert.ok(asset.asset_id);
     evidence.push({ image: { asset_id: asset.asset_id, mime_type: 'image/png', alt: `Synthetic evidence figure ${index + 1}` }, label: ['横の手順を確認する', '縦の手順を確認する', '段階の計画を確認する'][index], detail: '図に表れた関係を短い説明とともに提示する。', caption: '合成の説明図・内容は未測定' });
   }
@@ -103,10 +97,8 @@ async function editorialSlides(icon) {
 try {
   await client.connect(transport);
   const { deck_id } = await call('create_presentation', { title: 'Technical briefing example', setup: { theme } });
-  await call('get_tool_schema', { name: 'lucide_icon_assets' });
-  const requestedIcons = values.editorial ? iconRequests.filter(([name]) => ['FileText', 'Target', 'Users', 'Flag', 'RefreshCw', 'Search'].includes(name)) : iconRequests;
-  const prepared = await call('lucide_icon_assets', { icons: requestedIcons.map(([name, color]) => ({ name, color })) });
-  const icon = (name, color) => prepared.icons.find(entry => entry.name === name && entry.color === color).icon;
+  const usedIcons = new Set();
+  const icon = (name, color) => { usedIcons.add(`${name} ${color}`); return { name, color }; };
   const slides = values.editorial ? await editorialSlides(icon) : [
     { title: 'アジェンダ', section: '', icon: 'FileText', spec: { kind: 'agenda', items: [
       { label: '背景と方向性', detail: '運用が直面している変化と課題', meta: '10 分' },
@@ -160,7 +152,7 @@ try {
         text(`s${index}-subtitle`, slide.subtitle, 96, 440, 640, 56, 16, 'C9D3DD'),
         { type: 'shape', id: `s${index}-disc`, x: 860, y: 240, width: 240, height: 240, preset: 'ellipse', fill: '26394B', stroke: '26394B', stroke_width: 0, text: '', font_size: 18, color: '@lt1', bold: false },
         { ...page, color: 'C9D3DD' },
-      ] }, { op: 'add_picture', slide_id, id: `s${index}-symbol`, ...icon('Rocket', 'FFFFFF'), frame: { x: 920, y: 300, width: 120, height: 120 }, fit: 'contain' });
+      ] }, { op: 'add_picture', slide_id, id: `s${index}-symbol`, icon: icon('Rocket', 'FFFFFF'), alt: 'Rocket icon', frame: { x: 920, y: 300, width: 120, height: 120 }, fit: 'contain' });
     } else {
       operations.push({ op: 'add_elements', slide_id, elements: [
         { type: 'shape', id: `s${index}-icon-background`, x: 48, y: 34, width: 48, height: 48, preset: 'ellipse', fill: 'E8F2FE', stroke: 'E8F2FE', stroke_width: 0, text: '', font_size: 18, color: '0F6CBD', bold: false },
@@ -169,7 +161,7 @@ try {
         { type: 'rect', id: `s${index}-rule`, x: 48, y: 98, width: 1184, height: 1.2, fill: 'CBD7E3' },
         text(`s${index}-footer`, footer, 48, 680, 1100, 20, 11, '5B6F83'),
         page,
-      ] }, { op: 'add_picture', slide_id, id: `s${index}-icon`, ...icon(slide.icon, '0F6CBD'), frame: { x: 58, y: 44, width: 28, height: 28 }, fit: 'contain' },
+      ] }, { op: 'add_picture', slide_id, id: `s${index}-icon`, icon: icon(slide.icon, '0F6CBD'), alt: `${slide.icon} icon`, frame: { x: 58, y: 44, width: 28, height: 28 }, fit: 'contain' },
       { op: 'add_part', slide_id, id: `s${index}-body`, spec: { version: 1, preset: slide.preset, title: '', data: slide.spec, layout: body } });
     }
     operations.push({ op: 'update_notes', slide_id, notes: '合成データによる表示例です。内容の事実確認は行っていません。' });
@@ -200,10 +192,10 @@ try {
   assert.equal(images.length, slides.length);
   for (const [index, image] of images.entries()) await writeFile(join(directory, `slide-${String(index + 1).padStart(2, '0')}.png`), Buffer.from(image.data, 'base64'), { flag: 'wx' });
   const filename = values.editorial ? 'editorial-comparison.pptx' : 'briefing-demo.pptx';
-  await call('export_pptx', { deck_id, filename });
+  await call('export_file', { deck_id, filename });
   const bytes = await readFile(join(directory, filename));
   assert.equal(bytes.subarray(0, 2).toString(), 'PK');
-  const reopened = await call('open_pptx', { base64: bytes.toString('base64') });
+  const reopened = await openFile(call, bytes.toString('base64'));
   const restored = await call('get_document', { deck_id: reopened.deck_id });
   assert.equal(restored.parts.length, managedCount);
   assert.ok(restored.parts.every(part => !part.stale));
@@ -214,10 +206,10 @@ try {
   await edit(call, 'update_part', { deck_id: reopened.deck_id, expected_revision: restored.revision, expected_hash: restored.hash, slide_id: target.slide_id, id: target.element_id, spec: changed });
   await call('undo', { deck_id: reopened.deck_id });
   assert.equal((await call('get_deck_summary', { deck_id: reopened.deck_id })).hash, restored.hash);
-  await call('export_pptx', { deck_id: reopened.deck_id, filename: 'briefing-demo-undo.pptx' });
+  await call('export_file', { deck_id: reopened.deck_id, filename: 'briefing-demo-undo.pptx' });
   assert.deepEqual(await readFile(join(directory, 'briefing-demo-undo.pptx')), bytes);
   const proof = { format: values.editorial ? 'aislide.editorial-example' : 'aislide.briefing-example', version: 1, page_count: slides.length, preflight_page_indices: pages, sha256: createHash('sha256').update(bytes).digest('hex'), presets: [...new Set(slides.map(slide => slide.preset).filter(Boolean))], font_family: font,
-    icon_source: 'Lucide (ISC), locally installed library via lucide_icon_assets', icon_assets: prepared.icons.length, content: 'synthetic', native_reopen_verified: true, native_update_undo_verified: true, office_visual_parity: false,
+    icon_source: 'Lucide (ISC), locally installed library, by name', icons: usedIcons.size, content: 'synthetic', native_reopen_verified: true, native_update_undo_verified: true, office_visual_parity: false,
     preflight_findings: preflight.findings.map(({ code, severity, page_index }) => ({ code, severity, page_index })), calls };
   await writeFile(join(directory, 'proof.json'), JSON.stringify(proof, null, 2), { flag: 'wx' });
   console.log(JSON.stringify({ directory, pptx: join(directory, filename), sha256: proof.sha256, pages: slides.length, preflight_findings: preflight.findings.length, calls: calls.length }));
