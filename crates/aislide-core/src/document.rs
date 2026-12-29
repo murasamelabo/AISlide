@@ -562,6 +562,7 @@ fn settled(document: Verified<'_>, transaction: Transaction, settle: impl Fn(&Do
             if !reported && authored(document).ne(authored(next)) { crate::report_record::follow(&mut next.report, &next.deck); }
             adopt_report(document, next)?;
             refuse_gone(document, next)?;
+            crate::review::end_decorations(&document.deck, &mut next.deck);
             settle(document, next);
             let deck = &mut next.deck;
             let second = document.origin.as_ref().filter(|origin| !crate::reading::is_first(&origin.reading));

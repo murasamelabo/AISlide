@@ -48,9 +48,21 @@ import { reportIds, reportNotes } from './report-notes'
 import { AislideClient, DocumentSession, slideDesign } from '../../../packages/client/index.mjs'
 import type { CapacityProfile, SessionRecovery } from '../../../packages/client/index.mjs'
 import type { ReplaceOptions } from '../../../packages/client/index.mjs'
-import type { AislideDocument, Deck, Element, Compiled, Exported, Report, Inspection, ProviderStatus, LayoutReport, Design, DesignPreset, ObjectCatalog, Theme } from './types'
+import { PicturePanel } from './PicturePanel'
+import type { NewPicture } from './PicturePanel'
+import type { AislideDocument, PresetPhotoCatalog, Deck, Element, Compiled, Exported, Report, Inspection, ProviderStatus, LayoutReport, Design, DesignPreset, ObjectCatalog, Theme } from './types'
 
 const client = new AislideClient(core)
+/** The slides that open, divide or close a deck, which have a place for a picture. */
+const stages = ['cover', 'section', 'statement', 'quote', 'closing']
+
+/** Why the core does not make the slide of a report anew with a picture, in words for somebody who does not know the report. */
+function placeRefused(reason: unknown) {
+  const message = reason instanceof Error ? reason.message : String(reason)
+  if (/needs a design/.test(message)) return 'the presentation has none of the design presets'
+  if (/REPORT_SLIDES_HELD/.test(message)) return 'the slide has something from PowerPoint that would be lost, such as an animation or a group'
+  return message
+}
 
 /** Why the definition of a part cannot be edited, and what can be done about it. */
 function staleReason({ scaled }: PartInstance) {
@@ -222,7 +234,7 @@ export default function Studio() {
   const busy = documentBusy || inlineWorking || propertiesWorking
   const [error, setError] = useState('')
   const [status, setStatus] = useState('Loading local core')
-  const [modal, setModalState] = useState<'report' | 'inspect' | 'generate' | 'sources' | 'layout' | 'import' | 'insert' | 'parts' | 'graph' | 'interactive' | 'office-export' | 'theme' | 'design' | 'master-import' | 'assets' | 'text-tools' | 'object-tools' | 'review' | 'setup' | 'export' | 'recovery' | 'fonts' | null>(null)
+  const [modal, setModalState] = useState<'report' | 'inspect' | 'generate' | 'sources' | 'layout' | 'import' | 'insert' | 'picture' | 'parts' | 'graph' | 'interactive' | 'office-export' | 'theme' | 'design' | 'master-import' | 'assets' | 'text-tools' | 'object-tools' | 'review' | 'setup' | 'export' | 'recovery' | 'fonts' | null>(null)
   const [templateDecision, setTemplateDecision] = useState<((approved: boolean) => void) | null>(null)
   const [graphCatalog, setGraphCatalog] = useState<GraphCatalog | null>(null)
   const [partCatalog, setPartCatalog] = useState<PartCatalog | null>(null)
@@ -267,11 +279,12 @@ export default function Studio() {
   const [context, setContext] = useState<{ position: MenuPosition; kind: 'file' | 'canvas' | 'slide' | 'element'; commands: MenuCommand[] } | null>(null)
   const [editRequest, setEditRequest] = useState<{ id: string; slideId: string; sequence: number } | undefined>()
   const [assetDrag, setAssetDrag] = useState(false)
+  /** The picture that another one takes the place of, or nothing for a new one. */
+  const [pictureTarget, setPictureTarget] = useState<string | null>(null)
+  const [photos, setPhotos] = useState<PresetPhotoCatalog | null>(null)
   const closeContext = useCallback(() => setContext(null), [])
   const pptxInput = useRef<HTMLInputElement>(null)
   const nativeInput = useRef<HTMLInputElement>(null)
-  const pictureInput = useRef<HTMLInputElement>(null)
-  const pictureTarget = useRef<string | null>(null)
   const activeOperation = useRef(false)
   const deck = documentState?.deck
   const pageWidth = deck?.width ?? 1280
@@ -688,6 +701,50 @@ export default function Studio() {
     const next = await session.current.transact(elements.map((element) => ({ op: 'add', path: `/deck/slides/${index}/elements/-`, value: element })), { expectedRevision: document.revision })
     setDocumentState(next); setSelected(elements.at(-1)?.id ?? null); setStatus('Unsaved asset changes')
   }
+  function openPictures(target: string | null) { void run(async () => { setPhotos(photos ?? await client.presetPhotos()); setPictureTarget(target); setModal('picture') }) }
+  /** Puts a picture on the slide. It has no alternative text: only somebody who looks at it can say what it shows, not the name of its file and not the words about the picture before it. */
+  async function putPicture(picture: NewPicture) {
+    if (!deck || !slide) throw new Error('No slide is open')
+    if (pictureTarget) await exchangePicture(pictureTarget, picture)
+    else {
+      const refused = picture.base64.startsWith('photo:') ? await stagePhoto(picture) : ''
+      if (refused === null) { setModal(null); return }
+      const next = await core<Element>({ op: 'create_picture', id: `picture-${crypto.randomUUID().slice(0, 8)}`, ...picture, alt: '', page: { width: deck.width, height: deck.height } })
+      await apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, elements: [...entry.elements, next] } : entry) })
+      setSelected(next.id)
+      if (refused) setStatus(`Unsaved changes / Added as an ordinary picture, not in the place of the slide for one: ${refused}`)
+    }
+    setModal(null)
+  }
+  /** Lets the core cut another picture to the frame of `id`, and takes what is said about the old one away in the same step. The mark of a decoration is about the place and stays. */
+  async function exchangePicture(id: string, picture: NewPicture) {
+    if (!session.current || !slide) throw new Error('No slide is open')
+    const document = session.current.document
+    const { width, height } = await core<{ width: number; height: number }>({ op: 'inspect_raster', ...picture })
+    const cut = await core<{ document: AislideDocument }>({ op: 'apply_image_edit', document, expected_revision: document.revision, slide_id: slide.id, id, image: { ...picture, width, height } })
+    const index = document.deck.slides.findIndex((entry) => entry.id === slide.id)
+    const at = document.deck.slides[index].elements.findIndex((entry) => entry.id === id)
+    const said = document.deck.slides[index].review?.accessibility?.[id]
+    const path = `/deck/slides/${index}/review/accessibility/${id.replaceAll('~', '~0').replaceAll('/', '~1')}`
+    setDocumentState(await session.current.transact([
+      { op: 'replace', path: `/deck/slides/${index}/elements/${at}`, value: { ...cut.document.deck.slides[index].elements[at], alt: '' } },
+      ...(!said ? [] : said.decorative ? [{ op: 'replace' as const, path, value: { decorative: true } }] : [{ op: 'remove' as const, path }]),
+    ], { expectedRevision: document.revision }))
+    setSelected(id); setStatus('Unsaved changes')
+  }
+  /** Gives a photo to the section of the report that this slide was made from, where that has none: the core has a frame and a veil for it there. Answers with nothing when it is
+   * done, and else with the reason why the slide needs an ordinary picture instead, which is empty for a slide that is not from such a section. */
+  async function stagePhoto(photo: NewPicture) {
+    const section = report?.sections.find((entry) => entry.id === slide?.id && stages.includes(entry.layout) && !entry.image)
+    if (!session.current || !report || !section) return ''
+    try {
+      const { document, overwritten } = await session.current.updateReport({ ...report, sections: report.sections.map((entry) => entry === section ? { ...entry, image: { ...photo, alt: '' } } : entry) })
+      setDocumentState(document)
+      setSelected(document.deck.slides.find((entry) => entry.id === section.id)?.elements.find((entry) => entry.type === 'picture' && entry.id.endsWith('-picture'))?.id ?? null)
+      setStatus(overwritten.length ? 'Unsaved changes / The photo has moved what was changed on this slide. Undo brings it back' : 'Unsaved changes')
+      return null
+    } catch (reason) { return placeRefused(reason) }
+  }
   async function importDropped(files: File[], location?: { x: number; y: number }) {
     if (files.length === 1 && files[0].name.toLowerCase().endsWith('.pptx')) {
       const file = files[0]
@@ -806,7 +863,7 @@ export default function Studio() {
     { label: 'Add text', icon: Type, action: () => addElement('text') },
     { label: 'Add rectangle', icon: Square, action: () => addElement('rect') },
     { label: 'Insert icons', icon: Sticker, action: () => setModal('assets') },
-    { label: 'Add picture', icon: ImagePlus, action: () => { pictureTarget.current = null; pictureInput.current?.click() } },
+    { label: 'Add picture', icon: ImagePlus, action: () => openPictures(null) },
     { label: 'Insert objects', icon: Shapes, action: () => void run(async () => { setCatalog(await client.objectCatalog()); setModal('insert') }) },
     { label: 'Architecture diagram', icon: Network, action: () => void run(async () => { setGraphCatalog(await client.graphCatalog()); setPartEditing(null); setModal('graph') }) },
     { label: 'Parts library', icon: Blocks, action: () => void run(() => openParts(null)) },
@@ -864,7 +921,7 @@ export default function Studio() {
         <Tool label="Parts library" disabled={disable} onClick={() => void run(() => openParts(null))}><Blocks size={18} /></Tool>
         <Tool label="Interactive part" disabled={disable} onClick={() => void run(async () => { setPartCatalog(await client.partCatalog()); setPartEditing(null); setModal('interactive') })}><Presentation size={18} /></Tool>
         <Tool label="PowerPoint interactive export" disabled={disable || !documentState?.parts?.some(part => part.spec.data.kind === 'interactive')} onClick={() => setModal('office-export')}><FileOutput size={18} /></Tool>
-        <Tool label="Add picture" disabled={disable} onClick={() => { pictureTarget.current = null; pictureInput.current?.click() }}><ImagePlus size={18} /></Tool>
+        <Tool label="Add picture" disabled={disable} onClick={() => openPictures(null)}><ImagePlus size={18} /></Tool>
         <Tool label="Insert icons" disabled={disable} onClick={() => setModal('assets')}><Sticker size={18} /></Tool>
         <Tool label="Architecture diagram" disabled={disable} onClick={() => void run(async () => { setGraphCatalog(await client.graphCatalog()); setPartEditing(null); setModal('graph') })}><Network size={18} /></Tool>
         <Tool label="Add process diagram" disabled={disable} onClick={() => void run(async () => {
@@ -874,18 +931,6 @@ export default function Studio() {
           setSelected(next.id)
         })}><Workflow size={18} /></Tool>
       </div>
-      <input ref={pictureInput} type="file" accept="image/png,image/jpeg" hidden aria-label="Open image file" onChange={(event) => {
-        const file = event.target.files?.[0]
-        event.target.value = ''
-        if (!file || !deck || !slide) return
-        const target = pictureTarget.current
-        void run(async () => {
-          if (file.size > 1024 * 1024) throw new Error('Picture must be at most 1 MiB')
-          const next = await core<Element>({ op: 'create_picture', id: target ?? `picture-${crypto.randomUUID().slice(0, 8)}`, base64: await fileBase64(file), mime_type: file.type, alt: file.name, page: { width: deck.width, height: deck.height } })
-          await apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, elements: target ? entry.elements.map((old) => old.id === target ? { ...next, x: old.x, y: old.y, width: old.width, height: old.height } : old) : [...entry.elements, next] } : entry) })
-          setSelected(next.id)
-        })
-      }} />
       <div className="ribbon-group"><Tool label="New slide" disabled={disable || (deck?.slides.length ?? 0) >= 32} onClick={() => newSlide()}><Plus size={18} /></Tool><Tool label="Duplicate slide" disabled={disable || !slide || (deck?.slides.length ?? 0) >= 32} onClick={() => duplicateSlide()}><Copy size={18} /></Tool><Tool label="Delete element" disabled={disable || !selected || selectionLocked} onClick={removeSelection}><Trash2 size={18} /></Tool></div>
       <span className="ribbon-space" />
       <Tool label="Edit theme" disabled={disable} onClick={() => void run(async () => { setDesignDefaults(deck?.design ?? await core<Design>({ op: 'design_defaults' })); setModal('theme') })}><Palette size={18} /></Tool>
@@ -950,7 +995,7 @@ export default function Studio() {
         {panel === 'elements' ? <>
           <div className="layer-list">{slide?.elements.map((item) => <div className="selection-layer" key={item.id}><button disabled={busy} className={selectedIds.includes(item.id) ? 'active' : ''} aria-label={`Select ${item.id}`} aria-pressed={selectedIds.includes(item.id)} onClick={(event) => selectElement(item.id, event.shiftKey || event.ctrlKey || event.metaKey)} onContextMenu={(event) => handleContext(event, 'element', slide.id, item.id)} onKeyDown={(event) => handleContext(event, 'element', slide.id, item.id)}>{item.type === 'text' ? <Type size={15} /> : item.type === 'table' ? <Table2 size={15} /> : <Square size={15} />}<span>{item.id}</span></button><Tool label={`${visualOf(item)?.hidden ? 'Show' : 'Hide'} ${item.id}`} disabled={busy || hasDrafts || item.type === 'table' || item.type === 'chart'} onClick={() => toggleLayer(item, 'hidden')}>{visualOf(item)?.hidden ? <EyeOff /> : <Eye />}</Tool><Tool label={`${visualOf(item)?.locked ? 'Unlock' : 'Lock'} ${item.id}`} disabled={busy || hasDrafts || item.type === 'table' || item.type === 'chart'} onClick={() => toggleLayer(item, 'locked')}>{visualOf(item)?.locked ? <Lock /> : <Unlock />}</Tool></div>)}</div>
           {selectedPart && <div className="part-data-action"><button className="secondary" aria-label={selectedPart.spec.data.kind === 'diagram' ? 'Edit graph' : 'Edit part data'} disabled={busy || selectedPart.stale} onClick={() => editMetadata(selectedPart)}><Blocks size={16} />{selectedPart.spec.data.kind === 'diagram' ? 'Edit graph' : 'Edit part data'}</button>{selectedPart.stale && <p>{staleReason(selectedPart)}</p>}</div>}
-          {element && selectedIds.length === 1 ? <><div className="selection-heading"><strong>{element.id}</strong><span>{element.type}</span></div><Properties key={JSON.stringify(element)} element={element} theme={slideTheme} width={deck?.width ?? 1280} height={deck?.height ?? 720} busy={busy || selectionLocked || Boolean(visualOf(element)?.hidden)} onTextBusy={setPropertiesWorking} onDraftChange={setPropertiesDraft} onApply={async (value) => editOnSlide(value.type === 'text' && value.format?.inherit_layout ? { ...value, format: { ...value.format, inherit_layout: false } } : value)} onReplaceImage={() => { pictureTarget.current = element.id; pictureInput.current?.click() }} /></> : <div className="empty-properties"><Layers size={24} /><p>{selectedIds.length ? `${selectedIds.length} elements selected` : 'No element selected'}</p></div>}
+          {element && selectedIds.length === 1 ? <><div className="selection-heading"><strong>{element.id}</strong><span>{element.type}</span></div><Properties key={JSON.stringify(element)} element={element} theme={slideTheme} width={deck?.width ?? 1280} height={deck?.height ?? 720} busy={busy || selectionLocked || Boolean(visualOf(element)?.hidden)} onTextBusy={setPropertiesWorking} onDraftChange={setPropertiesDraft} onApply={async (value) => editOnSlide(value.type === 'text' && value.format?.inherit_layout ? { ...value, format: { ...value.format, inherit_layout: false } } : value)} onReplaceImage={() => openPictures(element.id)} /></> : <div className="empty-properties"><Layers size={24} /><p>{selectedIds.length ? `${selectedIds.length} elements selected` : 'No element selected'}</p></div>}
           {slide && deck && <div className="slide-design-properties"><ColorField label="Slide background" value={slide.background} theme={slideTheme} onChange={(background) => void run(() => apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, background, inherit_background: false } : entry) }))} />{deck.design && <><label className="checkbox"><input type="checkbox" disabled={busy} checked={Boolean(slide.inherit_background)} onChange={(event) => { const inherit_background = event.target.checked; void run(() => apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, inherit_background } : entry) })) }} />Use layout background</label><label className="checkbox"><input type="checkbox" disabled={busy} checked={!slide.hide_master_graphics} onChange={(event) => { const hide_master_graphics = !event.target.checked; void run(() => apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, hide_master_graphics } : entry) })) }} />Show master graphics</label></>}</div>}
           <div className="slide-order"><span>Slide order</span><Tool label="Move slide up" disabled={disable || slideIndex === 0} onClick={() => { if (slide) slidesCommand([{ op: 'move', slide_id: slide.id, index: slideIndex - 1 }]) }}><ArrowUp size={16} /></Tool><Tool label="Move slide down" disabled={disable || !deck || slideIndex >= deck.slides.length - 1} onClick={() => { if (slide) slidesCommand([{ op: 'move', slide_id: slide.id, index: slideIndex + 1 }]) }}><ArrowDown size={16} /></Tool></div>
         </> : <div className="notes-panel"><h3>Speaker notes & sources</h3><Tool label="Edit speaker notes" disabled={disable} onClick={() => openEditingPanel('review')}><Pencil /></Tool>{slide?.notes_paragraphs?.length ? slide.notes_paragraphs.map((paragraph, index) => <p key={index} style={{ textAlign: paragraph.alignment ?? 'left' }}>{paragraph.runs.map((run, index) => <span key={index} style={{ fontWeight: run.style?.bold ? 700 : 400, fontStyle: run.style?.italic ? 'italic' : 'normal', textDecoration: run.style?.underline ? 'underline' : 'none' }}>{run.text}</span>)}</p>) : <p>{slide?.notes}</p>}</div>}
@@ -983,6 +1028,7 @@ export default function Studio() {
       if (path?.endsWith('/notes')) { setPanel('notes'); setShowInspector(true) }
       setModal(null)
     }} /></Modal>}
+    {modal === 'picture' && photos && <Modal title={pictureTarget ? 'Replace picture' : 'Add picture'} onClose={closeModal} busy={busy}><PicturePanel action={pictureTarget ? 'Replace picture' : 'Add picture'} catalog={photos} onBusy={setBusy} onInsert={putPicture} /></Modal>}
     {modal === 'assets' && <Modal title="Icons and assets" onClose={closeModal}><Suspense fallback={<p role="status">Loading icons</p>}><AssetPanel onBusy={setBusy} onInsert={async (assets) => { await insertAssets(assets); setModal(null) }} /></Suspense></Modal>}
     {pendingReplacement && <Modal title="Unsaved changes" onClose={() => { if (!busy) setPendingReplacement(null) }}><div className="workspace-form"><p>Save changes to {deck?.title}?</p>{error && <p role="alert" className="error">{error}</p>}<div className="form-actions"><button className="secondary" disabled={busy} onClick={() => setPendingReplacement(null)}>Cancel</button><button className="secondary" disabled={busy} onClick={() => void run(async () => { await pendingReplacement(); setPendingReplacement(null) }, true)}>Discard changes</button><button className="primary" disabled={busy} onClick={() => void run(async () => { if (await savePresentation()) { await pendingReplacement(); setPendingReplacement(null) } }, true)}><Save size={16} />Save and continue</button></div></div></Modal>}
     {nameDialog && <Modal title={nameDialog.kind === 'save' ? 'Save presentation' : nameDialog.kind === 'slide' ? 'Rename slide' : 'Rename presentation'} onClose={() => { if (!busy) setNameDialog(null) }}><form className="workspace-form" onSubmit={(event) => {

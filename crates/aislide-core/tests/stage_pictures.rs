@@ -525,6 +525,81 @@ fn a_picture_with_the_shape_of_its_frame_makes_room_for_one_of_another_shape() {
     assert!(frame(now) == frame(was) && whole(now, [900.0, 1200.0]), "{}", now["crop"]);
 }
 
+/// An ordinary picture gives its frame and its look to another one as those of these slides do, also where somebody has stretched it.
+#[test]
+fn an_ordinary_picture_is_exchanged_within_its_frame() {
+    let start = run(json!({"op":"create_presentation","id":"exchange","title":"見本の計画"}));
+    let page = slides(&start)[0]["id"].clone();
+    let look = json!({"picture_mask":"round_rect","adjustments":[{"name":"adj","value":12000}]});
+    let had = |width: f64, crop: Value| {
+        let mut picture = run(json!({"op":"create_picture","id":"harbor","base64":photo(),"mime_type":"image/png","alt":"A quiet harbor"}));
+        for (key, value) in [("x", json!(80)), ("y", json!(120)), ("width", json!(width)), ("height", json!(400)), ("crop", crop), ("visual", look.clone())] { picture[key] = value; }
+        applied(&start, json!([{"op":"add_elements","slide_id":page,"elements":[picture]}]))
+    };
+    let exchange = |document: &Value, base64: &str, mime_type: &str, [width, height]: [u32; 2]| {
+        let image = json!({"base64":base64,"mime_type":mime_type,"width":width,"height":height});
+        let next = run(json!({"op":"apply_image_edit","document":document,"expected_revision":document["revision"],"slide_id":page,"id":"harbor","image":image}))["document"].clone();
+        ending(&slides(&next)[0], "harbor").unwrap().clone()
+    };
+    let cut = json!({"left":0.1,"right":0.2,"top":0.0,"bottom":0.0});
+    for width in [448.0, 700.0] {
+        let document = had(width, cut.clone());
+        let was = ending(&slides(&document)[0], "harbor").unwrap();
+        let now = exchange(&document, &png(900, 1200, |_, _| [40, 90, 60]), "image/png", [900, 1200]);
+        assert!(frame(&now) == frame(was) && now["visual"] == was["visual"] && whole(&now, [900.0, 1200.0]), "{}", now["crop"]);
+        // A small copy has the shape of its picture as nearly as whole pixels can, and what was cut off stays off.
+        assert_eq!(exchange(&document, &png(9, 6, |_, _| [90, 120, 150]), "image/png", [9, 6])["crop"], was["crop"]);
+        // A preset photo keeps its own point in view, also after one of the same shape.
+        let [first, second] = ["photo:meeting", "photo:desk"].map(|name| exchange(&document, name, "image/jpeg", [1920, 1280]));
+        for (photo, name) in [(&first, "meeting"), (&second, "desk")] {
+            let focus = aislide_core::photos::catalog().photos.iter().find(|photo| photo.name == name).unwrap().focus;
+            let side = |key: &str| photo["crop"][key].as_f64().unwrap();
+            let seen = [("left", "right", focus[0]), ("top", "bottom", focus[1])].iter().all(|(near, far, at)| side(near) <= at + 1e-9 && 1.0 - side(far) >= at - 1e-9);
+            assert!(seen && whole(photo, [1920.0, 1280.0]), "{name}: {}", photo["crop"]);
+        }
+    }
+}
+
+/// A picture for the mood alone gets words, in every way in which that can happen: it is a decoration no longer, also in the file.
+#[test]
+fn a_picture_with_words_is_no_decoration() {
+    let start = document(&compile(Some("trust"), sections(&picture(&photo(), json!({"alt":""})))).unwrap());
+    let page = slides(&start)[0]["id"].as_str().unwrap().to_owned();
+    let id = ending(&slides(&start)[0], "-picture").unwrap()["id"].as_str().unwrap().to_owned();
+    let state = |document: &Value| {
+        let slide = &slides(document)[0];
+        (ending(slide, "-picture").unwrap()["alt"].as_str().unwrap().to_owned(), slide["review"]["accessibility"][&id]["decorative"] == true)
+    };
+    let edit = |document: &Value, more: Value| {
+        let mut request = json!({"document":document,"expected_revision":document["revision"]});
+        request.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        run(request)["document"].clone()
+    };
+    let transaction = |document: &Value, operations: Value| run(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations}}))["document"].clone();
+    let set = |metadata: Value| json!({"op":"set_accessibility","slide_id":page,"element_id":id,"metadata":metadata});
+    let at = at(&slides(&start)[0], "-picture");
+    let alt = |words: &str| json!([{"op":"replace","path":format!("/deck/slides/0/elements/{at}/alt"),"value":words}]);
+    let whole_deck = |document: &Value| { let mut deck = document["deck"].clone(); deck["slides"][0]["elements"][at]["alt"] = json!("A quiet harbor"); json!([{"op":"replace","path":"/deck","value":deck}]) };
+    let reported = |document: &Value| { let mut report = document["report"].clone(); report["sections"][0]["image"]["alt"] = json!("A quiet harbor"); edit(document, json!({"op":"update_report","report":report})) };
+    for document in [start.clone(), reopened(&start)] {
+        assert_eq!(state(&document), (String::new(), true));
+        for (way, now) in [
+            ("a field", transaction(&document, alt("A quiet harbor"))), ("a deck", transaction(&document, whole_deck(&document))), ("the report", reported(&document)),
+            ("set_accessibility", edit(&document, set(json!({"description":"A quiet harbor"})))), ("apply_operations", applied(&document, json!([set(json!({"description":"A quiet harbor"}))]))),
+        ] {
+            for now in [&now, &reopened(&now)] { assert_eq!(state(now), ("A quiet harbor".into(), false), "{way}"); }
+            assert!(!run(json!({"op":"check_accessibility","document":now}))["issues"].as_array().unwrap().iter().any(|issue| issue["element_id"] == json!(id)), "{way}");
+            // An empty text sets no mark, and one that is set beside the words stays through edits of something else.
+            assert_eq!(state(&transaction(&now, alt(""))), (String::new(), false), "{way}");
+        }
+        for marked in [edit(&document, set(json!({"description":"A quiet harbor","decorative":true}))), applied(&document, json!([set(json!({"description":"A quiet harbor","decorative":true}))]))] {
+            assert_eq!(state(&marked), ("A quiet harbor".into(), true));
+            assert_eq!(state(&transaction(&marked, json!([{"op":"replace","path":"/deck/slides/1/title","value":"見直す理由と時期"}]))), ("A quiet harbor".into(), true));
+            assert_eq!(state(&transaction(&marked, alt("Boats in a harbor"))), ("Boats in a harbor".into(), false));
+        }
+    }
+}
+
 /// Somebody has exchanged the picture on the slide, and then the report arranges the slide in another way. The picture stays and goes along.
 #[test]
 fn a_picture_exchanged_on_the_slide_goes_along_with_the_arrangement() {

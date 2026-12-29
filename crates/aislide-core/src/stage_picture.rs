@@ -206,12 +206,12 @@ pub(crate) fn elements(id: &str, block: &CompositionBlock, frame: Frame, place: 
     Ok(made)
 }
 
-/// Cuts a picture anew to the frame that it has, around the middle of what it shows.
-pub(crate) fn recut(element: &mut Element) {
+/// Cuts a picture anew to the frame that it has, around `focus` or else the middle of what it shows.
+pub(crate) fn recut(element: &mut Element, focus: Option<[f64; 2]>) {
     let Element::Picture { base64, mime_type, width, height, crop, .. } = element else { return; };
     let Ok(info) = inspect_raster(base64, mime_type) else { return; };
     let middle = [(crop.left + 1.0 - crop.right) / 2.0, (crop.top + 1.0 - crop.bottom) / 2.0];
-    *crop = cover([f64::from(info.width), f64::from(info.height)], [*width, *height], middle);
+    *crop = cover([f64::from(info.width), f64::from(info.height)], [*width, *height], focus.unwrap_or(middle));
 }
 
 /// Gives a picture the frame of `now` and, unless somebody has given it a look of its own since `was`, the corners as well.
@@ -219,10 +219,11 @@ pub(crate) fn put(element: &mut Element, was: &Element, now: &Element) {
     let Element::Picture { x, y, width, height, visual, .. } = element else { return; };
     (_, *x, *y, *width, *height) = now.bounds();
     if visual.as_ref() == was.visual() { *visual = now.visual().cloned(); }
-    recut(element);
+    recut(element, None);
 }
 
-/// Whether `recut` is for this picture: one of these slides that fills its frame unstretched, also where nothing had to be cut off for that.
+/// Whether a picture is cut anew where its frame gets another shape: one of these slides that fills its frame unstretched, also where nothing had to be cut
+/// off for that.
 pub(crate) fn is_cut(element: &Element) -> bool {
     let Element::Picture { base64, mime_type, width, height, crop, .. } = element else { return false; };
     is_picture(element) && inspect_raster(base64, mime_type).is_ok_and(|info| {
@@ -245,7 +246,7 @@ pub(crate) fn turn(elements: &mut [Element], [was, now]: [Frame; 2], place: Pict
                 (look.picture_mask, look.adjustments) = (made.picture_mask, made.adjustments);
                 *visual = (look != VisualStyle::default()).then_some(look);
             }
-            recut(element);
+            recut(element, None);
         }
     }
 }

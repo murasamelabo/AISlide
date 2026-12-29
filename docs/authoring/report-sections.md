@@ -86,9 +86,9 @@ Series take the accents of the design in turn. A theme slot such as `@accent3` i
 ### Exchanging A Picture
 
 - In the report: send it with another `image` in the same section, over MCP with `compile_report` and the `deck_id`. Only that slide is made anew, and edits by hand on it stay as [below](#changing-the-report-later).
-- On the slide: `apply_image_edit`, or "Replace picture" in Studio. The frame, the corners and the veil stay, and a picture of another shape is cut to the frame anew. When the report gets another `arrangement` later, this picture stays and goes to its new place.
+- On the slide: `apply_image_edit`, or "Replace picture" in Studio, which offers the preset photos and a file. The frame, the corners and the veil stay, and a picture of another shape is cut to the frame anew; a preset photo keeps its own `focus` in view. `apply_image_edit` keeps the `alt`, because it serves for an edited copy of the same picture too: say with `set_accessibility` what another one shows. Studio empties it, because the words were about the old picture. When the report gets another `arrangement` later, this picture stays and goes to its new place.
 - In PowerPoint: "Change Picture". It is an ordinary picture. PowerPoint decides how the other one is cut, so look at it.
-- A slide without a picture: add `image` to its section. In PowerPoint choose the layout with the same name and "picture beside", "picture over the page" or "picture above" and click the icon in the empty place. An empty place is not printed and not shown. AISlide puts the veil on a slide that it makes; a picture put into the place of "picture over the page" in PowerPoint has none.
+- A slide without a picture: add `image` to its section. "Add picture" in Studio does that with a preset photo; a file becomes an ordinary picture there, and so does a photo on a slide that no such section of the report has made. In PowerPoint choose the layout with the same name and "picture beside", "picture over the page" or "picture above" and click the icon in the empty place. An empty place is not printed and not shown. AISlide puts the veil on a slide that it makes; a picture put into the place of "picture over the page" in PowerPoint has none.
 
 ### Decks From Before And Other Templates
 

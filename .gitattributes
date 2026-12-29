@@ -2,3 +2,4 @@
 crates/aislide-core/src/architecture-icons.json -text
 apps/studio/public/lucide-LICENSE.txt text eol=lf
 crates/aislide-core/src/photos/*.jpg binary
+apps/studio/src/assets/photos/*.jpg binary

@@ -739,6 +739,10 @@ Create the target first, then call `set_accessibility` with its slide/element
 IDs and current revision. `set_accessibility` is also an `apply_operations` variant (see the
 batch contract), and an icon or image of a part definition can declare `decorative`
 inline ([Accessibility Of Managed Parts](#accessibility-of-managed-parts)); a separate call has its own Undo.
+A picture that is marked as a decoration and then gets an alternative text, in
+whatever way, is a decoration no longer, because screen readers and the PDF would
+leave the text out. The mark stays only where `set_accessibility` sets
+`decorative:true` beside the `description`. An empty text sets no mark.
 After a timeout, inspect the current document/recovery state before deciding
 whether to retry. Do not fall back to unmanaged groups to bypass a timeout.
 

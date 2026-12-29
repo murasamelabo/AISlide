@@ -3,8 +3,10 @@
 // The folder has the originals and a list.json: [{"name":"meeting","file":"original.jpg","focus":[0.6,0.5],"width":0.5}], where focus is the point of the
 // original around which it is cut to 3:2, and width how much of the original's width is kept, without it as much as the form allows. soften blurs by that
 // many pixels, so that names in the picture cannot be read. The printed focus is the same point in the cut picture. A name that is in use never gets another picture, so a file that exists is only written anew with --replace.
+//   node tools/prepare-photos.mjs --small
+// Makes the small copies that Studio shows for choosing (apps/studio/src/assets/photos) anew from the files of the core. Run it after a photo is added.
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -16,7 +18,13 @@ const MOST_BYTES = 400_000;
 const QUALITIES = [86, 82, 78, 74, 70, 66, 62, 58];
 const photos = fileURLToPath(new URL('../crates/aislide-core/src/photos/', import.meta.url));
 
-const { values } = parseArgs({ options: { from: { type: 'string' }, to: { type: 'string', default: photos }, replace: { type: 'boolean', default: false } }, strict: true });
+const { values } = parseArgs({ options: { from: { type: 'string' }, to: { type: 'string', default: photos }, replace: { type: 'boolean', default: false }, small: { type: 'boolean', default: false } }, strict: true });
+if (values.small) {
+  const folder = fileURLToPath(new URL('../apps/studio/src/assets/photos/', import.meta.url));
+  await mkdir(folder, { recursive: true });
+  for (const file of (await readdir(photos)).filter((name) => name.endsWith('.jpg'))) await writeFile(join(folder, file), await sharp(await readFile(join(photos, file))).resize(300, 200).jpeg({ quality: 72, mozjpeg: true }).toBuffer());
+  process.exit();
+}
 if (!values.from) throw new Error('Give --from <folder> with the originals and list.json');
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');

@@ -73,6 +73,12 @@ pub(crate) fn cover([wide, tall]: [f64; 2], [width, height]: [f64; 2], focus: [f
     else { let [top, bottom] = cut(picture / frame, focus[1]); crate::model::Crop { top, bottom, ..Default::default() } }
 }
 
+/// Whether two pictures have the same shape. A smaller copy has nearly the same one: its sides are whole pixels.
+pub(crate) fn alike([one, other]: [&RasterInfo; 2]) -> bool {
+    let [[width, height], [wide, tall]] = [one, other].map(|info| [f64::from(info.width), f64::from(info.height)]);
+    (width / height / (wide / tall) - 1.0).abs() <= 0.01 || (height * wide / width - tall).abs() <= 0.5 || (width * tall / height - wide).abs() <= 0.5
+}
+
 /// How many times its own size a picture is shown in a frame of this size, and the pixels of it that are shown there.
 pub(crate) fn enlarged([wide, tall]: [f64; 2], crop: &crate::model::Crop, [width, height]: [f64; 2]) -> (f64, [f64; 2]) {
     let shown = [wide * (1.0 - crop.left - crop.right), tall * (1.0 - crop.top - crop.bottom)].map(|pixels| pixels.max(1.0));

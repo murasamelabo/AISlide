@@ -302,6 +302,47 @@ pub(crate) fn settle_client_accessibility(previous: &crate::model::Deck, next: &
     }
 }
 
+/// Whether a slide marks an element as a decoration.
+fn is_decoration(slide: &Slide, id: &str) -> bool { slide.review.as_ref().and_then(|review| review.accessibility.get(id)).is_some_and(|metadata| metadata.decorative == Some(true)) }
+
+/// A picture that is marked as a decoration and then gets an alternative text is one no longer, because nobody would hear or read the text. A mark that comes
+/// with the edit itself stays, and an empty text sets none. Every edit of a document comes here (`document::transact_settled`).
+pub(crate) fn end_decorations(previous: &crate::model::Deck, next: &mut crate::model::Deck) {
+    for slide in &mut next.slides {
+        let Some(before) = previous.slides.iter().find(|before| before.id == slide.id) else { continue; };
+        let told: Vec<String> = element_list(&slide.elements).into_iter().filter_map(|element| {
+            let crate::model::Element::Picture { id, alt, .. } = element else { return None; };
+            let new = !alt.trim().is_empty() && is_decoration(before, id) && is_decoration(slide, id)
+                && !element_list(&before.elements).into_iter().any(|before| matches!(before, crate::model::Element::Picture { id: own, alt: had, .. } if own == id && had == alt));
+            new.then(|| id.clone())
+        }).collect();
+        let Some(review) = &mut slide.review else { continue; };
+        for id in &told {
+            let Some(metadata) = review.accessibility.get_mut(id) else { continue; };
+            metadata.decorative = None;
+            if *metadata == ElementAccessibility::default() { review.accessibility.remove(id); }
+        }
+    }
+}
+
+/// The elements, each with its slide, that `set_accessibility` has marked as decorations. It says so itself, so `end_decorations` does not take that back.
+pub(crate) struct Marked(Vec<[String; 2]>);
+
+impl Marked {
+    /// Those of the settings that `deck` has after all of them.
+    pub(crate) fn of<'a>(deck: &crate::model::Deck, settings: impl Iterator<Item = (&'a String, &'a String, Option<&'a ElementAccessibility>)>) -> Self {
+        Self(settings.filter(|(slide_id, id, metadata)| metadata.is_some_and(|metadata| metadata.decorative == Some(true)) && deck.slides.iter().any(|slide| slide.id == **slide_id && is_decoration(slide, id)))
+            .map(|(slide_id, id, _)| [slide_id.clone(), id.clone()]).collect())
+    }
+
+    pub(crate) fn keep(&self, deck: &mut crate::model::Deck) {
+        for [slide_id, id] in &self.0 {
+            let Some(slide) = deck.slides.iter_mut().find(|slide| slide.id == *slide_id) else { continue; };
+            slide.review.get_or_insert_with(Default::default).accessibility.entry(id.clone()).or_default().decorative = Some(true);
+        }
+    }
+}
+
 pub fn set_accessibility(deck: &crate::model::Deck, slide_id: &str, element_id: &str, metadata: Option<ElementAccessibility>) -> Result<crate::model::Deck> {
     let mut next = deck.clone();
     let slide = next.slides.iter_mut().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("slide missing".into()))?;

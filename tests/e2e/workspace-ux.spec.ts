@@ -272,6 +272,7 @@ for (const [width, height] of [[480, 360], [400, 900], [1920, 1080]]) {
     await expect(object('process')).toBeVisible();
     const chooser = page.waitForEvent('filechooser');
     await page.getByRole('button', { name: 'Add picture', exact: true }).click();
+    await page.getByRole('button', { name: 'Choose file', exact: true }).click();
     await (await chooser).setFiles({ name: 'synthetic-pixels.png', mimeType: 'image/png', buffer: await sharp({ create: { width: 160, height: 90, channels: 3, background: '#087F73' } }).png().toBuffer() });
     await expect(object('picture')).toBeVisible();
     await page.getByRole('button', { name: 'Insert icons', exact: true }).click();

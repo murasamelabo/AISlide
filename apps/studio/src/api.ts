@@ -84,6 +84,6 @@ export async function fileAssets(files: File[], size = 128): Promise<AssetInput[
     if (!['image/svg+xml', 'image/png', 'image/jpeg', 'image/emf', 'image/wmf'].includes(mime)) throw new Error('Choose SVG, PNG, JPEG, EMF or WMF assets; export .fig assets from Figma first')
     const vector = ['image/svg+xml', 'image/emf', 'image/wmf'].includes(mime)
     if (file.size > (vector ? 262144 : 1048576)) throw new Error(vector ? 'Vector assets must be at most 256 KiB' : 'Images must be at most 1 MiB')
-    return { id: `asset-${crypto.randomUUID().slice(0, 8)}`, base64: await fileBase64(file), mime_type: mime as AssetInput['mime_type'], alt: file.name.slice(0, 500), size }
+    return { id: `asset-${crypto.randomUUID().slice(0, 8)}`, base64: await fileBase64(file), mime_type: mime as AssetInput['mime_type'], alt: '', size }
   }))
 }
