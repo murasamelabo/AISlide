@@ -8,7 +8,7 @@ const mib = 1048576;
 const assetLimit = 32;
 const rawByteLimit = 64 * mib;
 const formats = new Map([
-  ['png', ['image/png', mib]], ['jpeg', ['image/jpeg', mib]], ['svg', ['image/svg+xml', 256 * 1024]],
+  ['png', ['image/png', mib]], ['jpeg', ['image/jpeg', mib]], ['svg', ['image/svg+xml', 256 * 1024]], ['emf', ['image/emf', 256 * 1024]], ['wmf', ['image/wmf', 256 * 1024]],
   ['pptx', ['application/vnd.openxmlformats-officedocument.presentationml.presentation', CAPACITY_PROFILES.large.archive_bytes]],
   ['potx', ['application/vnd.openxmlformats-officedocument.presentationml.template', CAPACITY_PROFILES.large.archive_bytes]], ['thmx', ['application/vnd.ms-officetheme', CAPACITY_PROFILES.large.archive_bytes]],
   ['ttf', ['font/ttf', FONT_LIMITS.face_bytes]], ['otf', ['font/otf', FONT_LIMITS.face_bytes]],
@@ -16,9 +16,21 @@ const formats = new Map([
   ['markdown', ['text/markdown', 2 * mib]], ['text', ['text/plain', 2 * mib]], ['pdf', ['application/pdf', 2 * mib]],
 ]);
 const extensions = { jpg: 'jpeg', md: 'markdown', txt: 'text' };
+export const assetMimeTypes = [...formats.values()].map(([mime_type]) => mime_type);
+const formatOf = mime_type => [...formats].find(([, [mime]]) => mime === mime_type)?.[0];
+// What the handle of a preset photo begins with. The core puts its bytes in, so that it takes none of the places here.
+export const PHOTO = 'photo:';
+const isRaster = format => format === 'png' || format === 'jpeg';
 const sameFile = (left, right) => left.dev === right.dev && left.ino === right.ino;
 const sameVersion = (left, right) => sameFile(left, right) && left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
-const metadata = ({ base64, ...value }) => ({ ...value, ...(value.width && value.height ? { raster_cost: { encoded_byte_length: base64.length, rgba_byte_length: value.width * value.height * 4, document_total_included: false } } : {}) });
+// The error of one entry of a batch says which one it is; a cancelled call and a busy core keep theirs.
+const entryError = (error, index, name, signal) => signal?.aborted || error?.constructor !== Error ? error : new Error(`assets[${index}]${name === undefined ? '' : ` (${name})`}: ${error.message}`, { cause: error });
+function decoded(base64) {
+  const bytes = Buffer.from(base64, 'base64');
+  if (bytes.toString('base64') !== base64) throw new Error('base64 is not valid');
+  return bytes;
+}
+const metadata = ({ base64, ...value }) => ({ ...value, ...(value.width && value.height && isRaster(value.format) ? { raster_cost: { encoded_byte_length: base64.length, rgba_byte_length: value.width * value.height * 4, document_total_included: false } } : {}) });
 
 export class McpAssets {
   #roots;
@@ -43,6 +55,7 @@ export class McpAssets {
   }
   list() { return { root_count: this.#roots.length, assets: [...this.#assets.values()].map(metadata), usage: this.usage() }; }
   get(id) {
+    if (id.startsWith(PHOTO)) return { asset_id: id, name: id, format: 'jpeg', mime_type: 'image/jpeg', base64: id };
     const asset = this.#assets.get(id);
     if (!asset) throw new Error('Unknown asset handle; get_deck_summary lists the registered assets');
     return asset;
@@ -54,7 +67,6 @@ export class McpAssets {
     this.#version += 1;
     return { closed: id, usage: this.usage() };
   }
-  retain(bytes, format, name, dimensions = {}) { return this.retainMany([{ bytes, format, name, ...dimensions }])[0]; }
   retainMany(inputs) {
     const state = { assets: new Map(this.#assets), bytes: this.#bytes };
     const result = this.#retain(inputs, state);
@@ -102,28 +114,24 @@ export class McpAssets {
     if (isAbsolute(within) || within === '..' || within.startsWith('../') || within.startsWith('..\\')) throw new Error('Asset path escapes its approved root');
     return { path, stat };
   }
-  async registerFile(input, signal, inspectRaster) {
-    const result = await this.registerFiles([input], signal, inspectRaster);
-    return { ...result.assets[0], usage: result.usage };
-  }
   async prepareRasters(inputs, signal, prepareRaster) {
     if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > assetLimit) throw new Error('Prepare 1-32 registered rasters per batch');
     const version = this.#version;
-    const requests = inputs.map(input => {
+    const requests = inputs.map((input, index) => {
       if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'asset_id' && key !== 'params') || typeof input.asset_id !== 'string' || !input.params || typeof input.params !== 'object' || Array.isArray(input.params)) throw new Error('Invalid raster preparation input');
       const asset = this.get(input.asset_id);
-      if (!['png', 'jpeg'].includes(asset.format)) throw new Error('Preparation requires a registered PNG/JPEG');
+      if (!isRaster(asset.format)) throw entryError(new Error('Preparation requires a registered PNG/JPEG'), index, asset.name);
       return { asset, params: structuredClone(input.params) };
     });
     const prepared = [];
-    for (const { asset, params } of requests) {
+    for (const [index, { asset, params }] of requests.entries()) {
       signal?.throwIfAborted();
-      const image = await prepareRaster({ base64: asset.base64, mime_type: asset.mime_type, params }, signal);
+      const image = await prepareRaster({ base64: asset.base64, mime_type: asset.mime_type, params }, signal).catch(error => { throw entryError(error, index, asset.name, signal); });
       signal?.throwIfAborted();
       if (!image || !['image/png', 'image/jpeg'].includes(image.mime_type) || typeof image.base64 !== 'string' || image.base64.length > 1398104 || ![image.width, image.height].every(value => Number.isInteger(value) && value > 0 && value <= 4096)) throw new Error('Invalid prepared raster');
       const bytes = Buffer.from(image.base64, 'base64');
       if (bytes.toString('base64') !== image.base64) throw new Error('Invalid prepared raster encoding');
-      const format = image.mime_type === 'image/png' ? 'png' : 'jpeg';
+      const format = formatOf(image.mime_type);
       prepared.push({ bytes, format, name: `${asset.name}.prepared.${format}`, width: image.width, height: image.height });
     }
     signal?.throwIfAborted();
@@ -131,9 +139,12 @@ export class McpAssets {
     const retained = this.retainMany(prepared);
     return { assets: retained.map((asset, index) => ({ ...asset, source_asset_id: requests[index].asset.asset_id })), usage: this.usage() };
   }
-  async registerFiles(inputs, signal, inspectRaster) {
+  // Registers files of the asset roots, {path, root}, and bytes, {base64 or bytes, mime_type, name}: all or none. `inspect` says what the core makes of a
+  // picture (#inspected); it gets the whole input.
+  async register(inputs, signal, inspect) {
     if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > assetLimit) throw new Error('Register 1-32 assets per batch');
     const requests = inputs.map(input => {
+      if (Buffer.isBuffer(input?.bytes) || typeof input?.base64 === 'string') return input;
       if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'path' && key !== 'root') || typeof input.path !== 'string' || input.path.length < 1 || input.path.length > 512 || (input.root !== undefined && (!Number.isInteger(input.root) || input.root < 0 || input.root > 7))) throw new Error('Invalid asset registration input');
       return { path: input.path, root: input.root };
     });
@@ -141,26 +152,44 @@ export class McpAssets {
     const state = { assets: new Map(this.#assets), bytes: this.#bytes };
     const result = [];
     const checks = [];
-    for (const input of requests) {
+    for (const [index, { base64, ...input }] of requests.entries()) try {
       signal?.throwIfAborted();
-      const { check, ...asset } = await this.#readFile(input, signal, inspectRaster, state.assets);
+      const { check, ...file } = input.path !== undefined ? await this.#readFile(input, signal) : base64 === undefined ? input : { ...input, bytes: decoded(base64) };
+      const { source_mime_type, ...asset } = await this.#inspected(file, signal, inspect, state.assets);
       signal?.throwIfAborted();
-      const retained = this.#retain([asset], state);
-      result.push(...retained);
-      checks.push({ ...check, sha256: retained[0].sha256 });
-    }
-    for (const { root, segments, stat, sha256 } of checks) {
+      const [retained] = this.#retain([asset], state);
+      result.push({ ...retained, ...(source_mime_type ? { source_mime_type } : {}) });
+      if (check) checks.push([index, check]);
+    } catch (error) { throw entryError(error, index, input.path ?? input.name, signal); }
+    for (const [index, { root, segments, stat, sha256 }] of checks) try {
       signal?.throwIfAborted();
       const current = await this.#inspect(root, segments);
       if (!sameVersion(stat, current.stat)) {
         if (!sameFile(stat, current.stat) || stat.size !== current.stat.size || stat.mtimeNs !== current.stat.mtimeNs) throw new Error('Asset changed before batch registration');
         await this.#verifySnapshot(root, segments, current, sha256, signal);
       }
-    }
+    } catch (error) { throw entryError(error, index, requests[index].path, signal); }
     signal?.throwIfAborted();
     if (this.#version !== version) throw new Error('Asset registry changed during registration; read get_deck_summary before retrying');
     this.#commit(state);
     return { assets: result, usage: this.usage() };
+  }
+  // An asset as it is kept. A picture goes through `inspect`, which gives its size and, where the deck keeps another one in its place (an SVG for an
+  // EMF or WMF), that one as base64.
+  async #inspected({ bytes, mime_type, name = `asset.${formatOf(mime_type)}`, ...source }, signal, inspect, staged) {
+    const format = formatOf(mime_type);
+    if (!bytes.length || bytes.length > formats.get(format)[1]) throw new Error('Asset exceeds its type size limit or is empty');
+    if (!mime_type.startsWith('image/')) return { bytes, format, name };
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const existing = [...staged.values()].find(asset => asset.sha256 === sha256 && asset.format === format && asset.width !== undefined && asset.height !== undefined);
+    if (existing) return { bytes, format, name, width: existing.width, height: existing.height };
+    if (typeof inspect !== 'function') throw new Error('Picture inspection is required before registration');
+    const info = await inspect({ ...source, base64: bytes.toString('base64'), mime_type }, signal);
+    signal?.throwIfAborted();
+    const kept = info?.base64 === undefined ? bytes : Buffer.from(info.base64, 'base64');
+    if (!info || ![info.width, info.height].every(value => Number.isInteger(value) && value > 0 && value <= 4096)
+      || info.base64 === undefined && (info.mime_type !== mime_type || info.sha256 !== sha256 || info.byte_length !== bytes.length)) throw new Error('Picture inspection: dimensions or identity do not match the registered bytes');
+    return { bytes: kept, format: formatOf(info.mime_type), name, width: info.width, height: info.height, ...(info.mime_type === mime_type ? {} : { source_mime_type: mime_type }) };
   }
   async #verifySnapshot(root, segments, inspected, sha256, signal) {
     const file = await open(inspected.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -181,9 +210,9 @@ export class McpAssets {
       signal?.throwIfAborted();
     } finally { await file.close(); }
   }
-  async #readFile({ path, root: rootIndex = 0 }, signal, inspectRaster, staged) {
+  async #readFile({ path, root: rootIndex = 0 }, signal) {
     const root = this.#roots[rootIndex];
-    if (!root) throw new Error('Reading assets requires an approved --asset-dir root at server startup');
+    if (!root) throw new Error('Reading a file requires an approved --asset-dir root at server startup; without one a client sends the bytes, as base64 with mime_type');
     const segments = path.split(/[\\/]/);
     if (isAbsolute(path) || /[:\x00-\x1f]/.test(path) || segments.some(segment => !segment || segment === '.' || segment === '..' || /[. ]$/.test(segment) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment))) throw new Error('Asset path must be a regular relative filename within its approved root');
     const extension = extname(path).slice(1).toLowerCase();
@@ -210,20 +239,7 @@ export class McpAssets {
       if (length !== Number(before.size) || !sameVersion(before, after) || !sameVersion(after, current.stat)) throw new Error('Asset changed while reading');
       signal?.throwIfAborted();
       const bytes = buffer.subarray(0, length);
-      let dimensions;
-      if (format === 'png' || format === 'jpeg') {
-        const sha256 = createHash('sha256').update(bytes).digest('hex');
-        const existing = [...staged.values()].find(asset => asset.sha256 === sha256 && asset.format === format && asset.width !== undefined && asset.height !== undefined);
-        if (existing) dimensions = { width: existing.width, height: existing.height };
-        else {
-          if (typeof inspectRaster !== 'function') throw new Error('Raster inspection is required before file registration');
-          const info = await inspectRaster({ base64: bytes.toString('base64'), mime_type: definition[0] }, signal);
-          signal?.throwIfAborted();
-          if (!info || info.mime_type !== definition[0] || info.sha256 !== sha256 || info.byte_length !== length || ![info.width, info.height].every(value => Number.isInteger(value) && value > 0 && value <= 4096)) throw new Error('Raster inspection dimensions or identity do not match the registered bytes');
-          dimensions = { width: info.width, height: info.height };
-        }
-      }
-      return { bytes, format, name: basename(path), ...dimensions, check: { root, segments, stat: before } };
+      return { bytes, mime_type: definition[0], name: basename(path), check: { root, segments, stat: before, sha256: createHash('sha256').update(bytes).digest('hex') } };
     } finally { await file.close(); }
   }
 }

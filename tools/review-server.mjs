@@ -31,7 +31,7 @@ import { elementPath, isTitled, pointNow, targetOf } from './review/places.mjs';
 // of a comment is found as long as the slide shows it.
 // parts: the part presets that one request carries, and that one answer suggests. reason: the length of the reason for a suggestion.
 // attachments: the images that the first request of a comment carries. attachment_bytes: a PNG or JPEG image as the page uploads it, the
-// most that the asset registry of the MCP server takes (register_review_attachments); attachment_svg_bytes: an SVG image, whose PNG
+// most that the asset registry of the MCP server takes (register_assets); attachment_svg_bytes: an SVG image, whose PNG
 // preview, of attachment_bytes at most, comes with it. attachment_dimension: the longest side of an image or a preview in pixels, about
 // what a model looks at without scaling it down. attachment_body_bytes: an upload, as base64 in JSON. pending_attachments: the images
 // uploaded for comments that are not added or saved yet, the oldest dropped first. attachment_store_bytes: the images of one review in
@@ -1402,7 +1402,7 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			});
 		},
 		// The images of requests as uploaded, to register as assets: a PNG or JPEG image, or an SVG image itself, with its PNG preview, which
-		// takes its place where the deck cannot keep the SVG image (register_review_attachments).
+		// takes its place where the deck cannot keep the SVG image (register_assets).
 		attachmentSources(deck_id, ids) {
 			const review = reviewOf(deck_id);
 			openDeck(deck_id);

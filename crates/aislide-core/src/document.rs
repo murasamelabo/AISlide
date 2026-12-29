@@ -225,7 +225,7 @@ fn seal_with_previous(document: &mut Document, previous: Option<&Deck>) -> Resul
 /// take every difference between the two readers for an edit.
 pub(crate) fn check_origin(origin: Option<&ImportedOrigin>) -> Result<()> {
     if origin.is_none_or(|origin| origin.native) { return Ok(()); }
-    Err(Error::Unsupported("ORIGIN_FROM_EARLIER_VERSION: an earlier version of AISlide made this document from its .pptx in a way that this version does not know. Instead, open that .pptx with open_presentation (MCP: open_pptx)".into()))
+    Err(Error::Unsupported("ORIGIN_FROM_EARLIER_VERSION: an earlier version of AISlide made this document from its .pptx in a way that this version does not know. Instead, open that .pptx with open_presentation".into()))
 }
 
 /// Checks the ID of a document, also before something that takes long is made for it.

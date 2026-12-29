@@ -103,7 +103,7 @@ ${records.map((record) => `| [${record.filename}](${record.directory}/${record.f
 
 PPTXだけをAISlideのOpen PPTXで開けます。パーツを選びEdit part dataで内容を変更できます。コンサル資料の冒頭サマリと最終決定表は、内容に応じた列幅を持つ編集可能な図形・文字グループです。通常のPowerPoint表とは異なります。
 
-MCPのbest_practice_guideは、引数なしで用途を一覧し、profile_idを渡すと英語ガイドと入力スキーマを返します。主張と根拠を整理した入力をvalidate_guided_presentationへ渡し、問題を直してからcreate_guided_presentationで新規資料を作成します。export_pptxによる保存は別操作です。
+MCPのbest_practice_guideは、引数なしで用途を一覧し、profile_idを渡すと英語ガイドと入力スキーマを返します。主張と根拠を整理した入力をvalidate_guided_presentationへ渡し、問題を直してからcreate_guided_presentationで新規資料を作成します。export_fileによる保存は別操作です。
 
 48のコンサル型はすべて選択指針として保存されていますが、48種類すべてが自動作図テンプレートではありません。専用の自動型はC02・C03で、他は既存パーツの組合せまたは手動設計が必要です。readyは入力とレイアウトがコンパイル可能なことを意味し、事実の正しさや主張の妥当性を証明しません。
 

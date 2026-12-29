@@ -75,8 +75,8 @@ Those general choices do not require that reference's optional technical style.
   to make it look polished.
 - Give semantic icons by name, `icon:{name:"shield-check"}`: one icon per concept,
   the same icon for the same concept through the deck, none where the label is a
-  number or a date. `lucide_icons` finds names; `lucide_icon_assets` prepares
-  handles for fields that take a picture. Missing or unsuitable icons are a reason to
+  number or a date. `find_icons` finds names, also of Azure, AWS and GCP services;
+  `add_picture` takes one where no field has an icon. Missing or unsuitable icons are a reason to
   omit them, not to fetch unapproved assets or invent new tool parameters.
 - Register approved local image assets; preserve aspect, attribution and
   readable labels. Use screenshots or original diagrams as evidence when

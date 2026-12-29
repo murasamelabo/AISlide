@@ -1571,7 +1571,7 @@ fn example(entry: &Value) -> Value {
     fn scrub(value: &mut Value) {
         match value {
             Value::Object(object) => for (name, entry) in object.iter_mut() {
-                if name == "base64" && entry.is_string() { *entry = json!("<base64 of an approved image; through MCP, register_asset and pass asset_id instead>"); } else { scrub(entry); }
+                if name == "base64" && entry.is_string() { *entry = json!("<base64 of an approved image; through MCP, register_assets and pass asset_id instead>"); } else { scrub(entry); }
             },
             Value::Array(entries) => entries.iter_mut().for_each(scrub),
             _ => {}

@@ -37,7 +37,7 @@ Skills do not connect MCP. Label synthetic data.
 	Prefer managed parts/graphs and native charts/tables to hand-drawn ones.
 	Composition graphs need no coordinates: core arranges nodes, edges and
 	`groups` along the arrows (1-48 nodes, 64 edges); `columns` gives a grid.
-6. Register approved local images with `register_asset` / `register_assets` (1-32).
+6. Register approved local images with `register_assets` (1-32).
 	Use `asset_id` and dimensions; never output base64. `prepare_assets` batches
 	edits, keeping originals. Use `fit:"contain"` or `fit:"cover"`; without
 	`fit`, legacy stretch. Retain attribution.

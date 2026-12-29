@@ -245,7 +245,7 @@ size, the distance of the lines and the space between paragraphs from the
 content. Do not add blank paragraphs, sizes or spacing to fill a page, and do not
 write numbers into the labels of `sequence/steps-h`. Give a card a short label
 and a detail of one or two sentences. An item of `cards` and a `metric` take
-`icon:{name:"shield-check"}` (`lucide_icons` finds names): use it where the
+`icon:{name:"shield-check"}` (`find_icons` finds names): use it where the
 picture says the same as the label, for all cards of a row or for none, and leave
 `alt` out. A picture takes a `caption` where the pattern has no caption slot.
 A bold first paragraph heads the paragraphs after it.
@@ -258,19 +258,19 @@ A bold first paragraph heads the paragraphs after it.
    (`"@accent2"` or RGB). Never generate SVG/base64 through the model.
 2. Choose icons for meaning: one icon per concept, the same icon for the same
    concept through the deck, and none where the label is a number or a date.
-3. `lucide_icons({query})` searches the installed Lucide library (ISC) by name,
-   tag, category or concept, in English or Japanese ("approval", 「承認」). An
+3. `find_icons({query})` searches the installed Lucide library (ISC) by name,
+   tag, category or concept, in English or Japanese ("approval", 「承認」), and the
+   Azure, AWS and GCP service icons (`library:"azure"`), whose ID is the name. An
    unknown name is refused with near names; take one of them if it fits.
 4. The icon is decorative beside its label. Give `alt` only when it says something
    that the label does not. It keeps its color when the theme changes later: give
    the name again in `update_part` or `update_graph`.
-5. `image` fields take no names. For them, and for clients that want handles,
-   `lucide_icon_assets({icons:[{name,color}]})` renders up to 32 icons and returns
-   `icon:{asset_id,mime_type,alt}`; pass that object unchanged. Identical renders
-   reuse one handle; `close_asset` unused handles because the registry holds 32.
+5. `image` fields take a PNG or JPEG, no name and no SVG. An icon that stands alone on a slide goes in with
+   the operation `add_picture` and `icon:{name}` in the place of `asset_id`. An own
+   SVG is registered with `register_assets`; its `asset_id` in an `icon` field is drawn.
 
 Without supplied icons no decorative stand-ins are generated. Use approved
-images for step cards through `register_asset`/`prepare_assets`.
+images for step cards through `register_assets`/`prepare_assets`.
 
 ## Briefing Part Contracts
 
@@ -497,7 +497,7 @@ deterministic template execution, not a hidden AI image or layout generator.
 
 `tools/briefing-demo.mjs [new-output-directory] [--font-family installed-font]`
 builds a seven-page synthetic briefing (agenda, section divider, icon cards,
-icon rows, role shifts, step cards, checklist cards) with `lucide_icon_assets`.
+icon rows, role shifts, step cards, checklist cards) with icons by name.
 It writes PPTX, page PNGs and `proof.json`, and verifies preflight, native
 reopen and update/Undo. Use it as a geometry reference, not as factual content.
 

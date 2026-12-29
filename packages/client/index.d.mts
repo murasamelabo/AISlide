@@ -12,7 +12,7 @@ import type { AuthoringCapabilities, SearchOptions, TextSearchResult, TextReplac
 export * from './types'
 import type { FormatTextElementInput, CommentInput, ModernCommentOperation, ModernCommentStatus, TableHeaders, ElementAccessibility, ReadingOrderResult, AccessibilityReport, DocumentInspection, CleanCopyOptions, CleanCopyExport } from './types'
 import type { EditVectorInput, CombineShapesInput } from './types'
-import type { EmbedFontInput, FontInfo, FontInspection, NativeFontInspection } from './types'
+import type { EmbedFontInput, FontInfo, NativeFontInspection } from './types'
 import type { DictionaryImport, ProofingDictionary, ProofTextInput, ProofResult, FormatSnapshot, CopyFormatInput, ApplyFormatInput } from './types'
 import type { TextAssistInput, TextAssistance, ApplyTextAssistInput, SegmentedImage, SegmentationStatus, ProviderStatus } from './types'
 export type RequestOptions = { signal?: AbortSignal; capacityProfile?: CapacityProfile }
@@ -240,7 +240,6 @@ export class DocumentSession {
   replaceFont(from: string, to: string, options?: TransactionOptions): Promise<AislideDocument>
   embedFont(input: EmbedFontInput, options?: TransactionOptions): Promise<AislideDocument>
   setFontUsage(sha256: string, licenseAcknowledged: boolean, options?: TransactionOptions): Promise<AislideDocument>
-  listFonts(options?: RequestOptions): Promise<FontInspection>
   /** Apply a rich run style to [start,end) Unicode-scalar offsets in text or shape content. */
   formatText(slideId: string, input: FormatTextInput, options?: TransactionOptions): Promise<AislideDocument>
   replaceTextContent(slideId: string, input: ReplaceTextContentInput, options?: TransactionOptions): Promise<AislideDocument>

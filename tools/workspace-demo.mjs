@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Database, ShieldCheck, Cloud, Users } from 'lucide-react';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { edit, sdk } from './testing/edits.mjs';
+import { edit, openFile, sdk } from './testing/edits.mjs';
 
 const directory = resolve(process.argv[2] ?? `.artifacts/workspace-ux-${Date.now()}`);
 await mkdir(directory, { recursive: true });
@@ -53,9 +53,9 @@ try {
   await edit(call, 'add_graph', { deck_id, expected_revision: document.revision, expected_hash: document.hash, slide_id: 'architecture', id: 'graph', spec: catalog.examples[0].spec });
   document = await call('get_document', { deck_id });
   await edit(call, 'add_elements', { deck_id, expected_revision: document.revision, expected_hash: document.hash, slide_id: 'chart', elements: [await sdk.createObject({ id: 'native-chart', kind: 'chart', preset: 'column' })] });
-  await call('export_pptx', { deck_id, filename: 'workspace-source.pptx' });
+  await call('export_file', { deck_id, filename: 'workspace-source.pptx' });
   const original = await readFile(join(directory, 'workspace-source.pptx'));
-  const opened = await call('open_pptx', { base64: original.toString('base64') });
+  const opened = await openFile(call, original.toString('base64'));
   const resultId = opened.deck_id;
   await call('edit_slides', { deck_id: resultId, expected_revision: 0, operations: [
     { op: 'duplicate', slide_id: 'chart', id: 'chart-copy' },
@@ -81,9 +81,9 @@ try {
   document = await call('get_document', { deck_id: resultId });
   assert.equal(document.deck.slides.find((slide) => slide.id === 'chart').elements.find((element) => element.id === 'native-chart').series[0].values[0], oldValue);
   assert.equal(document.parts[0].stale, false);
-  await call('export_pptx', { deck_id: resultId, filename: 'workspace-edited.pptx' });
+  await call('export_file', { deck_id: resultId, filename: 'workspace-edited.pptx' });
   const edited = await readFile(join(directory, 'workspace-edited.pptx'));
-  const reopened = await call('open_pptx', { base64: edited.toString('base64') });
+  const reopened = await openFile(call, edited.toString('base64'));
   const verified = await call('get_document', { deck_id: reopened.deck_id });
   assert.deepEqual(verified.deck.slides.map((slide) => slide.id), ['chart-copy', 'icons', 'architecture', 'added', 'chart']);
   assert.equal(verified.parts[0].stale, false);

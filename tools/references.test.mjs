@@ -507,7 +507,7 @@ test('visual defaults reach planning, all specialists and authoring with explici
     assert.ok(guide.includes(`## ${heading}`), heading);
   }
   for (const phrase of ['No diagrams', 'No icons', 'text-only', 'no fixed quota', 'no suitable visual',
-    'architecture', 'concept', 'native charts', 'approved source', 'lucide_icons', 'lucide_icon_assets',
+    'architecture', 'concept', 'native charts', 'approved source', 'find_icons',
     'part_catalog', 'recommend_recipes', 'reader question', 'same ledger', 'not new MCP parameters',
     'Existing slides', 'Do not invent', 'not proof of model compliance',
     'Do not rebuild a data-linked chart', 'CHART_PREVIEW', 'CHART_PRESENTATION', 'CHART_LABEL_LAYOUT',

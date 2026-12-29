@@ -15,7 +15,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import sharp from 'sharp';
 import { coreLanes, requestCore } from './core-client.mjs';
-import { batch, edit, editSchema } from './testing/edits.mjs';
+import { batch, edit, editSchema, register, openFile, withFile, sdk } from './testing/edits.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
@@ -363,7 +363,7 @@ test('issue52 catalog queries match all whitespace-separated terms in any order 
     ];
     fixture.onRequest = async request => {
       if (request.op === 'part_catalog') return { version: 1, presets, schema: { marker: 'FULL_SCHEMA' }, style: 'Synthetic', default_bounds: {} };
-      if (request.op === 'architecture_icons') return { version: 1, release: 'synthetic', configured: true, message: 'Ready', providers: ['azure'], icons };
+      if (request.op === 'architecture_icons') return { version: 1, release: 'synthetic', configured: true, message: 'Ready', providers: [{ id: 'azure', name: 'Azure', notice: 'Synthetic notice', archives: [{ id: 'a.zip' }] }], icons };
       if (request.op === 'layout_patterns') return { version: 1, patterns, guidance: ['Use frames unchanged'], tokens: {} };
       if (request.op === 'rank_layout_patterns') return { part: { preset: request.part, sensitivity: 'strict' }, patterns: [{ pattern_id: 'split/1-1', fit: 'stretch', distortion: 0, area_used: 0.8 }] };
       throw new Error(`Unexpected request: ${request.op}`);
@@ -383,11 +383,21 @@ test('issue52 catalog queries match all whitespace-separated terms in any order 
     const blankFullParts = await call('part_catalog', { query: '   ', detail: 'full' });
     assert.deepEqual(blankFullParts.schema, { marker: 'FULL_SCHEMA' });
 
-    const sentinelA = await call('architecture_icons', { provider: 'azure', query: 'security sentinel', detail: 'summary' });
-    const sentinelB = await call('architecture_icons', { provider: 'azure', query: 'sentinel azure', detail: 'summary' });
+    const sentinelA = await call('find_icons', { library: 'azure', query: 'security sentinel', detail: 'summary' });
+    const sentinelB = await call('find_icons', { library: 'azure', query: 'sentinel azure', detail: 'summary' });
     assert.equal(sentinelA.total, 1);
-    assert.equal(sentinelA.icons[0].id, 'azure/microsoft-sentinel');
+    assert.equal(sentinelA.icons[0].name, 'azure/microsoft-sentinel');
     assert.deepEqual(sentinelA.icons, sentinelB.icons);
+    assert.deepEqual([sentinelA.cloud.configured, sentinelA.libraries, sentinelA.found], [true, [{ id: 'azure', name: 'Azure', notice: 'Synthetic notice' }], { azure: 1 }]);
+    // Without a library all are searched: Lucide first, then the clouds, each with its number of hits, and one paging over them.
+    const both = await call('find_icons', { query: 'security', limit: 3 });
+    assert.deepEqual([both.found.azure, both.found.aws, both.total, both.icons[0].library, both.next_offset], [icons.length, 0, both.found.lucide + icons.length, 'lucide', 3]);
+    const last = await call('find_icons', { query: 'security', offset: both.found.lucide - 1, limit: 2 });
+    assert.deepEqual(last.icons.map(({ library }) => library), ['lucide', 'azure']);
+    const everything = await call('find_icons', { detail: 'full' });
+    assert.deepEqual([everything.icons.length, everything.next_offset, everything.libraries[1].archives.length], [everything.total, null, 1]);
+    assert.deepEqual([everything.categories.azure.includes('networking'), everything.categories.lucide.includes('security')], [true, true]);
+    assert.deepEqual((await call('find_icons', { library: 'azure', category: 'Networking' })).icons.map(({ name }) => name), icons.filter(({ categories }) => categories.includes('networking')).map(({ id }) => id));
 
     const patternsA = await call('layout_patterns', { query: 'contrast split', detail: 'summary' });
     const patternsB = await call('layout_patterns', { query: 'split contrast', detail: 'summary' });
@@ -402,12 +412,12 @@ test('issue52 catalog queries match all whitespace-separated terms in any order 
     assert.ok(zeroParts.partial_matches.length > 0 && zeroParts.partial_matches.length <= 5);
     assert.deepEqual(zeroParts.partial_matches[0], { id: 'vertical-flow/rail', name: 'Vertical rail steps', matched_terms: ['rail'] });
 
-    const zeroIcons = await call('architecture_icons', { provider: 'azure', query: 'security sentinel zzzz', detail: 'summary' });
+    const zeroIcons = await call('find_icons', { library: 'azure', query: 'security sentinel zzzz', detail: 'summary' });
     assert.equal(zeroIcons.total, 0);
     assert.equal(zeroIcons.match_mode, 'all_terms');
     assert.deepEqual(zeroIcons.unmatched_terms, ['zzzz']);
     assert.equal(zeroIcons.partial_matches.length, 5);
-    assert.deepEqual(zeroIcons.partial_matches.map(entry => [entry.id, entry.matched_terms]), [
+    assert.deepEqual(zeroIcons.partial_matches.map(entry => [entry.name, entry.matched_terms]), [
       ['azure/microsoft-sentinel', ['security', 'sentinel']],
       ['azure/key-vaults', ['security']],
       ['azure/defender', ['security']],
@@ -576,7 +586,8 @@ test('issue61 part_catalog schema matches MCP input validation and core constrai
     });
     assert.equal(validColumns.type, 'group');
 
-    const preparedIcons = await call('lucide_icon_assets', { icons: [{ name: 'ShieldCheck' }, { name: 'Bot' }] });
+    const square = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>').toString('base64');
+    const { asset_id } = await register(call, { base64: square, kind: 'svg' });
     const withIconHandles = await call('create_part', {
       id: 'icon-col-handles',
       spec: {
@@ -587,8 +598,8 @@ test('issue61 part_catalog schema matches MCP input validation and core constrai
         data: {
           kind: 'icon_columns',
           items: [
-            { label: 'Item 1', detail: 'First item detail.', icon: preparedIcons.icons[0].icon },
-            { label: 'Item 2', detail: 'Second item detail.', icon: preparedIcons.icons[1].icon },
+            { label: 'Item 1', detail: 'First item detail.', icon: { asset_id } },
+            { label: 'Item 2', detail: 'Second item detail.', icon: { name: 'Bot' } },
           ],
         },
       },
@@ -687,8 +698,7 @@ test('issue61 every GraphIcon site accepts a prepared asset handle through MCP a
     };
     assert.deepEqual([...advertised].sort(), [...Object.keys(partSites), 'GraphGroup.icon', 'GraphNode.icon'].sort());
 
-    const handle = (await call('lucide_icon_assets', { icons: [{ name: 'ShieldCheck' }] })).icons[0].icon;
-    assert.ok(handle.asset_id && !handle.base64, 'the prepared icon is a handle, not inline data');
+    const handle = { asset_id: (await register(call, { base64: (await sharp({ create: { width: 4, height: 4, channels: 3, background: 'red' } }).png().toBuffer()).toString('base64'), kind: 'png' })).asset_id, alt: 'Red' };
     for (const [site, [kind, locate]] of Object.entries(partSites)) {
       const spec = structuredClone(catalog.presets.find(preset => preset.example.data.kind === kind).example);
       const [holder, property] = locate(spec.data);
@@ -940,7 +950,7 @@ test('recipe MCP previews and applies registered source images without echoing t
     await writeFile(join(directory, 'synthetic.png'), Buffer.from(base64, 'base64'));
     await feedbackMcpFixture(async ({ registrations, calls, call, fixture }) => {
       const created = await call('create_presentation', { title: 'Synthetic recipes' });
-      const asset = await call('register_asset', { path: 'synthetic.png' });
+      const asset = await register(call, { path: 'synthetic.png' });
       const selection = { deck_id: created.deck_id, slide_id: 'slide-1', id: 'recipe', variant: 'visual-left', input: { version: 1, title: 'Synthetic source', source_caption: 'Synthetic source only', takeaway: 'Preserve the figure', notes: 'Notes retained', data: { kind: 'source_reading', image: { asset_id: asset.asset_id, alt: 'Synthetic evidence figure' }, readings: [{ label: 'Order', detail: 'Supplied reading' }, { label: 'Scope', detail: 'Supplied condition' }] } } };
       const before = await call('get_document', { deck_id: created.deck_id, history: true });
       fixture.onRequest = async request => {
@@ -1011,7 +1021,7 @@ test('recipe MCP actual eight-variant workflow preserves input through PPTX reop
     assert.equal(roles.title.font_size, 40);
     assert.equal(roles.source.frame.y, 650);
     await call('edit_slides', { deck_id, expected_revision: 0, operations: Array.from({ length: cases.length - 1 }, (_unused, index) => ({ op: 'insert', id: `slide-${index + 2}`, after: `slide-${index + 1}`, title: '' })) });
-    const asset_id = (await call('register_asset', { path: 'synthetic.png' })).asset_id;
+    const asset_id = (await register(call, { path: 'synthetic.png' })).asset_id;
     inputs[1].data.image.asset_id = asset_id;
     inputs[4].data.image.asset_id = asset_id;
     const wide = await call('recommend_recipes', { intent: { relationship: 'evidence_reading', item_count: 2, has_source_image: true, source_dimensions: { width: 360, height: 120 }, reader_goal: 'trace_flow' } });
@@ -1063,11 +1073,11 @@ test('recipe MCP actual eight-variant workflow preserves input through PPTX reop
         assert.equal((await call('apply_recipe', { ...selection, expected_revision: fresh.base_revision, expected_hash: fresh.base_hash, candidate_hash: fresh.candidate_hash })).hash, candidate.candidate_hash);
       }
     }
-    const saved = await call('export_pptx', { deck_id, filename: 'recipes-synthetic.pptx' });
+    const saved = await call('export_file', { deck_id, filename: 'recipes-synthetic.pptx' });
     const bytes = await readFile(saved.path);
     assert.equal(bytes.subarray(0, 2).toString(), 'PK');
     assert.equal(createHash('sha256').update(bytes).digest('hex'), saved.sha256);
-    const reopened = await call('open_pptx', { base64: bytes.toString('base64') });
+    const reopened = await openFile(call, bytes.toString('base64'));
     const restored = await call('get_document', { deck_id: reopened.deck_id });
     assert.equal(restored.deck.slides.length, cases.length);
     for (const [index, selection] of selections.entries()) {
@@ -1135,8 +1145,8 @@ test('recipe MCP applies the recipes that show one figure, with icons by name', 
       const icons = pictures({ children: document.deck.slides[index].elements });
       assert.equal(icons.length, JSON.stringify(data).split('"icon"').length - 1, `${variant} draws each icon that was named`);
     }
-    const saved = await call('export_pptx', { deck_id, filename: 'figure-recipes.pptx' });
-    const reopened = await call('open_pptx', { base64: (await readFile(saved.path)).toString('base64') });
+    const saved = await call('export_file', { deck_id, filename: 'figure-recipes.pptx' });
+    const reopened = await openFile(call, (await readFile(saved.path)).toString('base64'));
     assert.ok((await call('get_document', { deck_id: reopened.deck_id })).parts.every(part => part.stale === false), 'the figures stay editable parts in the exported file');
     // What a variant would leave out is refused with the variant that shows it, and the schema knows no other field.
     const refused = async (variant, data) => {
@@ -1258,12 +1268,12 @@ test('issue58 MCP returns the cascaded removals of a batch, and of each batch it
 
 test('issue18 MCP exposes bounded template inspection and selection', async () => {
   await feedbackMcpFixture(async ({ call, calls, registrations, fixture }) => {
-    assert.ok(registrations.has('inspect_template'));
-    const schema = registrations.get('import_template').config.inputSchema;
+    const schema = registrations.get('open_presentation').config.inputSchema;
+    const { asset_id } = await register(call, { base64: 'UEs=', kind: 'potx' });
     const selection = { include_sample_slides: false, layout_ids: ['ppt/slideLayouts/slideLayout1.xml'], strip_sections: true, source_sha256: 'c'.repeat(64) };
-    assert.equal(schema.safeParse({ kind: 'potx', base64: 'UEs=', options: selection }).success, true);
-    for (const options of [{ unknown: true }, { layout_ids: Array(33).fill('layout') }, { master_names: Array(9).fill('Master') }, { source_sha256: 'not-a-hash' }, { include_sample_slides: 'false' }]) {
-      assert.equal(schema.safeParse({ kind: 'potx', base64: 'UEs=', options }).success, false);
+    assert.equal(schema.safeParse({ asset_id, template: selection }).success, true);
+    for (const template of [{ unknown: true }, { layout_ids: Array(33).fill('layout') }, { master_names: Array(9).fill('Master') }, { source_sha256: 'not-a-hash' }, { include_sample_slides: 'false' }]) {
+      assert.equal(schema.safeParse({ asset_id, template }).success, false);
     }
     fixture.onRequest = async request => {
       if (request.op === 'inspect_template') return { source_sha256: 'c'.repeat(64), layouts: [{ id: selection.layout_ids[0], name: 'Blank', master_id: 'master' }], masters: [{ id: 'master', name: 'Master' }] };
@@ -1271,10 +1281,10 @@ test('issue18 MCP exposes bounded template inspection and selection', async () =
       assert.equal(request.op, 'import_template');
       return { warnings: [], document: { version: 1, id: request.id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [], deck: { version: 1, title: 'Selected template', width: 1280, height: 720, slides: [{ id: 'slide-1', title: '', background: 'FFFFFF', elements: [], notes: '' }] } } };
     };
-    const inspected = await call('inspect_template', { kind: 'potx', base64: 'UEs=', capacity_profile: 'standard' });
-    assert.equal(inspected.source_sha256, selection.source_sha256);
+    const inspected = await call('inspect_file', { asset_id, include: ['template'], capacity_profile: 'standard' });
+    assert.equal(inspected.template.source_sha256, selection.source_sha256);
     assert.equal(calls.at(-1).request.capacity_profile, 'standard');
-    await call('import_template', { kind: 'potx', base64: 'UEs=', options: selection });
+    await call('open_presentation', { asset_id, template: selection });
     assert.deepEqual(calls.filter(entry => entry.request.op === 'import_template').at(-1).request.options, selection);
   });
 });
@@ -1291,7 +1301,7 @@ test('issue27 MCP returns template layout mappings without full-document payload
             layouts: [{ source_id: 'ppt/slideLayouts/slideLayout2.xml', id: 'title-content', name: 'Title and content', master_id: 'master', elements: [{ base64: 'PRIVATE_LAYOUT_BYTES' }] }] },
           slides: [{ id: 'slide-1', title: '', background: 'FFFFFF', elements: [], notes: 'PRIVATE_NOTES' }] } } };
     };
-    const imported = await call('import_template', { kind: 'potx', base64: 'UEs=' });
+    const imported = await openFile(call, 'UEs=', { kind: 'potx' });
     assert.deepEqual(imported.masters, [{ id: 'master', name: 'Brand' }]);
     assert.deepEqual(imported.layouts, [{ source_id: 'ppt/slideLayouts/slideLayout2.xml', id: 'title-content', name: 'Title and content', master_id: 'master' }]);
     const count = calls.length;
@@ -1303,7 +1313,7 @@ test('issue27 MCP returns template layout mappings without full-document payload
   });
 });
 
-test('issue78 and issue79 import_template reports theme fonts and template effects without failing when the report is unavailable', async () => {
+test('issue78 and issue79 a template that is opened reports theme fonts and template effects without failing when the report is unavailable', async () => {
   await feedbackMcpFixture(async ({ call, calls, registrations, fixture }) => {
     const created = id => ({ version: 1, id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [], deck: { version: 1, title: 'Template', width: 1280, height: 720, slides: [{ id: 'slide-1', title: '', background: 'FFFFFF', elements: [], notes: '' }] } });
     const fonts = [{ theme: 'Brand', slots: { minor: { east_asian: { state: 'empty', font: 'Yu Gothic', installed: true } } } }];
@@ -1316,26 +1326,26 @@ test('issue78 and issue79 import_template reports theme fonts and template effec
       if (!reportable) throw new Error('inspection failed');
       return { import: effects };
     };
-    const options = { strip_transitions: true, strip_animations: false };
-    const imported = await call('import_template', { kind: 'potx', base64: 'UEs=', options });
+    const template = { strip_transitions: true, strip_animations: false };
+    const imported = await openFile(call, 'UEs=', { kind: 'potx', template });
     assert.deepEqual(imported.theme_fonts, fonts);
     assert.deepEqual(imported.template_effects, effects);
     assert.equal('warnings' in imported, false);
     // The same selection and stripping run again on the original bytes, so the report matches what was imported.
     const inspection = calls.filter(entry => entry.request.op === 'inspect_template').at(-1).request;
-    assert.deepEqual({ kind: inspection.kind, options: inspection.options }, { kind: 'potx', options });
+    assert.deepEqual({ kind: inspection.kind, options: inspection.options }, { kind: 'potx', options: template });
     reportable = false;
-    const unavailable = await call('import_template', { kind: 'potx', base64: 'UEs=' });
+    const unavailable = await openFile(call, 'UEs=', { kind: 'potx' });
     assert.match(unavailable.template_effects.unavailable, /inspection failed/);
     assert.deepEqual(unavailable.theme_fonts, fonts);
     // A THMX theme has no slide master transitions to report. What the file has otherwise than the deck shows it is told.
     warnings = ['THEME_COLORS_APPROXIMATED: synthetic'];
-    const theme = await call('import_template', { kind: 'thmx', base64: 'UEs=' });
+    const theme = await openFile(call, 'UEs=', { kind: 'thmx' });
     assert.equal('template_effects' in theme, false);
     assert.deepEqual(theme.warnings, warnings);
-    const schema = registrations.get('import_template').config.inputSchema;
-    assert.equal(schema.safeParse({ kind: 'potx', base64: 'UEs=', options: { strip_transitions: 'yes' } }).success, false);
-    assert.equal(registrations.get('inspect_template').config.inputSchema.safeParse({ kind: 'potx', base64: 'UEs=', options: { strip_animations: true } }).success, true);
+    const { asset_id } = await register(call, { base64: 'UEs=', kind: 'potx' });
+    assert.equal(registrations.get('open_presentation').config.inputSchema.safeParse({ asset_id, template: { strip_transitions: 'yes' } }).success, false);
+    assert.equal(registrations.get('inspect_file').config.inputSchema.safeParse({ asset_id, template: { strip_animations: true } }).success, true);
   });
 });
 
@@ -1554,7 +1564,7 @@ test('comparison panels MCP keeps strict paired rows and expands reusable image 
   try {
     await writeFile(join(directory, 'indicator.png'), 'Synthetic raster fixture');
     await feedbackMcpFixture(async ({ call, calls, registrations }) => {
-      const asset = await call('register_asset', { path: 'indicator.png' });
+      const asset = await register(call, { path: 'indicator.png' });
       const created = await call('create_presentation', { title: 'Synthetic comparison' });
       const spec = { version: 1, preset: 'contrast/panels', title: '', data: { kind: 'comparison_panels', transition: false, panels: [{ label: 'Before', items: [{ text: 'Separate signals', icon: { asset_id: asset.asset_id } }] }, { label: 'After', items: [{ text: 'Shared signals', icon: { asset_id: asset.asset_id } }] }] } };
       const input = { deck_id: created.deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), operations: [{ op: 'add_part', slide_id: 'slide-1', id: 'comparison', spec }] };
@@ -1570,53 +1580,40 @@ test('comparison panels MCP keeps strict paired rows and expands reusable image 
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test('briefing parts MCP keeps strict data and Lucide assets return reusable icon objects', async () => {
+test('briefing parts MCP keeps strict data, finds Lucide icons and draws the handle of an SVG', async () => {
   await feedbackMcpFixture(async ({ call, calls, registrations, fixture }) => {
-    const found = await call('lucide_icons', { query: 'shield check' });
-    assert.equal(found.license, 'ISC');
+    const found = await call('find_icons', { library: 'lucide', query: 'shield check' });
+    assert.deepEqual(found.libraries.map(({ id, license }) => [id, license]), [['lucide', 'ISC']]);
     assert.ok(found.icons.some(icon => icon.name === 'ShieldCheck'));
-    const security = await call('lucide_icons', { category: 'security', limit: 5 });
+    const security = await call('find_icons', { library: 'lucide', category: 'security', limit: 5 });
     assert.ok(security.icons.length > 0 && security.icons.length <= 5 && security.icons.every(icon => icon.categories.includes('security')));
-    assert.ok((await call('lucide_icons', {})).categories.includes('security'));
+    assert.ok((await call('find_icons', { library: 'lucide' })).categories.lucide.includes('security'));
     for (const [query, expected] of [['list-checks', 'ListChecks'], ['list_checks', 'ListChecks'], ['ListChecks', 'ListChecks'], ['message-square', 'MessageSquare'], ['lock', 'Lock'], ['eye', 'Eye'], ['table', 'Table']]) {
-      const result = await call('lucide_icons', { query, limit: 1 });
+      const result = await call('find_icons', { library: 'lucide', query, limit: 1 });
       assert.equal(result.icons[0]?.name, expected, query);
     }
-    assert.ok(!(await call('lucide_icons', { query: 'eye', limit: 50 })).icons.some(icon => icon.name === 'BadgeJapaneseYen'));
+    assert.ok(!(await call('find_icons', { library: 'lucide', query: 'eye', limit: 50 })).icons.some(icon => icon.name === 'BadgeJapaneseYen'));
     assert.equal(calls.length, 0);
     fixture.onRequest = async request => {
-      assert.equal(request.op, 'create_graph_icon');
+      if (request.op === 'create_asset') return { svg: request.base64, width: 640, height: 320.4 };
+      if (request.op !== 'create_graph_icon') return fixture.answer(request);
       assert.equal(request.mime_type, 'image/svg+xml');
       const svg = Buffer.from(request.base64, 'base64').toString();
-      assert.match(svg, /^<svg[^>]*stroke="#[0-9A-F]{6}"/);
-      assert.doesNotMatch(svg, /<script|href=/i);
       return { base64: Buffer.from(`synthetic-png:${createHash('sha256').update(svg).digest('hex')}`).toString('base64'), mime_type: 'image/png', alt: request.alt };
     };
-    const prepared = await call('lucide_icon_assets', { icons: [{ name: 'ShieldCheck', color: 'c4314b' }, { name: 'ShieldCheck', color: 'C4314B' }, { name: 'Bot', stroke_width: 2, alt: 'Agent' }] });
-    assert.equal(prepared.icons.length, 3);
-    assert.deepEqual(Object.keys(prepared.icons[0].icon).sort(), ['alt', 'asset_id', 'mime_type']);
-    assert.equal(prepared.icons[0].icon.asset_id, prepared.icons[1].icon.asset_id);
-    assert.notEqual(prepared.icons[0].icon.asset_id, prepared.icons[2].icon.asset_id);
-    assert.equal(prepared.icons[2].icon.alt, 'Agent');
-    assert.equal(prepared.icons[0].icon.alt, 'Shield Check icon');
-    const aliases = await call('lucide_icon_assets', { icons: [{ name: 'History' }, { name: 'RotateCcwClock' }, { name: 'Fingerprint' }, { name: 'FingerprintPattern' }] });
-    assert.deepEqual(aliases.icons.map(icon => icon.name), ['RotateCcwClock', 'RotateCcwClock', 'FingerprintPattern', 'FingerprintPattern']);
-    assert.equal(aliases.icons[0].icon.asset_id, aliases.icons[1].icon.asset_id);
-    assert.equal(aliases.icons[2].icon.asset_id, aliases.icons[3].icon.asset_id);
-    const assets = registrations.get('lucide_icon_assets');
-    const unknown = await assets.callback(assets.config.inputSchema.parse({ icons: [{ name: 'NotALucideIcon' }] }), { signal: new AbortController().signal });
-    assert.equal(unknown.isError, true);
-    assert.match(unknown.content[0].text, /Unknown Lucide icon/);
-    for (const invalid of [{ icons: [] }, { icons: [{ name: 'shield' }] }, { icons: [{ name: 'Bot', color: '@accent1' }] }, { icons: [{ name: 'Bot', stroke_width: 5 }] }, { icons: [{ name: 'Bot', extra: true }] }]) assert.equal(assets.config.inputSchema.safeParse(invalid).success, false);
-    fixture.onRequest = undefined;
+    const drawing = '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="4" height="2"/></svg>';
+    const vector = await register(call, { base64: Buffer.from(drawing).toString('base64'), kind: 'svg' });
+    assert.deepEqual([vector.format, vector.width, vector.height, vector.raster_cost], ['svg', 640, 320, undefined]);
+    // The core makes an SVG of a metafile, and the deck keeps that one.
+    const metafile = await register(call, { base64: Buffer.from(drawing).toString('base64'), kind: 'emf' });
+    assert.deepEqual([metafile.asset_id, metafile.format, metafile.source_mime_type], [vector.asset_id, 'svg', 'image/emf']);
     const created = await call('create_presentation', { title: 'Synthetic briefing' });
-    const icon = prepared.icons[0].icon;
+    const icon = { asset_id: vector.asset_id, alt: 'Own drawing' };
     const spec = { version: 1, preset: 'list-horizontal/icon-cards', title: '', data: { kind: 'icon_cards', numbered: true, message: { text: 'Synthetic message' }, cards: [{ label: 'First', detail: 'Detail', icon }, { label: 'Second', points: ['One', 'Two'], tag: 'Tag' }] }, layout: { x: 48, y: 120, width: 1184, height: 540, show_title: false } };
     await call('apply_operations', { deck_id: created.deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), operations: [{ op: 'add_part', slide_id: 'slide-1', id: 'cards', spec }] });
     const forwarded = calls.at(-1).request.operations[0].spec.data.cards[0].icon;
-    assert.equal(forwarded.asset_id, undefined);
-    assert.equal(forwarded.mime_type, 'image/png');
-    assert.ok(forwarded.base64.length > 0);
+    assert.deepEqual(forwarded, { base64: Buffer.from(`synthetic-png:${createHash('sha256').update(drawing).digest('hex')}`).toString('base64'), mime_type: 'image/png', alt: 'Own drawing' });
+    fixture.onRequest = undefined;
     const schema = editSchema(registrations, 'add_part');
     const input = { deck_id: created.deck_id, expected_revision: 1, slide_id: 'slide-1', id: 'briefing', spec };
     const valid = [
@@ -1906,7 +1903,7 @@ test('roundtrip feedback MCP timings count core calls without duplicating docume
     const pending = Promise.withResolvers();
     const started = Promise.withResolvers();
     fixture.onRequest = async () => { started.resolve(); return pending.promise; };
-    const first = invoke('create_graph_icon', { base64: 'c3ludGhldGlj', mime_type: 'image/png' });
+    const first = invoke('register_assets', { assets: [{ base64: 'c3ludGhldGlj', mime_type: 'image/png' }] });
     await started.promise;
     const concurrent = await invoke('get_deck_summary', { deck_id });
     assert.equal(concurrent._meta.aislide_timing.core_calls, 0);
@@ -2007,15 +2004,15 @@ test('retest registered rasters expose validated dimensions and preserve image f
         if (!input.equals(bytes)) throw new Error('Invalid raster image');
         return { width: 200, height: 100, mime_type: 'image/png', byte_length: input.length, sha256: createHash('sha256').update(input).digest('hex') };
       };
-      const asset = await call('register_asset', { path: 'image.png' });
+      const asset = await register(call, { path: 'image.png' });
       assert.equal(asset.width, 200);
       assert.equal(asset.height, 100);
       assert.equal(asset.base64, undefined);
       const before = calls.length;
-      assert.equal((await call('register_asset', { path: 'image.png' })).asset_id, asset.asset_id);
+      assert.equal((await register(call, { path: 'image.png' })).asset_id, asset.asset_id);
       assert.equal(calls.length, before, 'Immutable raster metadata must be reused');
-      const tool = registrations.get('register_asset');
-      const invalid = await tool.callback(tool.config.inputSchema.parse({ path: 'invalid.png' }), { signal: new AbortController().signal });
+      const tool = registrations.get('register_assets');
+      const invalid = await tool.callback(tool.config.inputSchema.parse({ assets: [{ path: 'invalid.png' }] }), { signal: new AbortController().signal });
       assert.equal(invalid.isError, true);
       assert.equal((await call('get_deck_summary')).assets.length, 1);
       fixture.onRequest = undefined;
@@ -2039,13 +2036,13 @@ test('retest raster registration rejects invalid dimensions and late cancellatio
     const assets = await McpAssets.create([directory]);
     const info = { width: 200, height: 100, mime_type: 'image/png', byte_length: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
     for (const change of [{ width: undefined, height: undefined }, { width: 0 }, { height: NaN }, { width: 4097 }, { height: 0.5 }, { sha256: '0'.repeat(64) }, { mime_type: 'image/jpeg' }, { byte_length: 0 }]) {
-      await assert.rejects(() => assets.registerFile({ path: 'image.png' }, new AbortController().signal, async () => ({ ...info, ...change })), /inspection|dimensions/i);
+      await assert.rejects(() => assets.register([{ path: 'image.png' }], new AbortController().signal, async () => ({ ...info, ...change })), /inspection|dimensions/i);
       assert.deepEqual(assets.list().assets, []);
     }
     const controller = new AbortController();
-    await assert.rejects(() => assets.registerFile({ path: 'image.png' }, controller.signal, async () => { controller.abort(); return info; }), /abort/i);
+    await assert.rejects(() => assets.register([{ path: 'image.png' }], controller.signal, async () => { controller.abort(); return info; }), /abort/i);
     assert.deepEqual(assets.list().assets, []);
-    const result = await assets.registerFile({ path: 'image.png' }, new AbortController().signal, async () => info);
+    const { assets: [result] } = await assets.register([{ path: 'image.png' }], new AbortController().signal, async () => info);
     assert.equal(result.width, 200);
     assert.equal(result.height, 100);
   } finally { await rm(directory, { recursive: true, force: true }); }
@@ -2215,14 +2212,14 @@ test('lightweight MCP reuses bounded approved local assets without round-trippin
     await writeFile(join(directory, 'large.png'), '');
     await truncate(join(directory, 'large.png'), 1048577);
     await feedbackMcpFixture(async ({ call, calls, registrations }) => {
-      const asset = await call('register_asset', { path: 'image.png' });
+      const asset = await register(call, { path: 'image.png' });
       assert.equal(asset.byte_length, image.length);
       assert.equal(asset.mime_type, 'image/png');
       assert.equal(asset.base64, undefined);
       assert.equal(asset.width, 1);
       assert.equal(asset.height, 1);
       assert.equal(calls.length, 1);
-      assert.equal((await call('register_asset', { path: 'image.png' })).asset_id, asset.asset_id);
+      assert.equal((await register(call, { path: 'image.png' })).asset_id, asset.asset_id);
       assert.equal((await call('get_deck_summary')).assets.length, 1);
       const created = await call('create_presentation', { title: 'Synthetic asset reuse' });
       await writeFile(join(directory, 'image.png'), Buffer.from('changed after registration'));
@@ -2234,9 +2231,9 @@ test('lightweight MCP reuses bounded approved local assets without round-trippin
       const spec = { version: 1, title: '', nodes: [{ id: 'node', label: 'Synthetic', x: 0, y: 88, icon: { asset_id: asset.asset_id } }] };
       await call('create_graph', { id: 'graph', spec });
       assert.deepEqual(calls.at(-1).request.spec.nodes[0].icon, { base64: image.toString('base64'), mime_type: 'image/png' });
-      const assetTool = registrations.get('register_asset');
+      const assetTool = registrations.get('register_assets');
       for (const input of [{ path: '../outside.png' }, { path: '..\\outside.png' }, { path: join(outside, 'outside.png') }, { path: 'https://example.com/image.png' }, { path: 'image.png:alternate' }, { path: 'outside-link/outside.png' }, { path: 'large.png' }, { path: 'image.png', root: 1 }]) {
-        const result = await assetTool.callback(assetTool.config.inputSchema.parse(input), { signal: new AbortController().signal });
+        const result = await assetTool.callback(assetTool.config.inputSchema.parse({ assets: [input] }), { signal: new AbortController().signal });
         assert.equal(result.isError, true, JSON.stringify(input));
       }
       const invalidBoth = editSchema(registrations, 'add_picture').safeParse({ deck_id: created.deck_id, expected_revision: added.revision, slide_id: 'slide-1', id: 'invalid', alt: '', base64: image.toString('base64'), mime_type: 'image/png', asset_id: asset.asset_id });
@@ -2248,11 +2245,22 @@ test('lightweight MCP reuses bounded approved local assets without round-trippin
       assert.deepEqual((await call('get_deck_summary')).assets, []);
       await call('close_deck', { deck_id: created.deck_id });
     }, ['--asset-dir', directory]);
-    await feedbackMcpFixture(async ({ registrations }) => {
-      const tool = registrations.get('register_asset');
-      const result = await tool.callback(tool.config.inputSchema.parse({ path: 'image.png' }), { signal: new AbortController().signal });
+    await feedbackMcpFixture(async ({ call, calls, registrations }) => {
+      const tool = registrations.get('register_assets');
+      const result = await tool.callback(tool.config.inputSchema.parse({ assets: [{ path: 'image.png' }] }), { signal: new AbortController().signal });
       assert.equal(result.isError, true);
-      assert.match(result.content[0].text, /asset-dir/);
+      assert.match(result.content[0].text, /asset-dir.*base64/);
+      // A client without a folder sends the bytes; what is no base64 or no such picture leaves nothing.
+      const bytes = image.toString('base64');
+      for (const [assets, message] of [[[{ base64: bytes, mime_type: 'image/png' }, { base64: `${bytes}!`, mime_type: 'image/png' }], /^assets\[1\]: base64 is not valid$/], [[{ base64: Buffer.alloc(1048577).toString('base64'), mime_type: 'image/png', name: 'large.png' }], /^assets\[0\] \(large\.png\): .*size limit/]]) {
+        const { isError, content: [{ text }] } = await tool.callback(tool.config.inputSchema.parse({ assets }), { signal: new AbortController().signal });
+        assert.deepEqual([isError, message.test(text), (await call('get_deck_summary')).assets], [true, true, []], text);
+      }
+      const sent = await register(call, { base64: bytes, kind: 'png', name: 'sent.png' });
+      assert.deepEqual([sent.name, sent.width, sent.base64], ['sent.png', 1, undefined]);
+      const { deck_id, revision } = await call('create_presentation', { title: 'Without a folder' });
+      await edit(call, 'add_picture', { deck_id, expected_revision: revision, slide_id: 'slide-1', id: 'sent', alt: '', asset_id: sent.asset_id });
+      assert.equal(calls.at(-1).request.operations[0].base64, bytes);
     }, []);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -2263,12 +2271,12 @@ test('lightweight MCP reuses bounded approved local assets without round-trippin
 test('scoped asset preparation is atomic cancellable and reports per-image cost without raw bytes', async () => {
   const { McpAssets } = await import('./mcp-assets.mjs');
   const assets = await McpAssets.create([]);
-  const source = assets.retain(Buffer.from('Synthetic source'), 'png', 'source.png', { width: 200, height: 100 });
+  const source = assets.retainMany([{ bytes: Buffer.from('Synthetic source'), format: 'png', name: 'source.png', width: 200, height: 100 }])[0];
   const input = { asset_id: source.asset_id, params: { resize_longest_side: 100 } };
   const prepared = { base64: Buffer.from('Synthetic prepared').toString('base64'), mime_type: 'image/png', width: 100, height: 50 };
   const before = assets.list();
   let count = 0;
-  await assert.rejects(() => assets.prepareRasters([input, input], undefined, async () => { if (++count === 2) throw new Error('Preparation failure'); return prepared; }), /Preparation failure/);
+  await assert.rejects(() => assets.prepareRasters([input, input], undefined, async () => { if (++count === 2) throw new Error('Preparation failure'); return prepared; }), /^Error: assets\[1\] \(source\.png\): Preparation failure$/);
   assert.deepEqual(assets.list(), before);
   const controller = new AbortController();
   await assert.rejects(() => assets.prepareRasters([input], controller.signal, async () => { controller.abort(); return prepared; }), /abort/i);
@@ -2295,7 +2303,7 @@ test('scoped asset preparation MCP forwards explicit core edits and returns only
   try {
     await writeFile(join(directory, 'source.png'), 'Synthetic source');
     await feedbackMcpFixture(async ({ call, fixture, registrations }) => {
-      const source = await call('register_asset', { path: 'source.png' });
+      const source = await register(call, { path: 'source.png' });
       fixture.onRequest = async request => { assert.equal(request.op, 'edit_image'); assert.deepEqual(request.params, { resize_longest_side: 100 }); return { base64: Buffer.from('Prepared fixture').toString('base64'), mime_type: 'image/png', width: 100, height: 50 }; };
       const result = await call('prepare_assets', { assets: [{ asset_id: source.asset_id, params: { resize_longest_side: 100 } }] });
       assert.equal(result.assets[0].width, 100);
@@ -2314,9 +2322,9 @@ test('scoped asset batch rolls back failed reads and reports deduplicated regist
     await writeFile(join(directory, 'second.txt'), 'Second');
     const assets = await McpAssets.create([directory]);
     const before = assets.list();
-    await assert.rejects(() => assets.registerFiles([{ path: 'first.txt' }, { path: 'missing.txt' }]), /ENOENT/);
+    await assert.rejects(() => assets.register([{ path: 'first.txt' }, { path: 'missing.txt' }]), /^Error: assets\[1\] \(missing\.txt\): ENOENT/);
     assert.deepEqual(assets.list(), before);
-    const result = await assets.registerFiles([{ path: 'first.txt' }, { path: 'second.txt' }, { path: 'first.txt' }]);
+    const result = await assets.register([{ path: 'first.txt' }, { path: 'second.txt' }, { path: 'first.txt' }]);
     assert.equal(result.assets.length, 3);
     assert.equal(result.assets[0].asset_id, result.assets[2].asset_id);
     assert.deepEqual(result.assets.map(asset => asset.name), ['first.txt', 'second.txt', 'first.txt']);
@@ -2326,18 +2334,18 @@ test('scoped asset batch rolls back failed reads and reports deduplicated regist
     });
     assert.deepEqual(assets.list().usage, result.usage);
     assert.doesNotMatch(JSON.stringify(result), /base64|First|Second/);
-    const single = await assets.registerFile({ path: 'first.txt' });
-    assert.equal(single.asset_id, result.assets[0].asset_id);
-    assert.deepEqual(single.usage, result.usage);
-    const closed = assets.close(single.asset_id);
-    assert.equal(closed.closed, single.asset_id);
+    const again = await assets.register([{ bytes: Buffer.from('First'), mime_type: 'text/plain', name: 'other.txt' }]);
+    assert.equal(again.assets[0].asset_id, result.assets[0].asset_id, 'the same bytes are one asset, from a file or not');
+    assert.deepEqual(again.usage, result.usage);
+    const closed = assets.close(again.assets[0].asset_id);
+    assert.equal(closed.closed, again.assets[0].asset_id);
     assert.equal(closed.usage.asset_count, 1);
     assert.equal(closed.usage.raw_byte_length, 6);
     assert.equal(closed.usage.remaining_assets, 31);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test('scoped asset batch MCP stays advanced with strict shape and ordered cross-root raster metadata', async () => {
+test('scoped asset batch MCP is in the first list with strict shape and ordered cross-root raster metadata', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'aislide-batch-mcp-'));
   const other = await mkdtemp(join(tmpdir(), 'aislide-batch-root-'));
   try {
@@ -2357,29 +2365,28 @@ test('scoped asset batch MCP stays advanced with strict shape and ordered cross-
         await client.connect(clientTransport);
         const initial = await client.listTools();
         assert.equal(initial.tools.length, 10);
-        assert.equal(initial.tools.some(tool => tool.name === 'register_assets'), false);
-        const found = await call('discover_tools', { query: 'register_assets' });
-        const advanced = found.tools.find(tool => tool.name === 'register_assets');
-        assert.equal(advanced.loaded, false);
-        assert.equal(advanced.read_only, false);
-        const definition = await call('get_tool_schema', { name: 'register_assets' });
+        const { inputSchema: listed } = initial.tools.find(tool => tool.name === 'register_assets');
+        assert.match(JSON.stringify(listed), /only:\[\\"base64\\"\]/);
+        const definition = await call('get_tool_schema', { name: 'register_assets', only: ['base64'] });
         assert.equal(definition.inputSchema.additionalProperties, false);
         const array = resolveSchemaRef(definition.inputSchema, definition.inputSchema.properties.assets);
         assert.equal(array.minItems, 1);
         assert.equal(array.maxItems, 32);
-        const item = resolveSchemaRef(definition.inputSchema, array.items);
+        const [item, bytes, ...others] = array.items.anyOf.map(form => resolveSchemaRef(definition.inputSchema, form));
+        assert.deepEqual([others, bytes.required, bytes.additionalProperties], [[], ['base64', 'mime_type'], false], 'the images of a review are taken in review mode only');
+        assert.ok(['image/png', 'image/emf', 'font/ttf'].every(type => bytes.properties.mime_type.enum.includes(type)));
         assert.equal(item.additionalProperties, false);
         assert.deepEqual(item.required, ['path']);
         assert.equal(item.properties.path.maxLength, 512);
         assert.equal(item.properties.root.maximum, 7);
-        assert.ok((await client.listTools()).tools.some(tool => tool.name === 'register_assets'));
         const schema = registrations.get('register_assets').config.inputSchema;
         for (const invalid of [
           {}, { assets: [] }, { assets: null }, { assets: Array(33).fill({ path: 'first.txt' }) },
           { assets: [{ path: '' }] }, { assets: [{ path: 'x'.repeat(513) }] }, { assets: [{ path: 'first.txt', root: -1 }] },
           { assets: [{ path: 'first.txt', root: 8 }] }, { assets: [{ path: 'first.txt', root: 0.5 }] },
           { assets: [{ path: 'first.txt', root: null }] }, { assets: [{ path: 'first.txt', directory }] },
-          { assets: [{ path: 'first.txt' }], root: directory },
+          { assets: [{ path: 'first.txt' }], root: directory }, { assets: [{ base64: 'QQ==' }] }, { assets: [{ base64: 'QQ==', mime_type: 'image/gif' }] },
+          { assets: [{ deck_id: randomUUID(), review_attachment: 'a0123456789abcdef' }] },
         ]) assert.equal(schema.safeParse(invalid).success, false, JSON.stringify(invalid));
         const invalid = await client.callTool({ name: 'register_assets', arguments: { assets: [{ path: 'first.txt', base64: 'ignored' }] } });
         assert.equal(invalid.isError, true);
@@ -2398,11 +2405,9 @@ test('scoped asset batch MCP stays advanced with strict shape and ordered cross-
         assert.equal(result.assets.some(asset => 'base64' in asset || 'path' in asset || 'root' in asset || 'usage' in asset), false);
         assert.equal((await call('get_deck_summary')).root_count, 2);
         assert.deepEqual((await call('get_deck_summary')).usage, result.usage);
-        assert.deepEqual((await call('register_asset', { path: 'first.txt' })).usage, result.usage);
-        for (const name of ['register_asset', 'register_assets', 'close_asset']) assert.match(registrations.get(name).config.description, /document.*encoded\/raster/i);
+        assert.deepEqual((await call('register_assets', { assets: [{ path: 'first.txt' }] })).usage, result.usage);
+        for (const name of ['register_assets', 'close_asset']) assert.match(registrations.get(name).config.description, /document.*encoded\/raster/i);
         assert.equal((await call('close_asset', { asset_id: result.assets[0].asset_id })).usage.raw_byte_length, 30);
-        for (const name of ['close_asset', 'get_document', 'undo', 'redo']) await call('get_tool_schema', { name });
-        assert.equal((await client.listTools()).tools.some(tool => tool.name === 'register_assets'), false);
       } finally { await client.close(); }
     }, ['--asset-dir', directory, '--asset-dir', other]);
   } finally { await rm(directory, { recursive: true, force: true }); await rm(other, { recursive: true, force: true }); }
@@ -2431,8 +2436,7 @@ test('scoped asset batch MCP cancellation leaves no partial usage and releases t
       try {
         await started.promise;
         assert.deepEqual(await call('get_deck_summary'), { ...before, mutation_in_progress: true });
-        const single = registrations.get('register_asset');
-        const blocked = await single.callback(single.config.inputSchema.parse({ path: 'first.txt' }), { signal: new AbortController().signal });
+        const blocked = await tool.callback(tool.config.inputSchema.parse({ assets: [{ path: 'first.txt' }] }), { signal: new AbortController().signal });
         assert.equal(blocked.isError, true);
         const payload = JSON.parse(blocked.content[0].text);
         assert.equal(payload.code, 'busy');
@@ -2468,7 +2472,7 @@ test('scoped asset batch rejects unauthorized paths and invalid files without re
     await writeFile(join(outside, 'outside.txt'), 'Outside');
     await symlink(outside, join(directory, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
     const assets = await McpAssets.create([directory]);
-    assets.retain(Buffer.from('Existing'), 'text', 'existing.txt');
+    assets.retainMany([{ bytes: Buffer.from('Existing'), format: 'text', name: 'existing.txt' }]);
     const before = assets.list();
     for (const input of [
       { path: '../outside.txt' }, { path: '..\\outside.txt' }, { path: join(outside, 'outside.txt') },
@@ -2478,15 +2482,15 @@ test('scoped asset batch rejects unauthorized paths and invalid files without re
       { path: 'folder//valid.txt' }, { path: 'bad\u0000.txt' }, { path: 'linked/outside.txt' }, { path: 'folder.txt' },
       { path: 'empty.txt' }, { path: 'unsupported.bin' }, { path: 'large.png' }, { path: 'valid.txt', root: 1 },
     ]) {
-      await assert.rejects(() => assets.registerFiles([{ path: 'valid.txt' }, input]));
+      await assert.rejects(() => assets.register([{ path: 'valid.txt' }, input]));
       assert.deepEqual(assets.list(), before, JSON.stringify(input));
     }
     for (const input of [[], Array(33).fill({ path: 'valid.txt' }), null, [{ path: 'valid.txt', root: 0.1 }], [{ path: 'valid.txt', extra: true }]]) {
-      await assert.rejects(() => assets.registerFiles(input), /1-32|Invalid asset registration/);
+      await assert.rejects(() => assets.register(input), /1-32|Invalid asset registration/);
       assert.deepEqual(assets.list(), before);
     }
     const unscoped = await McpAssets.create([]);
-    await assert.rejects(() => unscoped.registerFiles([{ path: 'valid.txt' }]), /asset-dir/);
+    await assert.rejects(() => unscoped.register([{ path: 'valid.txt' }]), /asset-dir/);
     assert.equal(unscoped.list().usage.asset_count, 0);
   } finally { await rm(directory, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); }
 });
@@ -2500,12 +2504,12 @@ test('scoped asset batch rolls back inspection errors cancellation and staged me
     await writeFile(join(directory, 'first.png'), bytes);
     await writeFile(join(directory, 'second.png'), 'Second raster');
     const assets = await McpAssets.create([directory]);
-    const cached = assets.retain(bytes, 'png', 'cached.png');
+    const [cached] = assets.retainMany([{ bytes, format: 'png', name: 'cached.png' }]);
     const before = assets.list();
     for (const failure of ['throw', 'invalid', 'cancel']) {
       const controller = new AbortController();
       let inspections = 0;
-      await assert.rejects(() => assets.registerFiles([{ path: 'first.png' }, { path: 'second.png' }], controller.signal, async () => {
+      await assert.rejects(() => assets.register([{ path: 'first.png' }, { path: 'second.png' }], controller.signal, async () => {
         inspections += 1;
         assert.deepEqual(assets.list(), before, 'No intermediate handles or dimension upgrades');
         if (inspections === 1) return info;
@@ -2519,10 +2523,10 @@ test('scoped asset batch rolls back inspection errors cancellation and staged me
     }
     const cancelled = new AbortController();
     cancelled.abort();
-    await assert.rejects(() => assets.registerFiles([{ path: 'first.png' }], cancelled.signal, async () => assert.fail('No inspection after cancellation')), /abort/i);
-    await assert.rejects(() => assets.registerFiles([{ path: 'first.png' }]), /inspection is required/);
+    await assert.rejects(() => assets.register([{ path: 'first.png' }], cancelled.signal, async () => assert.fail('No inspection after cancellation')), /abort/i);
+    await assert.rejects(() => assets.register([{ path: 'first.png' }]), /inspection is required/);
     assert.deepEqual(assets.list(), before);
-    const accepted = await assets.registerFiles([{ path: 'first.png' }], undefined, async () => info);
+    const accepted = await assets.register([{ path: 'first.png' }], undefined, async () => info);
     assert.equal(accepted.assets[0].asset_id, cached.asset_id);
     assert.equal(accepted.assets[0].width, 200);
     assert.deepEqual(accepted.usage, before.usage);
@@ -2544,7 +2548,7 @@ test('scoped asset batch detects file root and intermediate-link changes before 
       await writeFile(join(rasterRoot, 'image.png'), bytes);
       const assets = await McpAssets.create([root, rasterRoot]);
       const before = assets.list();
-      await assert.rejects(() => assets.registerFiles([{ path: 'sub/first.txt' }, { path: 'image.png', root: 1 }], undefined, async () => {
+      await assert.rejects(() => assets.register([{ path: 'sub/first.txt' }, { path: 'image.png', root: 1 }], undefined, async () => {
         if (mutation === 'first-file') await writeFile(join(root, 'sub', 'first.txt'), 'Changed');
         if (mutation === 'raster-file') await writeFile(join(rasterRoot, 'image.png'), 'Changed');
         if (mutation === 'root') {
@@ -2587,7 +2591,7 @@ test('scoped asset batch verifies unchanged bytes after a metadata-only ctime up
     await writeFile(path, content); await writeFile(join(directory, 'second.png'), raster);
     const assets = await McpAssets.create([directory]);
     const before = await stat(path, { bigint: true });
-    const result = await assets.registerFiles([{ path: 'first.txt' }, { path: 'second.png' }], undefined, async () => {
+    const result = await assets.register([{ path: 'first.txt' }, { path: 'second.png' }], undefined, async () => {
       const current = await changeMetadataOnly();
       assert.equal(current.mtimeNs, before.mtimeNs); assert.equal(current.ino, before.ino);
       assert.notEqual(current.ctimeNs, before.ctimeNs);
@@ -2608,25 +2612,25 @@ test('scoped asset batch preserves handle and raw byte budgets at atomic boundar
     const handles = await McpAssets.create([directory]);
     handles.retainMany(Array.from({ length: 31 }, (_, index) => ({ bytes: Buffer.from(`Existing ${index}`), format: 'text', name: `existing-${index}.txt` })));
     const beforeHandles = handles.list();
-    await assert.rejects(() => handles.registerFiles([{ path: 'one.txt' }, { path: 'two.txt' }]), /limit/);
+    await assert.rejects(() => handles.register([{ path: 'one.txt' }, { path: 'two.txt' }]), /limit/);
     assert.deepEqual(handles.list(), beforeHandles);
-    const full = await handles.registerFiles([{ path: 'one.txt' }]);
+    const full = await handles.register([{ path: 'one.txt' }]);
     assert.equal(full.usage.remaining_assets, 0);
-    const duplicates = await handles.registerFiles(Array(32).fill({ path: 'one.txt' }));
+    const duplicates = await handles.register(Array(32).fill({ path: 'one.txt' }));
     assert.equal(duplicates.assets.length, 32);
     assert.ok(duplicates.assets.every(asset => asset.asset_id === full.assets[0].asset_id));
     assert.deepEqual(duplicates.usage, full.usage);
     const bytes = await McpAssets.create([directory]);
-    for (let index = 0; index < 4; index += 1) bytes.retain(Buffer.alloc(16 * 1048576 - (index === 3 ? 2 : 0), index), 'pptx', `synthetic-${index}.pptx`);
+    for (let index = 0; index < 4; index += 1) bytes.retainMany([{ bytes: Buffer.alloc(16 * 1048576 - (index === 3 ? 2 : 0), index), format: 'pptx', name: `synthetic-${index}.pptx` }]);
     const beforeBytes = bytes.list();
     assert.equal(beforeBytes.usage.remaining_raw_bytes, 2);
-    await assert.rejects(() => bytes.registerFiles([{ path: 'one.txt' }, { path: 'two.txt' }]), /limit/);
+    await assert.rejects(() => bytes.register([{ path: 'one.txt' }, { path: 'two.txt' }]), /limit/);
     assert.deepEqual(bytes.list(), beforeBytes);
-    const filled = await bytes.registerFiles([{ path: 'two.txt' }]);
+    const filled = await bytes.register([{ path: 'two.txt' }]);
     assert.equal(filled.usage.raw_byte_length, 67108864);
     assert.equal(filled.usage.remaining_raw_bytes, 0);
     assert.equal(filled.usage.remaining_assets, 27);
-    assert.deepEqual((await bytes.registerFiles([{ path: 'two.txt' }])).usage, filled.usage);
+    assert.deepEqual((await bytes.register([{ path: 'two.txt' }])).usage, filled.usage);
     assert.equal(bytes.close(filled.assets[0].asset_id).usage.remaining_raw_bytes, 2);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
@@ -2640,9 +2644,9 @@ test('scoped asset batch rejects concurrent registry changes without losing inde
     await writeFile(join(directory, 'image.png'), bytes);
     const assets = await McpAssets.create([directory]);
     let concurrent;
-    await assert.rejects(() => assets.registerFiles([{ path: 'first.txt' }, { path: 'image.png' }], undefined, async () => {
+    await assert.rejects(() => assets.register([{ path: 'first.txt' }, { path: 'image.png' }], undefined, async () => {
       assert.equal(assets.list().usage.asset_count, 0);
-      assets.retain(Buffer.from('Independent'), 'text', 'independent.txt');
+      assets.retainMany([{ bytes: Buffer.from('Independent'), format: 'text', name: 'independent.txt' }]);
       concurrent = assets.list();
       return { width: 1, height: 1, mime_type: 'image/png', byte_length: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
     }), /registry changed/);
@@ -2663,7 +2667,7 @@ test('lightweight asset cache retains batches atomically at its capacity boundar
   assert.equal(assets.list().assets.length, 32);
   assets.close(saved[0].asset_id);
   assert.equal(assets.list().assets.length, 31);
-  assert.throws(() => assets.retain(Buffer.alloc(1048577), 'png', 'oversize'), /oversized/);
+  assert.throws(() => assets.retainMany([{ bytes: Buffer.alloc(1048577), format: 'png', name: 'oversize' }]), /oversized/);
   assert.equal(assets.list().assets.length, 31);
 });
 
@@ -2676,8 +2680,6 @@ test('lightweight MCP bounds default previews and catalogs while allowing explic
       if (request.op === 'preview_presentation') return { revision: 0, hash: request.document.hash, pages: (request.options.page_indices ?? [0]).map(page_index => ({ page_index, slide_id: `slide-${page_index + 1}`, image_index: 0 })), images: [{ ...image, mime_type: `image/${request.options.format ?? 'png'}` }], warnings: [], office_visual_parity: false };
       if (request.op === 'part_catalog') return { version: 1, presets, schema: { marker: 'FULL_SCHEMA' }, style: 'Synthetic', default_bounds: {} };
       if (request.op === 'architecture_icons') return { version: 1, release: 'synthetic', configured: false, message: 'Not installed', providers: [], icons: Array.from({ length: 100 }, (_, index) => ({ id: `vendor/${index}`, name: `Synthetic ${index}`, provider: 'aws', categories: ['compute'], aliases: [] })) };
-      if (request.op === 'create_graph_icon') return { base64: image.base64, mime_type: image.mime_type, alt: image.alt };
-      if (request.op === 'architecture_icon_assets') return { icons: [{ id: 'vendor/1', ...image }] };
       throw new Error(`Unexpected request: ${request.op}`);
     };
     const { deck_id } = await call('create_presentation', { title: 'Synthetic compact preview' });
@@ -2703,16 +2705,9 @@ test('lightweight MCP bounds default previews and catalogs while allowing explic
     assert.deepEqual(selected.presets[0].example, presets[0].example);
     assert.equal(selected.presets[0].data_schema.properties.kind.const, 'items');
     assert.equal((await call('part_catalog', { detail: 'full' })).presets.length, 30);
-    const icons = await call('architecture_icons', { provider: 'aws', limit: 5, offset: 95 });
+    const icons = await call('find_icons', { library: 'aws', limit: 5, offset: 95 });
     assert.equal(icons.icons.length, 5);
     assert.equal(icons.next_offset, null);
-    const prepared = await call('create_graph_icon', { base64: image.base64, mime_type: image.mime_type });
-    assert.equal(prepared.base64, undefined);
-    assert.equal(typeof prepared.asset_id, 'string');
-    assert.deepEqual(await call('create_graph_icon', { base64: image.base64, mime_type: image.mime_type, detail: 'full' }), { base64: image.base64, mime_type: image.mime_type, alt: image.alt });
-    const iconAssets = await call('architecture_icon_assets', { ids: ['vendor/1'] });
-    assert.equal(iconAssets.icons[0].asset_id, prepared.asset_id);
-    assert.equal(iconAssets.icons[0].base64, undefined);
     await call('close_deck', { deck_id });
   }, []);
 });
@@ -2791,7 +2786,7 @@ test('lightweight MCP live 14-slide authoring resumes and exports a complete nat
     assert.ok(Buffer.byteLength(JSON.stringify(listed)) < 65536);
     const created = await call('create_presentation', { title: 'Synthetic compact fourteen-slide proof' });
     const blank = await call('edit_slides', { deck_id: created.deck_id, expected_revision: created.revision, operations: Array.from({ length: 13 }, (_, index) => ({ op: 'insert', id: `slide-${index + 2}`, after: `slide-${index + 1}`, title: `Synthetic ${index + 2}` })) });
-    const asset = await call('register_asset', { path: 'synthetic.png' });
+    const asset = await register(call, { path: 'synthetic.png' });
     const operations = Array.from({ length: 14 }, (_, index) => ({ op: 'add_elements', slide_id: `slide-${index + 1}`, elements: [{ type: 'text', id: `heading-${index + 1}`, x: 80, y: 100, width: 1050, height: 90, text: `Synthetic slide ${index + 1}`, font_size: 32, color: '@dk1', bold: true }] }));
     operations.push({ op: 'add_picture', slide_id: 'slide-1', id: 'synthetic-picture', asset_id: asset.asset_id, alt: 'Synthetic square', frame: { x: 900, y: 400, width: 64, height: 64 } });
     const authored = await call('apply_operations', { deck_id: blank.deck_id, expected_revision: blank.revision, expected_hash: blank.hash, operations });
@@ -2819,8 +2814,8 @@ test('lightweight MCP live 14-slide authoring resumes and exports a complete nat
     const bytes = await readFile(presentation.path);
     assert.equal(bytes.subarray(0, 2).toString(), 'PK');
     assert.equal((await call('get_deck_summary')).decks[0].last_export.path, presentation.path);
-    const registered = await call('register_asset', { path: presentation.filename });
-    const reopened = await call('open_pptx', { asset_id: registered.asset_id });
+    const registered = await register(call, { path: presentation.filename });
+    const reopened = await call('open_presentation', { asset_id: registered.asset_id });
     assert.equal(reopened.slides, 14);
     const reopenedSummary = await call('get_deck_summary', { deck_id: reopened.deck_id });
     assert.ok(reopenedSummary.slides.every(slide => slide.element_count >= 1));
@@ -2848,7 +2843,7 @@ test('roundtrip feedback live metadata batch configures twenty-five slides with 
     await client.connect(transport);
     const { deck_id } = await call('create_presentation', { title: 'Synthetic twenty-five-slide metadata' });
     const before = await call('edit_slides', { deck_id, expected_revision: 0, operations: Array.from({ length: 24 }, (_, index) => ({ op: 'insert', id: `slide-${index + 2}`, after: `slide-${index + 1}`, title: `Synthetic ${index + 2}` })) });
-    const asset = await call('register_asset', { path: 'synthetic.png' });
+    const asset = await register(call, { path: 'synthetic.png' });
     assert.equal(asset.width, 200);
     assert.equal(asset.height, 100);
     const operations = [];
@@ -2881,10 +2876,10 @@ test('roundtrip feedback live metadata batch configures twenty-five slides with 
     check(await call('get_document', { deck_id }));
     assert.equal((await call('undo', { deck_id })).hash, before.hash);
     assert.equal((await call('redo', { deck_id })).hash, result.hash);
-    const saved = await call('export_pptx', { deck_id, filename: 'synthetic-metadata.pptx' });
+    const saved = await call('export_file', { deck_id, filename: 'synthetic-metadata.pptx' });
     const bytes = await readFile(saved.path);
-    const presentationAsset = await call('register_asset', { path: 'synthetic-metadata.pptx' });
-    const reopened = await call('open_pptx', { asset_id: presentationAsset.asset_id });
+    const presentationAsset = await register(call, { path: 'synthetic-metadata.pptx' });
+    const reopened = await call('open_presentation', { asset_id: presentationAsset.asset_id });
     check(await call('get_document', { deck_id: reopened.deck_id }));
     assert.deepEqual(await readFile(saved.path), bytes);
     context.diagnostic(JSON.stringify({ slides: 25, notes: 25, table_headers: 7, images_with_alt: 5, operations: operations.length, core_calls: response._meta.aislide_timing.core_calls, timing: response._meta.aislide_timing, source_unchanged: true }));
@@ -3169,11 +3164,13 @@ test('ordinary writes imports and previews emit requested progress and stop afte
     await feedbackMcpFixture(async ({ registrations, call, fixture }) => {
       const { deck_id } = await call('create_presentation', { title: 'Private document title' });
       const before = await call('get_document', { deck_id, history: true });
+      const { asset_id } = await register(call, { base64: 'UEsDBA==', kind: 'pptx' });
       const cases = [
         ['apply_operations', { deck_id, expected_revision: 0, expected_hash: before.document.hash, operations: [{ op: 'set_slide_background', slide_id: 'slide-1', color: 'FFFFFF' }] }],
         ['apply_transaction', { deck_id, expected_revision: 0, operations: [{ op: 'replace', path: '/deck/title', value: 'Private title' }] }],
         ['apply_operations', batch('update_notes', { deck_id, expected_revision: 0, expected_hash: before.document.hash, slide_id: 'slide-1', notes: 'Private notes' })],
-        ['open_pptx', { base64: 'UEsDBA==' }],
+        ['open_presentation', { asset_id }],
+        ['inspect_file', { asset_id, include: ['masters'] }],
         ['preview_presentation', { deck_id, options: { page_indices: [0] } }],
       ];
       for (const [name, parameters] of cases) {
@@ -3345,20 +3342,21 @@ test('issue72 every deck-creating tool reports the same open-deck limit and how 
 
     const report = { title: 'Synthetic', subtitle: '', period: '', source: 'Synthetic fixture', sections: [{ title: 'Statement', layout: 'statement', body: ['Synthetic'] }] };
     const mapping = { title: 'Synthetic', period: 'Synthetic', table_index: 0, category_column: 0, value_columns: [1], row_start: 0, row_count: 1, chart_kind: 'column' };
+    const [{ asset_id: file }, { asset_id: template }] = [await register(call, { base64: 'UEs=', kind: 'pptx' }), await register(call, { base64: 'UEsD', kind: 'potx' })];
     const attempts = {
       create_presentation: { title: 'Synthetic 9' },
       create_guided_presentation: { input: guidedExamples()[0] },
       generate_report: { prompt: 'Synthetic', slide_count: 3 },
       compile_report: { report },
       compile_data_report: { source_id: randomUUID(), mapping },
-      open_pptx: { base64: 'UEs=' },
-      import_template: { kind: 'potx', base64: 'UEs=' },
+      open_presentation: { asset_id: file },
+      'open_presentation with a template': { asset_id: template },
       recover_presentation: { document_json: '{}' },
     };
     const message = 'At most 8 open decks per session (8 open). Use get_deck_summary to find handles you no longer need and close_deck to release one; export unsaved work first.';
     const requests = calls.length;
     for (const [name, input] of Object.entries(attempts)) {
-      const tool = registrations.get(name);
+      const tool = registrations.get(name.split(' ')[0]);
       assert.equal(tool.config.inputSchema.safeParse(input).success, true, `${name}: a valid input leaves the limit as the only reason to fail`);
       const result = await tool.callback(tool.config.inputSchema.parse(input), { signal: new AbortController().signal });
       assert.equal(result.isError, true, name);
@@ -3723,7 +3721,7 @@ test('managed batch MCP live 39 slides and 21 managed roots retain metadata thro
     const sourceBytes = Buffer.from('Synthetic evidence for the managed-batch test.');
     const ingested = await call('ingest_source', { name: 'synthetic.txt', format: 'text', base64: sourceBytes.toString('base64') });
     await call('apply_transaction', { deck_id, expected_revision: blank.revision, operations: [{ op: 'add', path: '/sources/-', value: ingested.source }] });
-    await call('close_source', { source_id: ingested.source_id });
+    await call('close_asset', { source_id: ingested.source_id });
     const before = await call('get_document', { deck_id, history: true });
     const catalog = await call('part_catalog', { detail: 'full' });
     const presetIds = [
@@ -3775,15 +3773,15 @@ test('managed batch MCP live 39 slides and 21 managed roots retain metadata thro
     const restored = await call('get_document', { deck_id });
     assert.equal(restored.hash, populated.document.hash);
     assertManaged(restored);
-    const exported = await call('export_pptx', { deck_id, filename: 'managed-original.pptx' });
+    const exported = await call('export_file', { deck_id, filename: 'managed-original.pptx' });
     const originalBytes = await readFile(exported.path);
-    const opened = await call('open_pptx', { base64: originalBytes.toString('base64') });
+    const opened = await openFile(call, originalBytes.toString('base64'));
     const native = await call('get_document', { deck_id: opened.deck_id, history: true });
     assertManaged(native.document);
     assert.deepEqual(Buffer.from(native.document.origin.base64, 'base64'), originalBytes);
     assert.deepEqual(native.document.sources, before.document.sources);
     assert.deepEqual(native.document.bindings, before.document.bindings);
-    const noop = await call('export_pptx', { deck_id: opened.deck_id, filename: 'managed-noop.pptx' });
+    const noop = await call('export_file', { deck_id: opened.deck_id, filename: 'managed-noop.pptx' });
     assert.deepEqual(await readFile(noop.path), originalBytes);
     const part = native.document.parts.find(part => part.element_id === 'managed-part-0');
     const graph = native.document.parts.find(part => part.element_id === 'managed-graph-0');
@@ -3821,9 +3819,9 @@ test('managed batch MCP live 39 slides and 21 managed roots retain metadata thro
     assert.equal(failed.isError, true);
     assert.match(failed.content[0].text, /stale|modified/i);
     assert.deepEqual(await call('get_document', { deck_id: opened.deck_id, history: true }), changed);
-    const changedExport = await call('export_pptx', { deck_id: opened.deck_id, filename: 'managed-changed.pptx' });
+    const changedExport = await call('export_file', { deck_id: opened.deck_id, filename: 'managed-changed.pptx' });
     const changedBytes = await readFile(changedExport.path);
-    const changedOpened = await call('open_pptx', { base64: changedBytes.toString('base64') });
+    const changedOpened = await openFile(call, changedBytes.toString('base64'));
     const persisted = await call('get_document', { deck_id: changedOpened.deck_id });
     assertManaged(persisted);
     assert.equal(persisted.parts.find(entry => entry.element_id === part.element_id).spec.data.cells[0][0], 'Updated');
@@ -3836,7 +3834,7 @@ test('managed batch MCP live 39 slides and 21 managed roots retain metadata thro
     for (const field of ['deck', 'parts', 'sources', 'bindings', 'origin']) assert.deepEqual(undone.document[field], native.document[field]);
     assert.equal(undone.past.length, native.past.length);
     assert.equal(undone.future.length, 1);
-    const undoneExport = await call('export_pptx', { deck_id: opened.deck_id, filename: 'managed-undone.pptx' });
+    const undoneExport = await call('export_file', { deck_id: opened.deck_id, filename: 'managed-undone.pptx' });
     assert.deepEqual(await readFile(undoneExport.path), originalBytes);
     assert.deepEqual(await readFile(exported.path), originalBytes);
     assert.deepEqual(Buffer.from(ingested.source.text), sourceBytes);
@@ -3883,7 +3881,7 @@ test('feedback MCP live typed batches and authored slide import preserve content
       assert.deepEqual(initial.past, []);
     }
     const slide_id = sourceInitial.document.deck.slides[0].id;
-    const picture = await call('create_asset', { id: 'pixel', mime_type: 'image/svg+xml', size: 40, alt: 'Synthetic square', base64: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>').toString('base64'), detail: 'full' });
+    const picture = { base64: (await sharp({ create: { width: 40, height: 40, channels: 3, background: 'red' } }).png().toBuffer()).toString('base64') };
     assert.equal(Buffer.from(picture.base64, 'base64').subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
     const elements = [
       { type: 'text', id: 'text', x: 40, y: 40, width: 600, height: 140, text: 'One\nTwo', font_size: 28, color: '202525', bold: false, format: { paragraphs: [
@@ -3985,9 +3983,9 @@ test('feedback MCP live typed batches and authored slide import preserve content
     assert.equal(imported.background, 'F3F5F7');
     assert.equal(imported.layout_id, targetInitial.document.deck.slides[0].layout_id);
     assert.deepEqual(await call('get_document', { deck_id: source.deck_id, history: true }), sourceBefore);
-    const exported = await call('export_pptx', { deck_id: target.deck_id, filename: 'merged.pptx' });
+    const exported = await call('export_file', { deck_id: target.deck_id, filename: 'merged.pptx' });
     const bytes = await readFile(exported.path);
-    const native = await call('open_pptx', { base64: bytes.toString('base64') });
+    const native = await openFile(call, bytes.toString('base64'));
     const nativeBefore = await call('get_document', { deck_id: native.deck_id, history: true });
     assert.ok(nativeBefore.document.origin);
     assert.equal(nativeBefore.document.deck.slides[1].elements.find(element => element.id === 'image').base64, picture.base64);
@@ -3997,7 +3995,7 @@ test('feedback MCP live typed batches and authored slide import preserve content
     assert.match(rejected.content[0].text, /authored|native/i);
     assert.deepEqual(await call('get_document', { deck_id: target.deck_id, history: true }), targetBefore);
     assert.deepEqual(await call('get_document', { deck_id: native.deck_id, history: true }), nativeBefore);
-    const unchanged = await call('export_pptx', { deck_id: native.deck_id, filename: 'native-noop.pptx' });
+    const unchanged = await call('export_file', { deck_id: native.deck_id, filename: 'native-noop.pptx' });
     assert.deepEqual(await readFile(unchanged.path), bytes);
     await call('undo', { deck_id: target.deck_id });
     const restored = await call('get_document', { deck_id: target.deck_id, history: true });
@@ -4172,7 +4170,7 @@ test('master import MCP schemas are bounded, strict and expose read-only inspect
     await client.connect(transport);
     const tools = (await client.listTools()).tools;
     for (const [name, readOnly, required] of [
-      ['inspect_master_source', true, ['kind']],
+      ['inspect_file', true, ['asset_id']],
       ['preview_master_import', true, ['deck_id', 'expected_revision', 'expected_hash', 'input']],
       ['import_masters', false, ['deck_id', 'expected_revision', 'expected_hash', 'input', 'expected_candidate_hash']],
     ]) {
@@ -4182,9 +4180,7 @@ test('master import MCP schemas are bounded, strict and expose read-only inspect
       assert.equal(tool.annotations.openWorldHint, false);
       assert.equal(tool.inputSchema.additionalProperties, false);
       assert.deepEqual([...tool.inputSchema.required].sort(), required.sort());
-      if (name === 'inspect_master_source') {
-        assert.deepEqual(tool.inputSchema.oneOf, [{ required: ['base64'], not: { required: ['asset_id'] } }, { required: ['asset_id'], not: { required: ['base64'] } }]);
-      } else {
+      if (name !== 'inspect_file') {
         const schema = resolveSchemaRef(tool.inputSchema, tool.inputSchema.properties.input);
         assert.equal(schema.additionalProperties, false);
         assert.deepEqual([...schema.required].sort(), Object.keys(input).sort());
@@ -4194,13 +4190,17 @@ test('master import MCP schemas are bounded, strict and expose read-only inspect
         assert.equal(resolveSchemaRef(tool.inputSchema, ids.items).maxLength, 80);
       }
     }
+    const call = async (name, args) => JSON.parse((await client.callTool({ name, arguments: args })).content[0].text);
+    const { asset_id } = await register(call, { base64: Buffer.alloc(3.5 * 1048576).toString('base64'), kind: 'potx' });
     const invalid = [
-      ['inspect_master_source', { kind: 'potx' }],
-      ['inspect_master_source', { kind: 'potx', base64: input.base64, asset_id: deck_id }],
-      ['inspect_master_source', { kind: 'thmx', base64: input.base64 }],
-      ['inspect_master_source', { kind: 'potx', base64: '' }],
-      ['inspect_master_source', { kind: 'potx', base64: input.base64, path: 'source.potx' }],
-      ['inspect_master_source', { kind: 'potx', base64: input.base64, capacity_profile: 'unlimited' }],
+      ['inspect_file', {}],
+      ['inspect_file', { asset_id, base64: input.base64 }],
+      ['inspect_file', { asset_id: 'photo:meeting' }],
+      ['inspect_file', { asset_id, include: [] }],
+      ['inspect_file', { asset_id, include: ['layouts'] }],
+      ['inspect_file', { asset_id, include: ['masters'], template: {} }],
+      ['inspect_file', { asset_id, path: 'source.potx' }],
+      ['inspect_file', { asset_id, capacity_profile: 'unlimited' }],
       ['preview_master_import', { ...guarded, expected_revision: -1 }],
       ['preview_master_import', { ...guarded, expected_revision: Number.MAX_SAFE_INTEGER + 1 }],
       ['preview_master_import', { ...guarded, expected_hash: 'not-a-hash' }],
@@ -4222,9 +4222,9 @@ test('master import MCP schemas are bounded, strict and expose read-only inspect
       assert.equal(result.isError, true, name);
       assert.doesNotMatch(result.content[0].text, /Unknown deck handle|Core execution failed|unknown variant/i);
     }
-    const overBudget = await client.callTool({ name: 'inspect_master_source', arguments: { kind: 'potx', base64: 'A'.repeat(4 * 1048576), capacity_profile: 'legacy' } });
+    const overBudget = await client.callTool({ name: 'inspect_file', arguments: { asset_id, capacity_profile: 'legacy' } });
     assert.equal(overBudget.isError, true);
-    assert.match(overBudget.content[0].text, /selected capacity profile/i);
+    assert.match(overBudget.content[0].text, /exceeds capacity byte limit/i);
   } finally { await client.close(); }
 });
 
@@ -4246,7 +4246,7 @@ test('master import MCP POTX inspection, preview, apply and one Undo preserve th
   };
   try {
     await client.connect(transport);
-    const catalog = await call('inspect_master_source', { kind: 'potx', base64: exported.base64, capacity_profile: 'standard' });
+    const catalog = (await withFile(call, 'inspect_file', exported.base64, { kind: 'potx', include: ['masters'], capacity_profile: 'standard' })).masters;
     assert.equal(catalog.kind, 'potx');
     assert.equal(catalog.source_sha256, createHash('sha256').update(Buffer.from(exported.base64, 'base64')).digest('hex'));
     assert.equal(catalog.office_visual_parity, false);
@@ -4386,9 +4386,9 @@ test('P1 MCP finalization publishes a traceable new bundle without changing the 
     assert.ok(again.existing_filenames.length >= 2 && again.existing_filenames.every(filename => filename.startsWith(`${request.name}.`)), JSON.stringify(again.existing_filenames));
     assert.equal(again.status, 'not_published');
     // A single file onto a name that is taken: the error names the file and not the directory, and the file stays as it was.
-    const exported = metadata(await call('export_pptx', { deck_id, filename: 'taken.pptx' }));
+    const exported = metadata(await call('export_file', { deck_id, filename: 'taken.pptx' }));
     const first = await readFile(exported.path);
-    const refused = await client.callTool({ name: 'export_pptx', arguments: { deck_id, filename: 'taken.pptx' } });
+    const refused = await client.callTool({ name: 'export_file', arguments: { deck_id, filename: 'taken.pptx' } });
     assert.equal(refused.isError, true);
     assert.equal(refused.content[0].text, 'taken.pptx already exists in the output directory; choose another filename');
     assert.deepEqual(await readFile(exported.path), first);
@@ -4415,22 +4415,27 @@ test('MCP PowerPoint content export publishes add-in and integrity manifests las
     await edit(call, 'add_part', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'office', spec });
     const before = await call('get_document', { deck_id });
     const options = { runtime_url: 'https://localhost:4198/office.html', catalog: { kind: 'file_system', location: '\\\\localhost\\AISlideAddins' } };
-    assert.ok((await call('compile_interactive', { id: 'office', spec })).views.length > 1);
+    assert.ok((await sdk.compileInteractive({ id: 'office', spec })).views.length > 1);
     const rich = structuredClone(spec);
     rich.data.spec.appearance = 'showcase';
     rich.layout = { x: 0, y: 0, width: 1280, height: 720, show_title: true };
-    const richPayload = await call('compile_interactive', { id: 'rich-office', spec: rich });
+    const richPayload = await sdk.compileInteractive({ id: 'rich-office', spec: rich });
     assert.ok(richPayload.views.every(view => view.hotspots.length > 0));
-    const result = await call('export_powerpoint_interactive', { deck_id, filename: 'office.pptx', options });
+    const result = await call('export_interactive', { deck_id, filename: 'office.pptx', target: 'powerpoint', ...options });
     assert.equal(result.powerpoint_playback_verified, false);
     assert.deepEqual(await readdir(directory).then(names => names.sort()), ['office.addin.xml', 'office.manifest.json', 'office.pptx']);
     assert.equal(result.paths.at(-1), join(directory, 'office.manifest.json'));
     const receipt = JSON.parse(await readFile(join(directory, 'office.manifest.json'), 'utf8'));
     for (const file of receipt.files) assert.equal(createHash('sha256').update(await readFile(join(directory, file.filename))).digest('hex'), file.sha256);
-    const failed = await client.callTool({ name: 'export_powerpoint_interactive', arguments: { deck_id, filename: 'office.pptx', options } });
+    const failed = await client.callTool({ name: 'export_interactive', arguments: { deck_id, filename: 'office.pptx', target: 'powerpoint', ...options } });
     assert.equal(failed.isError, true);
-    assert.equal((await client.callTool({ name: 'export_copilot_interactive', arguments: { deck_id, filename: 'copilot.pptx', acknowledged_experimental: false } })).isError, true);
-    const experiment = await call('export_copilot_interactive', { deck_id, filename: 'copilot.pptx', acknowledged_experimental: true });
+    // What a target lacks and what belongs to the other one is said in one answer, before anything is written.
+    for (const [target, more, message] of [['powerpoint', { acknowledged_experimental: true }, /needs runtime_url and catalog; acknowledged_experimental belongs to the other target/], ['copilot', options, /needs acknowledged_experimental; runtime_url and catalog belong to/]]) {
+      const { isError, content: [{ text }] } = await client.callTool({ name: 'export_interactive', arguments: { deck_id, filename: 'other.pptx', target, ...more } });
+      assert.ok(isError && message.test(text), text);
+    }
+    assert.equal((await client.callTool({ name: 'export_interactive', arguments: { deck_id, filename: 'copilot.pptx', target: 'copilot', acknowledged_experimental: false } })).isError, true);
+    const experiment = await call('export_interactive', { deck_id, filename: 'copilot.pptx', target: 'copilot', acknowledged_experimental: true });
     assert.equal(experiment.catalog_id, 'fa000000210');
     assert.equal(experiment.experimental, true);
     assert.equal(experiment.powerpoint_playback_verified, false);
@@ -4438,12 +4443,12 @@ test('MCP PowerPoint content export publishes add-in and integrity manifests las
     const experimentReceipt = JSON.parse(await readFile(join(directory, 'copilot.manifest.json'), 'utf8'));
     assert.equal(createHash('sha256').update(await readFile(join(directory, 'copilot.pptx'))).digest('hex'), experimentReceipt.files[0].sha256);
     assert.equal((await readdir(directory)).some(name => name === 'copilot.addin.xml'), false);
-    assert.equal((await client.callTool({ name: 'export_copilot_interactive', arguments: { deck_id, filename: 'copilot.pptx', acknowledged_experimental: true } })).isError, true);
-    const lab = await call('export_copilot_interactive', { deck_id, filename: 'javascript-lab.pptx', acknowledged_experimental: true,
+    assert.equal((await client.callTool({ name: 'export_interactive', arguments: { deck_id, filename: 'copilot.pptx', target: 'copilot', acknowledged_experimental: true } })).isError, true);
+    const lab = await call('export_interactive', { deck_id, filename: 'javascript-lab.pptx', target: 'copilot', acknowledged_experimental: true,
       javascript_labs: [{ slide_id: 'slide-1', element_id: 'office', kind: 'simulator' }] });
     assert.equal(lab.javascript_lab_components, 1);
     assert.equal(lab.powerpoint_playback_verified, false);
-    assert.equal((await client.callTool({ name: 'export_copilot_interactive', arguments: { deck_id, filename: 'bad-lab.pptx', acknowledged_experimental: true,
+    assert.equal((await client.callTool({ name: 'export_interactive', arguments: { deck_id, filename: 'bad-lab.pptx', target: 'copilot', acknowledged_experimental: true,
       javascript_labs: [{ slide_id: 'slide-1', element_id: 'office', kind: 'arbitrary_code', html: '<script/>' }] } })).isError, true);
     assert.deepEqual(await call('get_document', { deck_id }), before);
   } finally { await client.close(); await rm(directory, { recursive: true, force: true }); }
@@ -4634,7 +4639,7 @@ test('get_design answers what a deck looks like, and update_design takes its des
     await call('update_design', { deck_id, expected_revision: 0, design });
     await call('set_design_field', { deck_id, expected_revision: 1, field: { master_id: 'second', kind: 'slide_number', reference_date: '2027-01-15' } });
     assert.equal((await unchanged(deck_id)).masters[1].elements[0].base64, picture.base64);
-    for (const [op, input, open] of [['export_presentation', {}, base64 => call('open_pptx', { base64 })], ...['potx', 'thmx'].map(kind => ['export_template', { kind }, base64 => call('import_template', { kind, base64 })])]) {
+    for (const [op, input, open] of [['export_presentation', {}, base64 => openFile(call, base64)], ...['potx', 'thmx'].map(kind => ['export_template', { kind }, base64 => openFile(call, base64, { kind })])]) {
       const { base64 } = await requestCore({ op, ...input, document: await call('get_document', { deck_id }) });
       await unchanged((await open(base64)).deck_id);
     }
@@ -4806,11 +4811,11 @@ test('MCP guided ledger notes separate presenter text and preserve native creati
         assert.equal(Object.hasOwn(original.guided_record.input.slides[0], 'speaker_notes'), false);
       }
       const filename = `guided-notes-${mode}.pptx`;
-      const saved = await call('export_pptx', { deck_id, filename });
+      const saved = await call('export_file', { deck_id, filename });
       const bytes = await readFile(saved.path);
       assert.equal(bytes.subarray(0, 2).toString(), 'PK');
-      const asset = await call('register_asset', { path: filename });
-      const reopened = await call('open_pptx', { asset_id: asset.asset_id });
+      const asset = await register(call, { path: filename });
+      const reopened = await call('open_presentation', { asset_id: asset.asset_id });
       const native = await call('get_document', { deck_id: reopened.deck_id });
       assert.equal(native.deck.slides[0].notes, notes);
       assert.deepEqual(native.guided_record, original.guided_record);
@@ -5376,30 +5381,32 @@ test('MCP static export preflights every output and verifies recovery without re
   try {
     await client.connect(transport);
     const tools = (await client.listTools()).tools;
-    assert.ok(tools.some(tool => tool.name === 'export_static'));
+    assert.ok(tools.some(tool => tool.name === 'export_file'));
     const created = await call('create_presentation', { title: 'Static MCP' });
     await call('edit_slides', { deck_id: created.deck_id, expected_revision: 0, operations: [{ op: 'duplicate', slide_id: 'slide-1', id: 'second' }] });
     const before = await call('get_document', { deck_id: created.deck_id });
-    const request = { deck_id: created.deck_id, filename: 'pages.png', options: { format: 'png', page_indices: [1, 0], scale: 0.5 } };
+    const request = { deck_id: created.deck_id, filename: 'pages.png', options: { page_indices: [1, 0], scale: 0.5 } };
     await writeFile(join(directory, 'pages-page-001.png'), 'existing', { flag: 'wx' });
     // A name that is taken is refused by name: the error does not show the output directory.
-    const taken = await client.callTool({ name: 'export_static', arguments: request });
+    const taken = await client.callTool({ name: 'export_file', arguments: request });
     assert.equal(taken.isError, true);
     assert.equal(taken.content[0].text, 'pages-page-001.png already exists in the output directory; choose another filename');
     assert.deepEqual(await readdir(directory), ['pages-page-001.png']);
-    const exported = await call('export_static', { ...request, filename: 'new.png' });
+    const exported = await call('export_file', { ...request, filename: 'new.png' });
     assert.deepEqual(exported.files.map(file => file.page_indices), [[1], [0]]);
     for (const file of exported.files) assert.equal((await readFile(file.path)).subarray(1, 4).toString(), 'PNG');
-    const pdf = await call('export_static', { ...request, filename: 'new.pdf', options: { format: 'pdf' } });
+    const pdf = await call('export_file', { deck_id: created.deck_id, filename: 'new.pdf' });
     assert.equal(pdf.files.length, 1); assert.equal(pdf.pdf_text_outlined, true);
     assert.equal(pdf.pdf_searchable_text, true); assert.equal(pdf.pdf_selectable_text, true);
     assert.equal(pdf.pdf_tagged, true); assert.equal(pdf.pdf_semantic_overlay, true);
     assert.equal(pdf.pdf_editable_text, false); assert.equal(pdf.pdf_ua_certified, false);
     assert.equal((await readFile(pdf.files[0].path)).subarray(0, 5).toString(), '%PDF-');
-    for (const filename of ['wrong.jpg', '../bad.png', 'CON.png']) {
-      assert.equal((await client.callTool({ name: 'export_static', arguments: { ...request, filename } })).isError, true);
+    const [jpeg] = (await call('export_file', { ...request, filename: 'one.jpg', options: { page_indices: [0], jpeg_quality: 50 } })).files;
+    assert.deepEqual([jpeg.filename, jpeg.mime_type, jpeg.path], ['one.jpg', 'image/jpeg', join(directory, 'one.jpg')]);
+    for (const filename of ['wrong.gif', 'wrong.jpeg', '../bad.png', 'CON.png', 'options.pptx', 'options.potx']) {
+      assert.equal((await client.callTool({ name: 'export_file', arguments: { ...request, filename } })).isError, true);
     }
-    assert.equal((await client.callTool({ name: 'export_static', arguments: { ...request, options: { format: 'png', shell: true } } })).isError, true);
+    assert.equal((await client.callTool({ name: 'export_file', arguments: { ...request, options: { shell: true } } })).isError, true);
     const recovered = await call('recover_presentation', { document_json: JSON.stringify(before) });
     assert.notEqual(recovered.deck_id, created.deck_id);
     assert.deepEqual(await call('get_document', { deck_id: recovered.deck_id }), before);
@@ -5429,13 +5436,13 @@ test('MCP generates, edits and saves with the GUI closed', async () => {
     await call('update_text', { deck_id: result.deck_id, slide_id: 's1', element_id: 'title', text: 'MCP edited title' });
     const deck = (await call('get_document', { deck_id: result.deck_id })).deck;
     assert.equal(deck.slides[0].elements.find((element) => element.id === 'title').text, 'MCP edited title');
-    await call('export_pptx', { deck_id: result.deck_id, filename: 'test-report.pptx' });
+    await call('export_file', { deck_id: result.deck_id, filename: 'test-report.pptx' });
     const bytes = await readFile(join(directory, 'test-report.pptx'));
     assert.equal(bytes.subarray(0, 2).toString(), 'PK');
-    const duplicate = await client.callTool({ name: 'export_pptx', arguments: { deck_id: result.deck_id, filename: 'test-report.pptx' } });
+    const duplicate = await client.callTool({ name: 'export_file', arguments: { deck_id: result.deck_id, filename: 'test-report.pptx' } });
     assert.equal(duplicate.isError, true);
     assert.deepEqual(await readFile(join(directory, 'test-report.pptx')), bytes);
-    const traversal = await client.callTool({ name: 'export_pptx', arguments: { deck_id: result.deck_id, filename: '../escape.pptx' } });
+    const traversal = await client.callTool({ name: 'export_file', arguments: { deck_id: result.deck_id, filename: '../escape.pptx' } });
     assert.equal(traversal.isError, true);
   } finally {
     await client.close();
@@ -5510,17 +5517,19 @@ test('issue78, issue79 and issue85 MCP reports theme fonts, template effects and
   };
   try {
     await client.connect(transport);
-    const options = { strip_transitions: true, strip_animations: true };
-    const inspected = await call('inspect_template', { kind: 'potx', base64: exported.base64, options });
+    const template = { strip_transitions: true, strip_animations: true };
+    const { asset_id } = await register(call, { base64: exported.base64, kind: 'potx' });
+    const { template: inspected, masters, fonts: embedded } = await call('inspect_file', { asset_id, template });
+    assert.deepEqual([masters.masters.length, embedded.fonts], [1, []]);
     const [fonts] = inspected.theme_fonts;
     assert.equal(fonts.master_id, inspected.masters[0].id);
     for (const group of ['major', 'minor']) for (const script of ['latin', 'east_asian', 'complex_script']) assert.equal(fonts[group][script].state, 'specified', `${group}.${script}`);
     assert.deepEqual(fonts.notes, []);
     assert.deepEqual(inspected.import.removed, { transitions: 0, animations: 0 });
     assert.equal(inspected.import.masters.length, inspected.masters.length);
-    assert.equal('import' in await call('inspect_template', { kind: 'potx', base64: exported.base64 }), false, 'the dry run is reported only when options ask for it');
+    assert.equal('import' in (await call('inspect_file', { asset_id })).template, false, 'the dry run is reported only when a choice asks for it');
 
-    const imported = await call('import_template', { kind: 'potx', base64: exported.base64, options });
+    const imported = await call('open_presentation', { asset_id, template });
     assert.equal(imported.theme_fonts[0].scope, 'default');
     assert.equal(imported.theme_fonts[0].minor.latin.state, 'specified');
     assert.deepEqual(imported.template_effects.removed, { transitions: 0, animations: 0 });
@@ -5531,6 +5540,34 @@ test('issue78, issue79 and issue85 MCP reports theme fonts, template effects and
     assert.equal(preflight.deck_composition.slides, 1);
     assert.equal(preflight.deck_composition.without_parts, 1);
     assert.equal(preflight.deck_composition.relationship_diagrams, 0);
+  } finally { await client.close(); }
+});
+
+test('inspect_file and open_presentation tell what a file of another kind has not', { timeout: 120000 }, async () => {
+  const client = new Client({ name: 'file-kinds-test', version: '1.0.0' });
+  const answer = async (name, args) => { const { isError, content: [{ text }] } = await client.callTool({ name, arguments: args }); return isError ? text : JSON.parse(text); };
+  const source = await sdk.createPresentation('file-kinds', 'Synthetic source');
+  try {
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs')], stderr: 'pipe', env: coreEnvironment }));
+    const files = {};
+    for (const [kind, { base64 }] of [['pptx', await source.exportPresentation()], ['thmx', await source.exportTemplate('thmx')], ['png', { base64: (await sharp({ create: { width: 2, height: 1, channels: 3, background: 'red' } }).png().toBuffer()).toString('base64') }]]) files[kind] = (await register(answer, { base64, kind })).asset_id;
+    // An encrypted presentation is an OLE file.
+    files.locked = (await register(answer, { base64: Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(504)]).toString('base64'), kind: 'pptx' })).asset_id;
+
+    const both = await answer('inspect_file', { asset_id: files.pptx, include: ['template', 'masters'] });
+    assert.match(both.template.unavailable, /^only a POTX/);
+    assert.equal(both.masters.masters.length, 1);
+    assert.deepEqual(Object.keys(await answer('inspect_file', { asset_id: files.pptx })), ['asset_id', 'format', 'masters', 'fonts']);
+    assert.match(await answer('inspect_file', { asset_id: files.thmx }), /open_presentation takes a THMX whole/);
+    assert.match(await answer('inspect_file', { asset_id: files.png }), /^This png asset has nothing to show: only a POTX/);
+    assert.match(await answer('inspect_file', { asset_id: files.locked }), /encrypted|protected|legacy/i);
+
+    assert.match(await answer('open_presentation', { asset_id: files.png }), /takes a PPTX, POTX or THMX; this asset is png/);
+    assert.match(await answer('open_presentation', { asset_id: files.locked }), /encrypted|protected|legacy/i);
+    assert.match(await answer('open_presentation', { asset_id: files.pptx, template: {} }), /is a PPTX, which is opened as it is/);
+    assert.match(await answer('open_presentation', { asset_id: files.thmx, template: {} }), /only to POTX/);
+    assert.equal((await answer('open_presentation', { asset_id: files.thmx })).format, 'thmx');
+    assert.equal((await answer('get_deck_summary', {})).decks.length, 1, 'what is refused leaves no deck');
   } finally { await client.close(); }
 });
 
@@ -5680,7 +5717,7 @@ test('issue113 MCP busy timeout returns structured error and omits edit advice o
   }, ['--busy-timeout-ms', '40']);
 });
 
-test('issue110 MCP export_pptx and finalize_presentation accept Japanese NFC/NFD filenames', { timeout: 60000 }, async () => {
+test('issue110 MCP export_file and finalize_presentation accept Japanese NFC/NFD filenames', { timeout: 60000 }, async () => {
   const outDir = await mkdtemp(join(tmpdir(), 'aislide-jp-name-'));
   try {
     const client = new Client({ name: 'issue110-test', version: '1.0.0' });
@@ -5694,7 +5731,7 @@ test('issue110 MCP export_pptx and finalize_presentation accept Japanese NFC/NFD
       await client.connect(transport);
       const created = await call('create_presentation', { title: '日本語ファイル名テスト' });
       const summary = await call('get_deck_summary', { deck_id: created.deck_id });
-      const exported = await call('export_pptx', { deck_id: created.deck_id, filename: '109_取り込み量の検証結果_性能の説明.pptx' });
+      const exported = await call('export_file', { deck_id: created.deck_id, filename: '109_取り込み量の検証結果_性能の説明.pptx' });
       assert.ok(exported.path.endsWith('109_取り込み量の検証結果_性能の説明.pptx'), exported.path);
       // NFD decomposed name normalizes to NFC and matches manifest filename!
       const finalized = await call('finalize_presentation', {
@@ -5894,7 +5931,7 @@ test('pr121 overlapping deck-creating calls each hold a slot, so the open-deck l
     const ingesting = [8, 9].map(index => invoke('ingest_source', source(index)));
     const refused = await settled(ingesting[1]);
     assert.equal(refused?.isError, true, 'a source beyond the limit is refused before any core request');
-    assert.equal(refused.content[0].text, 'At most 8 sources per session; get_deck_summary lists them and close_source releases one');
+    assert.equal(refused.content[0].text, 'At most 8 sources per session; get_deck_summary lists them and close_asset releases one');
     sourceGate.resolve();
     assert.equal((await ingesting[0]).isError, undefined);
     fixture.onRequest = undefined;
@@ -6481,7 +6518,7 @@ test('an answer above the size of one MCP message is an error that keeps the ser
       const stated = new RegExp(`^${name}: the answer is \\d+\\.\\d MiB \\((\\d+) bytes\\), above the 8\\.0 MiB \\(8388608 bytes\\) that one answer may carry\\. Nothing was changed and every deck stays open\\. `).exec(message);
       assert.ok(stated, message);
       assert.ok(Number(stated[1]) > 10 * 1048576, 'the answer was above what the client reads');
-      assert.match(message, input.history ? /Undo history.*export_pptx/ : /get_document with binary:"omit".*slide_id.*export_pptx/);
+      assert.match(message, input.history ? /Undo history.*export_file/ : /get_document with binary:"omit".*slide_id.*export_file/);
       assert.ok(Buffer.byteLength(JSON.stringify(result)) < 2048, 'the error is small');
     }
     // The server is still there, with the deck as it was.
@@ -6530,9 +6567,9 @@ test('an answer above the size of one MCP message is an error that keeps the ser
     assert.deepEqual(left.binary.map(entry => entry.path.replace(/\/\d+/g, '/0')).sort(), ['/deck/slides/0/elements/0/base64', '/deck/slides/0/elements/0/base64', '/deck/slides/0/elements/0/svg']);
     for (const { path } of left.binary) at(reviewed, path.slice(0, path.lastIndexOf('/')))[path.slice(path.lastIndexOf('/') + 1)] = at(complete, path);
     assert.equal(JSON.stringify(reviewed), JSON.stringify(complete), 'the texts under those names are as they were');
-    const exported = await call('export_pptx', { deck_id: small.deck_id, filename: 'small.pptx' });
+    const exported = await call('export_file', { deck_id: small.deck_id, filename: 'small.pptx' });
     const file = await readFile(exported.path);
-    const opened = await call('open_pptx', { base64: file.toString('base64') });
+    const opened = await openFile(call, file.toString('base64'));
     const full = await call('get_document', { deck_id: opened.deck_id });
     assert.deepEqual(Buffer.from(full.origin.base64, 'base64'), file);
     assert.equal(full.omitted, undefined);
@@ -6624,8 +6661,8 @@ test('an error that quotes a long part of its request is cut to its beginning, a
     };
     const errors = {
       // The SDK checks the arguments before a tool runs.
-      'an unknown argument': [await failed('list_fonts', { deck_id, [long]: 1 }), /^MCP error -32602: Input validation error: Invalid arguments for tool list_fonts: [^\u{1F600}]*\u{1F600}{900}/u],
-      'an unknown argument, one unit on': [await failed('list_fonts', { deck_id, [`n${long}`]: 1 }), /^MCP error -32602: Input validation error: Invalid arguments for tool list_fonts: [^\u{1F600}]*n\u{1F600}{900}/u],
+      'an unknown argument': [await failed('get_design', { deck_id, [long]: 1 }), /^MCP error -32602: Input validation error: Invalid arguments for tool get_design: [^\u{1F600}]*\u{1F600}{900}/u],
+      'an unknown argument, one unit on': [await failed('get_design', { deck_id, [`n${long}`]: 1 }), /^MCP error -32602: Input validation error: Invalid arguments for tool get_design: [^\u{1F600}]*n\u{1F600}{900}/u],
       // The core checks the document that a tool hands on.
       'an unknown field of a document': [await failed('recover_presentation', { document_json: JSON.stringify({ ...document, [long]: 1 }) }), /^[^\u{1F600}]*unknown field [^\u{1F600}]*\u{1F600}{900}/u],
       'an unknown tool': [await failed(long, {}), /^MCP error -32602: Tool \u{1F600}{900}/u],
@@ -6703,18 +6740,18 @@ test('the limit of an answer holds for every tool to the byte, and the error say
     const { deck_id } = await call('create_presentation', { title: 'Synthetic' });
     // A read-only tool that hands on what the core answers.
     let length = 8 * 1048576;
-    fixture.onRequest = request => request.op === 'list_fonts' ? { fonts: ['x'.repeat(length)] } : fixture.answer(request);
-    const refused = await invoke('list_fonts', { deck_id });
+    fixture.onRequest = request => request.op === 'search_text' ? { matches: ['x'.repeat(length)] } : fixture.answer(request);
+    const refused = await invoke('search_text', { deck_id, options: { query: 'x' } });
     assert.equal(refused.isError, true);
-    const stated = /^list_fonts: the answer is 8\.0 MiB \((\d+) bytes\), above the 8\.0 MiB \(8388608 bytes\) that one answer may carry\. Nothing was changed and every deck stays open\. Ask for less in one call: /.exec(refused.content[0].text);
+    const stated = /^search_text: the answer is 8\.0 MiB \((\d+) bytes\), above the 8\.0 MiB \(8388608 bytes\) that one answer may carry\. Nothing was changed and every deck stays open\. Ask for less in one call: /.exec(refused.content[0].text);
     assert.ok(stated, refused.content[0].text);
     // The size that the error states is the size that is compared: an answer of exactly the limit passes, one more byte does not.
     length -= Number(stated[1]) - 8 * 1048576;
-    const passed = await invoke('list_fonts', { deck_id });
+    const passed = await invoke('search_text', { deck_id, options: { query: 'x' } });
     assert.ok(!passed.isError, passed.content[0].text.slice(0, 300));
     assert.equal(Buffer.byteLength(JSON.stringify({ content: passed.content })), 8 * 1048576);
     length += 1;
-    const over = await invoke('list_fonts', { deck_id });
+    const over = await invoke('search_text', { deck_id, options: { query: 'x' } });
     assert.equal(over.isError, true);
     assert.match(over.content[0].text, /\(8388609 bytes\), above the 8\.0 MiB \(8388608 bytes\)/);
 
@@ -6735,10 +6772,10 @@ test('the limit of an answer holds for every tool to the byte, and the error say
     for (let index = 1; index <= 9; index += 1) {
       const ingested = await invoke('ingest_source', { name: `synthetic-${index}.txt`, format: 'text', base64: Buffer.from('Synthetic').toString('base64') });
       assert.equal(ingested.isError, true);
-      const kept = /^ingest_source: the answer is 8\.0 MiB .* The source is kept as source_id ([0-9a-f-]{36})\. Release it with close_source and ingest a file with fewer rows or columns: .* cannot be saved as PPTX, /.exec(ingested.content[0].text);
+      const kept = /^ingest_source: the answer is 8\.0 MiB .* The source is kept as source_id ([0-9a-f-]{36})\. Release it with close_asset and ingest a file with fewer rows or columns: .* cannot be saved as PPTX, /.exec(ingested.content[0].text);
       assert.ok(kept, ingested.content[0].text);
       assert.deepEqual((await call('get_deck_summary')).sources.map(({ source_id }) => source_id), [kept[1]]);
-      assert.deepEqual(await call('close_source', { source_id: kept[1] }), { closed: kept[1] });
+      assert.deepEqual(await call('close_asset', { source_id: kept[1] }), { closed: kept[1] });
     }
 
     // Where the text alone is above the limit, leaving out the binary does not help. The advice then names a tool that answers with less.

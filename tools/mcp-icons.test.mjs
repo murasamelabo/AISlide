@@ -7,7 +7,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { contrastRatio, defaultThemeColors } from '../packages/client/index.mjs';
 import { requestCore } from './core-client.mjs';
 import { guidedThemeColors } from './icon-names.mjs';
-import { edit } from './testing/edits.mjs';
+import { edit, register } from './testing/edits.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
@@ -166,6 +166,42 @@ test('names that Lucide does not have, and names where a picture belongs, are re
   });
 });
 
+test('an SVG where a PNG or JPEG belongs is refused with the way that it goes in, and a batch says which file it refuses', async () => {
+  await realServer(async ({ call, refused }) => {
+    const svg = { base64: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>').toString('base64'), mime_type: 'image/svg+xml', name: 'logo.svg' };
+    const png = { base64: (await sharp({ create: { width: 4, height: 4, channels: 3, background: '#336699' } }).png().toBuffer()).toString('base64'), mime_type: 'image/png', name: 'photo.png' };
+    assert.match(await refused('register_assets', { assets: [png, svg, { ...png, mime_type: 'image/jpeg', name: 'wrong.jpg' }] }), /^assets\[2\] \(wrong\.jpg\): Invalid input: /);
+    assert.match(await refused('register_assets', { assets: [png, { ...svg, base64: Buffer.from('<g/>').toString('base64') }] }), /^assets\[1\] \(logo\.svg\): Invalid input: /);
+    assert.deepEqual((await call('get_deck_summary')).assets, []);
+    const { assets: [{ asset_id }, { asset_id: photo }] } = await call('register_assets', { assets: [svg, png] });
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic pictures' });
+    const at = { deck_id, expected_revision: 0, slide_id: 'slide-1' };
+    const image = { asset_id, alt: 'Logo' };
+    const steps = { version: 1, preset: 'flow/cards', title: 'Steps', data: { kind: 'step_cards', steps: [{ label: 'First', image }, { label: 'Second' }] } };
+    const report = { title: 'Synthetic', subtitle: 'Report', period: '2026', source: 'Synthetic', sections: [{ layout: 'cover', title: 'Cover', body: [] }, { layout: 'image', title: 'Picture', body: ['Words'], image }, { layout: 'closing', title: 'End', body: [] }] };
+    for (const [path, answer] of [
+      ['/operations/0/asset_id', await edit(call, 'add_picture', { ...at, id: 'logo', ...image }, refused)],
+      ['/operations/0/spec/data/steps/0/image/asset_id', await edit(call, 'add_part', { ...at, id: 'steps', spec: steps }, refused)],
+      ['/report/sections/1/image/asset_id', await refused('compile_report', { report })],
+      ['/image/asset_id', await refused('apply_image_edit', { ...at, id: 'logo', image: { asset_id, width: 640, height: 640 } })],
+      ['/asset_id', await refused('segment_image', { asset_id })],
+    ]) assert.equal(answer, `${path} takes image/png, image/jpeg, and the asset logo.svg is image/svg+xml. An SVG goes in with the tool add_asset, or in an icon field of a part, graph or report`);
+    assert.match(await refused('prepare_assets', { assets: [{ asset_id: photo, params: {} }, { asset_id, params: {} }] }), /^assets\[1\] \(logo\.svg\): Preparation requires a registered PNG\/JPEG$/);
+    const { revision } = await call('add_asset', { ...at, id: 'logo', alt: 'Logo', size: 64, asset_id });
+    await edit(call, 'add_picture', { ...at, expected_revision: revision, id: 'photo', alt: 'Photo', asset_id: photo });
+  });
+});
+
+test('every page of the icons can be read, the last one with the next_offset of the one before', async () => {
+  await realServer(async ({ call }) => {
+    const { total } = await call('find_icons');
+    assert.ok(total > 3000, `${total} icons`);
+    const { next_offset } = await call('find_icons', { offset: total - 15, limit: 10 });
+    const last = await call('find_icons', { offset: next_offset });
+    assert.deepEqual([last.icons.length, last.icons[0].library, last.next_offset], [5, 'gcp', null]);
+  });
+});
+
 const guidedSlide = (id, headline, spec) => ({ id, section: 'Overview', headline, sentence_form: 'explanation', pattern_id: 'native-part', question: 'What does the platform do?', parent_message: 'governing', transition: 'Therefore',
   parallel_basis: 'capability', part: spec, support: [{ clause: headline, body_paths: ['/data'], evidence_ids: ['plan'] }], numbers: [] });
 const guidedInput = (spec, more) => ({ version: 1, profile_id: 'technical-explainer', title: 'Synthetic icons', audience: 'Operations', purpose: 'Explain the platform', governing_message: 'The platform prevents and recovers.', language: 'en',
@@ -206,7 +242,7 @@ test('a correction of a stored outline draws its icons as the same outline sent 
     const created = async (input_id) => (await call('get_document', { deck_id: (await call('create_guided_presentation', { input_id })).deck_id })).deck;
     const colors = async (input_id) => Promise.all((await created(input_id)).slides.map(({ elements }) => inks(elements)));
     // A picture that the client has prepared itself keeps its color. Its handle is released before the correction.
-    const { icons: [{ icon: { asset_id } }] } = await call('lucide_icon_assets', { icons: [{ name: 'Coins', color: '2E4057' }] });
+    const { asset_id } = await register(call, { base64: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="9" fill="#2E4057"/></svg>').toString('base64'), kind: 'svg' });
     const slides = (more = []) => [guidedSlide('first', 'The platform covers prevention and recovery in one place', rows({ name: 'shield-check' }, { asset_id })),
       guidedSlide('second', 'The platform watches its services and its users', rows({ name: 'radar', color: '@accent2' }, { name: 'users-round' })), ...more];
     const outline = (brand_color, more) => guidedInput(null, { brand_color, slides: slides(more) });

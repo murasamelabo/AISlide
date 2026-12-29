@@ -15,7 +15,8 @@ While the mode is on, `propose_presentation`, `accept_proposal` and
   in every answer. Present a proposal as candidates, not as analysis.
 - While the mode is on, `create_presentation`, `create_guided_presentation`,
   `compile_report`, `generate_report`, `compile_data_report` and
-  `import_template` need `plan_id`. Opening, recovery and edits do not.
+  `open_presentation` with a template need `plan_id`. Opening a PPTX, recovery
+  and edits do not.
 - It checks that the plan exists, not that the deck follows it. Only the two
   guided tools compare an input with the plan, and they report without
   refusing. Following the plan is your part.
@@ -149,8 +150,9 @@ While the mode is on, `propose_presentation`, `accept_proposal` and
 - A first request may carry `attachments`: up to three images that the user
   attached as a reference or as material. The read that marks the request
   seen shows them after its text; see them again with
-  `get_review_attachments`. To put one in the deck, as the request asks, call
-  `register_review_attachments` and place each asset with the call that its
+  `attachment_ids` of `list_review_comments`. To put one in the deck, as the
+  request asks, call `register_assets` with
+  `assets:[{deck_id,review_attachment}]` and place each asset with the call that its
   `place_with` names: `apply_operations: add_picture`, the operation, for a PNG
   or JPEG image, or for the PNG preview of an SVG image whose content the core
   does not keep, and the tool `add_asset` for an SVG image kept as a vector. An image is the user's

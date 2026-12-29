@@ -8,7 +8,7 @@ import { Users, Server, Database, ShieldCheck, Cloud, Router } from 'lucide-reac
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { unzipSync } from 'fflate';
-import { edit } from './testing/edits.mjs';
+import { edit, openFile, sdk } from './testing/edits.mjs';
 
 const withIcons = process.argv.includes('--icons');
 const withCloudIcons = process.argv.includes('--cloud-icons');
@@ -35,7 +35,7 @@ const call = async (name, args = {}) => {
 };
 
 async function cloudExamples() {
-  const catalog = await call('architecture_icons');
+  const catalog = await sdk.architectureIcons();
   assert.ok(catalog.configured, catalog.message ?? 'Local cloud icon consent is required; this demo never installs or downloads artwork');
   const identities = {
     awsCloud: 'aws/group/aws-cloud', awsRegion: 'aws/group/region', awsVpc: 'aws/group/virtual-private-cloud-vpc',
@@ -55,7 +55,7 @@ async function cloudExamples() {
   const ids = [...new Set(Object.values(identities))];
   assert.ok(ids.length <= 60);
   for (const id of ids) assert.ok(metadata.has(id), `Missing catalog identity: ${id}`);
-  const result = await call('architecture_icon_assets', { ids });
+  const result = await sdk.architectureIconAssets(ids);
   assert.deepEqual(result.icons.map((icon) => icon.id).sort(), [...ids].sort());
   let rawBytes = 0;
   const assets = new Map(result.icons.map((asset) => {
@@ -72,7 +72,7 @@ async function cloudExamples() {
   }));
   assert.ok(rawBytes <= 4 * 1024 * 1024);
   const svg = renderToStaticMarkup(createElement(Users, { size: 24, color: '#263238', strokeWidth: 2 }));
-  const users = await call('create_graph_icon', { base64: Buffer.from(svg).toString('base64'), mime_type: 'image/svg+xml', alt: 'External clients (Lucide Users)' });
+  const users = await sdk.createGraphIcon({ base64: Buffer.from(svg).toString('base64'), mime_type: 'image/svg+xml', alt: 'External clients (Lucide Users)' });
   const icon = (role) => role === 'users' ? users : assets.get(identities[role]);
   const node = (id, role, label, x, y, width = 176, height = 128, group) => ({ id, label, x, y, width, height, font_size: 12, kind: 'rectangle', presentation: 'icon', icon: icon(role), ...(group ? { group } : {}) });
   const group = (id, role, label, x, y, width, height, parent, fill = 'F6F8FA') => ({ id, label, x, y, width, height, fill, stroke: '87949D', ...(parent ? { parent } : {}), ...(role ? { icon: icon(role) } : {}) });
@@ -260,7 +260,7 @@ try {
     const assets = [];
     for (const [index, Icon] of [Users, Server, Database, ShieldCheck, Router, Cloud].entries()) {
       const svg = renderToStaticMarkup(createElement(Icon, { size: 24, color: ['#0017c1', '#007a4d', '#b53055'][index % 3], strokeWidth: 2 }));
-      const picture = await call('create_graph_icon', { base64: Buffer.from(svg).toString('base64'), mime_type: 'image/svg+xml', alt: `Synthetic graph icon ${index + 1} (Lucide)` });
+      const picture = await sdk.createGraphIcon({ base64: Buffer.from(svg).toString('base64'), mime_type: 'image/svg+xml', alt: `Synthetic graph icon ${index + 1} (Lucide)` });
       assets.push({ base64: picture.base64, mime_type: picture.mime_type, alt: picture.alt });
     }
     const { default: sharp } = await import('sharp');
@@ -283,10 +283,10 @@ try {
   function visit(elements) { for (const element of elements) { counts[element.type] = (counts[element.type] ?? 0) + 1; if (element.type === 'group') visit(element.children); } }
   for (const slide of document.deck.slides) visit(slide.elements);
   const cloudGeometry = withCloudIcons ? inspectCloudDocument(document, specs) : undefined;
-  await call('export_pptx', { deck_id: created.deck_id, filename: 'architecture-graphs.pptx' });
+  await call('export_file', { deck_id: created.deck_id, filename: 'architecture-graphs.pptx' });
   const original = await readFile(join(directory, 'architecture-graphs.pptx'));
   assert.equal(original.subarray(0, 2).toString(), 'PK');
-  const reopened = await call('open_pptx', { base64: original.toString('base64') });
+  const reopened = await openFile(call, original.toString('base64'));
   for (let index = 0; index < specs.length; index++) {
     const graph = await call('get_document', { deck_id: reopened.deck_id, slide_id: created.slide_ids[index], id: `graph-${index + 1}` });
     assert.equal(graph.stale, false);
@@ -305,9 +305,9 @@ try {
   assert.equal(moved.spec.data.graph.nodes[0].y, specs[0].nodes[0].y + 16);
   assert.equal(moved.stale, false);
   if (withIcons) assert.deepEqual(moved.spec.data.graph.nodes[0].icon, specs[0].nodes[1].icon);
-  await call('export_pptx', { deck_id: reopened.deck_id, filename: 'architecture-graphs-edited.pptx' });
+  await call('export_file', { deck_id: reopened.deck_id, filename: 'architecture-graphs-edited.pptx' });
   const edited = await readFile(join(directory, 'architecture-graphs-edited.pptx'));
-  const editedOpened = await call('open_pptx', { base64: edited.toString('base64') });
+  const editedOpened = await openFile(call, edited.toString('base64'));
   assert.equal((await call('get_document', { deck_id: editedOpened.deck_id, slide_id: created.slide_ids[0], id: 'graph-1' })).stale, false);
   let editedGeometry;
   if (withCloudIcons) {
@@ -323,7 +323,7 @@ try {
     verifyMedia(edited, editedSpecs);
   }
   await call('undo', { deck_id: reopened.deck_id });
-  await call('export_pptx', { deck_id: reopened.deck_id, filename: 'architecture-graphs-undone.pptx' });
+  await call('export_file', { deck_id: reopened.deck_id, filename: 'architecture-graphs-undone.pptx' });
   assert.deepEqual(await readFile(join(directory, 'architecture-graphs-undone.pptx')), original);
   assert.deepEqual(await readFile(join(directory, 'architecture-graphs.pptx')), original);
   let cloudEvidence;
@@ -333,7 +333,7 @@ try {
       assert.equal(graph.stale, false);
       assertAuthored(graph.spec.data.graph, spec);
     }
-    const previews = await call('export_static', { deck_id: reopened.deck_id, filename: 'cloud-preview.png', options: { format: 'png', scale: 1 } });
+    const previews = await call('export_file', { deck_id: reopened.deck_id, filename: 'cloud-preview.png' });
     const { default: sharp } = await import('sharp');
     const pixels = [];
     for (const file of previews.files) {

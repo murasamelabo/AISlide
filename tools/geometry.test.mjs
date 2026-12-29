@@ -92,7 +92,7 @@ test('G10 MCP strict combine schema, transaction, native export and Undo', async
     const combined = await call('combine_shapes', { deck_id, expected_revision: before.revision, slide_id: 'slide-1', ...input });
     assert.deepEqual(combined.effects.removed_ids, ['first', 'second']);
     assert.equal(combined.revision, before.revision + 1);
-    await call('export_pptx', { deck_id, filename: 'synthetic-hole.pptx' });
+    await call('export_file', { deck_id, filename: 'synthetic-hole.pptx' });
     const bytes = await readFile(join(directory, 'synthetic-hole.pptx'));
     assert.equal(bytes.subarray(0, 2).toString(), 'PK');
     await call('undo', { deck_id });

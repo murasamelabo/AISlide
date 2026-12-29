@@ -589,7 +589,6 @@ export class DocumentSession {
   }
   checkAccessibility(options) { return this.#read({ op: 'check_accessibility', document: this.#document }, options); }
   inspectDocument(options) { return this.#read({ op: 'inspect_document', document: this.#document }, options); }
-  listFonts(options) { return this.#read({ op: 'list_fonts', deck: this.#document.deck }, options); }
   exportCleanCopy(input, options) { return this.#read({ op: 'export_clean_copy', document: this.#document, options: input }, options); }
   editSlides(operations, options = {}) {
     return this.#run(async () => {

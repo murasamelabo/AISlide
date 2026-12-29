@@ -153,7 +153,7 @@ Calls that do not depend on each other can be sent together: the server runs the
 
 Graph MCP tools are `create_graph`, `layout_graph` and `apply_graph`, and `part_catalog` with `preset_id:"diagram/custom"` describes a graph; `apply_operations` has the operations `add_graph` and `update_graph`, and `get_document` with `slide_id` and `id` reads one graph. Mutations require the current `expected_revision`. `node tools/graphs-demo.mjs` exercises creation, export, reopen, movement and byte-identical Undo through the official MCP SDK in a new artifact directory. See [the graph API](docs/api.md#architecture-graphs).
 
-Workspace MCP tools are `create_presentation`, `edit_slides`, `edit_elements`, `create_asset` and `add_asset`. They share revision checks, input limits, history and the existing output-directory restrictions. SVG is parsed/rasterized locally with `resvg`; bounded safe text and embedded PNG/JPEG are supported. Scripts, external resources and unsupported effects are rejected, never fetched or executed.
+Workspace MCP tools are `create_presentation`, `edit_slides`, `edit_elements`, `register_assets` and `add_asset`. They share revision checks, input limits, history and the existing output-directory restrictions. SVG is parsed/rasterized locally with `resvg`; bounded safe text and embedded PNG/JPEG are supported. Scripts, external resources and unsupported effects are rejected, never fetched or executed.
 
 `node tools/workspace-demo.mjs` creates a synthetic five-slide qualification in a new `.artifacts/` directory, including SVG icons, independent copied chart workbooks, native slide insertion/deletion/reordering and standalone reopen checks.
 

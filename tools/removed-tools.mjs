@@ -15,6 +15,10 @@ const inPlace = (name, fields) => tool(name, { slide_id: 's2', ...fields }, 'It 
 const steps = { version: 1, preset: 'flow/open-steps', title: 'Steps', data: { kind: 'open_steps', steps: [{ label: 'Ask' }, { label: 'Decide' }] } };
 const graph = { version: 1, title: 'Request path', nodes: [{ id: 'app', label: 'App', x: 80, y: 200 }, { id: 'store', label: 'Store', x: 480, y: 200 }], edges: [{ id: 'saves', source: 'app', target: 'store', label: 'saves' }] };
 const frame = { x: 72, y: 120, width: 500, height: 80 };
+const bytes = { assets: [{ base64: 'PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0IiBoZWlnaHQ9IjQiPjxyZWN0IHdpZHRoPSI0IiBoZWlnaHQ9IjQiLz48L3N2Zz4=', mime_type: 'image/svg+xml' }] };
+const inspect = section => tool('inspect_file', { include: [section] }, 'register_assets gives the asset_id, for a path or for bytes.', ['asset_id']);
+const save = (ending, more, note) => tool('export_file', { filename: `deck.${ending}`, ...more }, note);
+const addIn = note => tool('export_interactive', { filename: 'lab.pptx', target: 'powerpoint', runtime_url: 'https://localhost:4198/office.html', catalog: { kind: 'file_system', location: '\\\\localhost\\AddIns' } }, note);
 const table = { ...operation('add_elements', { elements: [{ type: 'table', id: 'plan', ...frame, rows: [['Step', 'Owner'], ['Draft', 'Design']], font_size: 16 }] }), note: 'Give a new object its content at once; the core fills in the look of tables and charts.' };
 
 export const removedTools = {
@@ -50,7 +54,7 @@ export const removedTools = {
 	get_session_recovery: tool('get_document', { history: true }),
 	recover_session: tool('recover_presentation', {}, undefined, ['document_json']),
 	verify_recovery: tool('recover_presentation', {}, 'It makes the same checks and opens a deck; close_deck releases it again.', ['document_json']),
-	set_capacity_profile: tool('open_pptx', { capacity_profile: 'standard' }, 'Choose the limits when a deck is opened or created; an open deck keeps them. The default is the largest.', ['asset_id']),
+	set_capacity_profile: tool('open_presentation', { capacity_profile: 'standard' }, 'Choose the limits when a deck is opened or created; an open deck keeps them. The default is the largest.', ['asset_id']),
 	validate_deck: tool('preflight_presentation', { checks: ['layout', 'measurements'] }, 'Every edit and every opening checks the structure by itself.'),
 	measure_layout: check('measurements'),
 	check_accessibility: check('accessibility'),
@@ -81,6 +85,31 @@ export const removedTools = {
 	graph_catalog: tool('part_catalog', { preset_id: 'diagram/custom' }, 'get_tool_schema shows the operations of apply_graph.', []),
 	import_proofing_dictionary: tool('proof_text', { language: 'en-US', dictionary: { format: 'wordlist', content: 'slide\nreport' } }, undefined, ['text']),
 	set_layout_patterns: tool('layout_patterns', {}, 'It is always there and needs no switch.', []),
+	open_pptx: tool('open_presentation', {}, 'register_assets gives the asset_id, for a path or for bytes; close_asset frees it again.', ['asset_id']),
+	import_template: tool('open_presentation', { template: { include_sample_slides: false } }, 'The file says that it is a template. register_assets gives the asset_id, for a path or for bytes; a THMX takes no template.', ['asset_id']),
+	inspect_template: inspect('template'),
+	inspect_master_source: inspect('masters'),
+	inspect_font: inspect('fonts'),
+	inspect_pptx_fonts: inspect('fonts'),
+	list_fonts: tool('get_design', {}, 'The fonts are in embedded_fonts.'),
+	register_asset: tool('register_assets', { assets: [{ path: 'logo.png' }] }, undefined, []),
+	create_asset: tool('register_assets', bytes, 'An SVG goes in with add_asset, a PNG or JPEG with the operation add_picture.', []),
+	create_graph_icon: tool('register_assets', bytes, 'Give the asset_id in the icon field, {"asset_id":"..."}: an SVG is drawn there; prepare_assets makes a large PNG or JPEG smaller. A field named image takes a PNG or JPEG only.', []),
+	edit_image: tool('prepare_assets', {}, 'Each of assets is {asset_id, params} with the params of edit_image; register_assets takes the image first.', ['assets']),
+	lucide_icons: tool('find_icons', { query: 'security', library: 'lucide' }, undefined, []),
+	lucide_icon_assets: { ...operation('add_picture', { id: 'mark', icon: { name: 'ShieldCheck' }, alt: 'Protected' }), note: 'The icon fields of parts and graphs take the same {"name":"ShieldCheck"}; a field named image takes a PNG or JPEG only.' },
+	architecture_icons: tool('find_icons', { query: 'sql database', library: 'azure' }, undefined, []),
+	architecture_icon_assets: tool('find_icons', { query: 'analytics', library: 'aws' }, 'The name of a hit goes into an icon field, {"name":"aws/category/analytics"}, or into icon of the operation add_picture.', []),
+	register_review_attachments: tool('register_assets', {}, 'Each of assets is {deck_id, review_attachment} with the ID of one image.', ['assets']),
+	get_review_attachments: tool('list_review_comments', {}, undefined, ['deck_id', 'attachment_ids']),
+	close_source: tool('close_asset', {}, undefined, ['source_id']),
+	export_pptx: save('pptx'),
+	export_template: save('potx', {}, 'The ending decides: .potx or .thmx.'),
+	export_static: save('pdf', { options: { page_indices: [0] } }, 'The ending decides: .pdf, .png or .jpg; the options are the same without format.'),
+	export_powerpoint_interactive: addIn(),
+	export_copilot_interactive: tool('export_interactive', { filename: 'lab.pptx', target: 'copilot', acknowledged_experimental: true }),
+	compile_interactive: addIn('All states of the interactive parts are written into the file; the SDK returns them as JSON (compileInteractive).'),
+	powerpoint_addin_manifest: addIn('The manifest is written beside the file; the SDK returns it alone (powerpointAddinManifest).'),
 };
 
 const call = ({ tool, given, example }) => {

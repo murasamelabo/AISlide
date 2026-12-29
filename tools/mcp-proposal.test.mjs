@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { register } from './testing/edits.mjs';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { guidedExamples } from './guided-demo.mjs';
 import { guidedChangeNames } from './guided-changes.mjs';
@@ -55,7 +56,7 @@ function plannedExample() {
   return { input, brief, visuals };
 }
 
-const newDeckTools = ['create_presentation', 'create_guided_presentation', 'compile_report', 'generate_report', 'compile_data_report', 'import_template'];
+const newDeckTools = ['create_presentation', 'create_guided_presentation', 'compile_report', 'generate_report', 'compile_data_report', 'open_presentation with a template'];
 
 test('proposal mode is opt-in, switches from the prompt and makes the tools that start a new deck ask for a plan', async () => {
   const report = { title: 'Synthetic', subtitle: '', period: '', source: 'Synthetic fixture', sections: [{ title: 'Statement', layout: 'statement', body: ['Synthetic'] }] };
@@ -66,7 +67,7 @@ test('proposal mode is opt-in, switches from the prompt and makes the tools that
     compile_report: { report },
     generate_report: { prompt: 'Synthetic', slide_count: 3 },
     compile_data_report: { source_id: randomUUID(), mapping },
-    import_template: { kind: 'potx', base64: 'UEs=' },
+    'open_presentation with a template': {},
   };
   assert.deepEqual(Object.keys(attempts).sort(), [...newDeckTools].sort());
 
@@ -106,8 +107,9 @@ test('proposal mode is opt-in, switches from the prompt and makes the tools that
 
     // On: every tool that starts a new deck is refused without a plan, before the core or a provider is asked.
     const decks = (await off.call('get_deck_summary')).decks.length;
+    attempts['open_presentation with a template'] = { asset_id: (await register(off.call, { base64: 'UEs=', kind: 'potx' })).asset_id };
     for (const [name, input] of Object.entries(attempts)) {
-      const message = await off.refusal(name, input);
+      const message = await off.refusal(name.split(' ')[0], input);
       assert.match(message, new RegExp(`^Proposal mode is on: ${name} needs the plan_id`), name);
       assert.match(message, /propose_presentation.*accept_proposal.*set_proposal_mode with mode off/s, name);
     }
@@ -119,7 +121,9 @@ test('proposal mode is opt-in, switches from the prompt and makes the tools that
     const summary = await off.call('get_deck_summary', { deck_id: direct.deck_id });
     const edited = await off.call('apply_operations', { deck_id: direct.deck_id, expected_revision: summary.revision, expected_hash: summary.hash, operations: [{ op: 'update_notes', slide_id: 'slide-1', notes: 'Synthetic note' }] });
     assert.equal(edited.revision, summary.revision + 1);
-    assert.doesNotMatch(await off.refusal('open_pptx', { base64: 'UEs=' }), /Proposal mode/);
+    const { asset_id } = await register(off.call, { base64: 'UEsD', kind: 'pptx' });
+    assert.doesNotMatch(await off.refusal('open_presentation', { asset_id }), /Proposal mode/);
+    assert.match(await off.refusal('open_presentation', { asset_id, plan_id: plan.plan_id }), /plan_id belong to a new deck/);
     assert.equal((await off.call('validate_guided_presentation', { input: guidedExamples()[1] })).ready, true, 'a dry run needs no plan');
 
     const turnedOff = await off.call('set_proposal_mode', { mode: 'off' });

@@ -72,8 +72,8 @@ Copilot-hosted HTML playback.** The exporter returns `experimental:true`,
 `public_authoring_api_verified:false`, `powerpoint_playback_verified:false`.
 
 SDK: `session.exportCopilotInteractive({acknowledged_experimental:true})`.
-Core/MCP operation: `export_copilot_interactive`. Core takes `document` and the
-acknowledgement; MCP takes `deck_id`, a new `filename`, and the acknowledgement,
+Core operation: `export_copilot_interactive`, with `document` and the
+acknowledgement; MCP `export_interactive` takes `deck_id`, a new `filename`, `target:"copilot"` and the acknowledgement,
 and exclusively publishes the PPTX plus its final integrity manifest. The
 acknowledgement is required, not silently defaulted; existing exports still use
 the AISlide-owned add-in.
@@ -343,7 +343,8 @@ silently register the catalog. Refer to Microsoft's current
 - `export_powerpoint_interactive` /
   `session.exportPowerpointInteractive({runtime_url,catalog:{kind:"file_system",
   location:"\\\\server\\share"}})` produces a **new** PPTX and manifest.
-  The MCP tool takes `deck_id`, `filename` and `options`; it requires an
+  MCP `export_interactive` takes `deck_id`, `filename`, `target:"powerpoint"`,
+  `runtime_url` and `catalog`; it requires an
   operator-approved output directory and exclusively publishes the PPTX,
   `.addin.xml` and final `.manifest.json`.
 - Export returns `powerpoint_playback_verified:false`,

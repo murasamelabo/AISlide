@@ -40,7 +40,7 @@ try {
     const document = await call('get_document', { deck_id: result.deck_id });
     await call('update_text', { deck_id: result.deck_id, slide_id: document.deck.slides[0].id, element_id: 'title', expected_revision: 0, text: 'Temporary MCP edit' });
     await call('undo', { deck_id: result.deck_id });
-    await call('export_pptx', { deck_id: result.deck_id, filename: 'mcp-report.pptx' });
+    await call('export_file', { deck_id: result.deck_id, filename: 'mcp-report.pptx' });
     generated = { report: document.report, compiled: { deck: document.deck, issues: result.issues }, provenance: result.provenance };
   } else generated = await requestCore({ op: 'generate', input });
   const client = new AislideClient(requestCore);
