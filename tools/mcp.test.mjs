@@ -1159,6 +1159,37 @@ test('recipe MCP applies the recipes that show one figure, with icons by name', 
   } finally { await client.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
+test('compose_slide and a recipe make pages in a presentation that was saved and opened again', { timeout: 180000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aislide-opened-pages-'));
+  const client = new Client({ name: 'opened-pages-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'compact', '--output-dir', directory], stderr: 'pipe', env: coreEnvironment });
+  const call = async (name, argumentsValue = {}) => {
+    const result = await client.callTool({ name, arguments: argumentsValue });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return JSON.parse(result.content[0].text);
+  };
+  const reopened = async (deck_id, filename) => (await openFile(call, (await readFile((await call('export_file', { deck_id, filename })).path)).toString('base64'))).deck_id;
+  try {
+    await client.connect(transport);
+    const { deck_id: made } = await call('create_presentation', { title: 'Synthetic', setup: { design_preset: 'trust' } });
+    const deck_id = await reopened(made, 'first.pptx');
+    const { revision } = await call('edit_slides', { deck_id, expected_revision: 0, operations: [{ op: 'insert', id: 'page', title: 'New' }, { op: 'insert', id: 'recipe', title: 'New' }] });
+    const before = await call('get_deck_summary', { deck_id });
+    const spec = { title: 'What comes next', pattern: { id: 'focus/full' }, slots: { primary: { kind: 'part', spec: { version: 1, preset: 'list-horizontal/icon-cards', title: '', data: { kind: 'icon_cards', cards: [{ label: 'Ask', icon: { name: 'radar' } }, { label: 'Check', icon: { name: 'zap' } }] } } } } };
+    const composed = await call('apply_operations', { deck_id, expected_revision: revision, expected_hash: before.hash, operations: [{ op: 'compose_slide', slide_id: 'page', id: 'c', spec }, { op: 'update_notes', slide_id: 'page', notes: 'What to say here.' }] });
+    assert.doesNotMatch(JSON.stringify(composed), /DESIGN_ARRANGEMENT_PLAIN/);
+    await call('undo', { deck_id });
+    assert.equal((await call('get_deck_summary', { deck_id })).hash, before.hash);
+    await call('redo', { deck_id });
+    const selection = { deck_id, slide_id: 'recipe', id: 'r', variant: 'icon-rows', input: { version: 1, title: 'Two peers', source_caption: 'Synthetic example.', takeaway: 'Both are needed.', data: { kind: 'peer_concepts', peers: [{ label: 'Collect', icon: { name: 'radar' } }, { label: 'Act', icon: { name: 'zap' } }] } } };
+    const preview = await call('preview_recipe', { ...selection, include_images: false });
+    await call('apply_recipe', { ...selection, expected_revision: preview.base_revision, expected_hash: preview.base_hash, candidate_hash: preview.candidate_hash });
+    const { parts, deck } = await call('get_document', { deck_id: await reopened(deck_id, 'second.pptx') });
+    assert.deepEqual(parts.map(part => [part.slide_id, part.stale]), [['page', false], ['recipe', false]]);
+    assert.equal(deck.slides[1].notes, 'What to say here.');
+  } finally { await client.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
 test('issue22 MCP discovers bounded metadata detach without raw patch paths', async () => {
   await feedbackMcpFixture(async ({ registrations, call, calls, fixture }) => {
     const tool = registrations.get('detach_part');
@@ -1977,7 +2008,7 @@ test('roundtrip feedback skill and initialization expose the short safe authorin
       for (const text of ['Prefer explanatory visuals by default', 'Explicit user exclusions override this default', 'never force decoration']) assert.ok(instructions.includes(text), text);
       for (const text of ['bounded cross-slide', 'accessibility edits', 'revision/hash guards',
         'layers, evidence readings or activity-to-outcome mappings', 'recommend_recipes, preview_recipe and apply_recipe',
-        'returned base/candidate hashes on new empty slides', 'recipes choose their own layout and do not verify facts',
+        'returned base/candidate hashes on empty slides', 'recipes choose their own layout and do not verify facts',
         'Existing slides and approved ledgers keep their scope.']) assert.ok(instructions.includes(text), text);
       const prompt = await prompts.get('author_presentation').callback();
       const resource = await resources.get('aislide://authoring/workflow').callback();

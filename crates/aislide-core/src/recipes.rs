@@ -156,9 +156,8 @@ impl PreparedRecipe {
             return Err(Error::Invalid("recipe operation ID requires 1-24 ASCII letters, digits, underscores or hyphens".into()));
         }
         let slide = deck.slides.iter().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("recipe slide not found".into()))?;
-        // What it has from its layout alone is none of its content (`fields::emptied`).
-        let filled = !slide.elements.is_empty() && crate::fields::emptied(&mut slide.clone(), deck.design.as_ref()).is_none();
-        if filled || !slide.notes.is_empty() || !slide.notes_paragraphs.is_empty() || slide.native_source_id.is_some() { return Err(Error::Conflict("recipes require a new empty slide; existing content is never replaced".into())); }
+        crate::composition::emptied(&mut slide.clone(), deck.design.as_ref())?;
+        if !slide.notes.is_empty() || !slide.notes_paragraphs.is_empty() { return Err(Error::Conflict(format!("a recipe writes the notes of its slide, and slide {slide_id} has some already; notes are never replaced"))); }
         Ok(vec![
             crate::authoring_batch::Operation::ComposeSlide { slide_id: slide_id.into(), id: id.into(), spec: self.composition.clone() },
             crate::authoring_batch::Operation::UpdateNotes { slide_id: slide_id.into(), notes: self.notes.clone() },

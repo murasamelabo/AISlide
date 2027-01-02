@@ -1,9 +1,9 @@
-﻿use aislide_core::{design_tokens, editing::create_with_setup, execute_request, setup::Setup};
+﻿use aislide_core::{design_tokens, editing::create_with_setup, execute_request, model::{Deck, Element}, setup::Setup};
 use serde_json::json;
 
 const PRESETS: [&str; 7] = ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"];
 
-fn preset_deck(preset: &str) -> aislide_core::model::Deck {
+fn preset_deck(preset: &str) -> Deck {
     create_with_setup("tokens".into(), "Synthetic tokens".into(), &Setup { design_preset: Some(preset.into()), ..Default::default() }).unwrap().deck
 }
 
@@ -60,7 +60,7 @@ fn every_preset_resolves_its_own_frames_spacing_and_type_scale() {
 }
 
 #[test]
-fn other_designs_and_edited_presets_use_neutral_defaults() {
+fn other_designs_use_neutral_defaults_and_an_edited_preset_stays_one_while_its_layouts_have_room() {
     let plain = aislide_core::editing::create("plain".into(), "Synthetic".into()).unwrap().deck;
     let tokens = design_tokens::resolve(&plain).unwrap();
     assert_eq!((tokens.source.as_str(), tokens.template_version), ("default", None));
@@ -72,12 +72,22 @@ fn other_designs_and_edited_presets_use_neutral_defaults() {
     let design = edited.design.as_mut().unwrap();
     let master = design.masters.iter_mut().find(|master| master.id == "preset-master").unwrap();
     master.background = "@lt2".into();
+    let title = |deck: &mut Deck, at: f64, wide: f64| {
+        let layout = deck.design.as_mut().unwrap().layouts.iter_mut().find(|layout| layout.id == "preset-title-only").unwrap();
+        for element in layout.elements.iter_mut().filter(|element| element.bounds().0 == "title") { if let Element::Text { x, width, .. } = element { (*x, *width) = (at, wide); } }
+    };
+    title(&mut edited, 88.0, 1000.0);
+    let kept = design_tokens::resolve(&edited).unwrap();
+    assert_eq!((kept.source.as_str(), kept.layout_id.as_deref(), kept.master_graphics), ("preset:trust", Some("preset-title-only"), true));
+    assert_eq!((kept.frames.title.x, kept.frames.title.width), (88.0, 1000.0), "the title stands where the layout has it now");
+    title(&mut edited, 88.0, 100.0);
     let neutral = design_tokens::resolve(&edited).unwrap();
-    assert_eq!(neutral.source, "default", "an edited preset master is no longer the preset");
+    assert_eq!(neutral.source, "default", "a layout without room for a title is no longer that of the preset");
     let card = |tokens: &design_tokens::DesignTokens| { let card = serde_json::to_value(&tokens.card).unwrap(); (card["surface"].clone(), card["radius"].as_f64()) };
     assert_eq!((card(&neutral), card(&tokens)), (("tint".into(), Some(6.0)), ("tint".into(), Some(10.0))), "but new cards still look like those on its slides");
     let mut open = preset_deck("minimal");
     open.design.as_mut().unwrap().masters.iter_mut().find(|master| master.id == "preset-master").unwrap().background = "@lt2".into();
+    title(&mut open, 88.0, 100.0);
     assert_eq!(card(&design_tokens::resolve(&open).unwrap()), ("open".into(), Some(0.0)));
     // A file keeps what tells this.
     let document = execute_request(json!({"op":"new_document","id":"edited","deck":open})).unwrap();

@@ -196,29 +196,30 @@ test('an icon on the page itself takes a color for the page that its slide shows
     ['painted twice', template, [onLight], paint('blue', '@dk1'), add('blue'), paint('blue', '@lt2')], ['another slide painted', template, [onLight, onDark], add('blue'), add('dark'), paint('red', '@dk1')],
     // A pattern puts the slide on the layout that the design tokens name. With a preset it shows the page of that layout, whatever it had before.
     ['a pattern on a painted slide of a preset', preset, [onLight], paint('blue', '@dk1'), pattern('blue')], ['a pattern, painted later', preset, [onDark], pattern('blue'), paint('blue', '@dk1')],
-    ['a pattern on a painted slide of a template', template, [onDark], paint('blue', '@dk1'), pattern('blue')], ['a pattern on a slide with a dark layout', template, [onLight], pattern('dark')],
-    // Only a slide without a page color of its own shows that of the layout, and the colors are those of its theme, here that of the design.
-    ['patterns in a template whose layout is dark', { ...template, layout_id: 'on-dark' }, ['111111', onDark], pattern('blue'), pattern('dark')],
-    ['a pattern in a template without a layout for it', { ...template, layout_id: null }, [onDark], pattern('dark')],
+    ['a pattern on a slide with a dark layout', template, [onLight], pattern('dark')],
+    // Without the graphics of a master a page on which its texts cannot be read gets the light color of its theme, here that of the design.
+    ['a pattern on a painted slide of a template', template, [onLight], paint('blue', '@dk1'), pattern('blue')], ['a pattern in a template, painted later', template, [onDark], pattern('blue'), paint('blue', '@dk1')],
+    ['patterns in a template whose layout is dark', { ...template, layout_id: 'on-dark' }, ['111111', '111111'], pattern('blue'), pattern('dark')],
+    ['a pattern in a template without a layout for it', { ...template, layout_id: null }, ['111111'], pattern('dark')],
     // Blocks take the slide off its layout, and the first one stands for it.
-    ['blocks on a slide with a dark layout', template, [onLight], blocks('dark')], ['blocks on a painted slide', preset, [onDark], paint('dark', '@dk1'), blocks('dark')],
+    ['blocks on a slide with a dark layout', template, [onLight], blocks('dark')], ['blocks on a painted slide', preset, [onLight], paint('dark', '@dk1'), blocks('dark')],
   ]) {
     const { shown } = fixture({ designTokens: async () => tokens });
     assert.deepEqual((await shown('apply_operations', { deck_id: 'open', operations })).map((picture) => picture.split(' ')[1]), expected, what);
   }
-  // The slides of a report are new and show the page of their layout.
+  // The slides of a report are new and show the page of their layout, or the light one of its theme.
   const report = { deck_id: 'open', report: { sections: [{ title: 'T', layout: 'diagram', graph: { nodes: node.nodes } }] } };
-  for (const [layout_id, expected] of [['on-blue', onLight], ['on-dark', onDark]]) assert.deepEqual(await fixture({ designTokens: async () => ({ ...template, layout_id }) }).shown('compile_report', report), [`shield-check ${expected} 1.8`], layout_id);
+  for (const [layout_id, expected] of [['on-blue', onLight], ['on-dark', '111111']]) assert.deepEqual(await fixture({ designTokens: async () => ({ ...template, layout_id }) }).shown('compile_report', report), [`shield-check ${expected} 1.8`], layout_id);
 
-  // In the design that new decks start with, content on a slide in the color of a section slide gets the paper back.
+  // Content on a slide in the color of a section slide gets the paper back.
   const accent = [{ id: 'section', background: '@accent1' }];
   const layouts = ['blank', 'title-content', 'two-columns', 'section'].map((id) => ({ id, master_id: 'master-1', background: null }));
   const starter = { theme: { colors: defaultThemeColors }, masters: [{ id: 'master-1', background: '@lt1' }], layouts };
   for (const [what, design, expected] of [['no design', undefined, defaultThemeColors.accent1], ['the starter design', starter, defaultThemeColors.accent1],
-    ['another page', { ...starter, masters: [{ id: 'master-1', background: '@lt2' }] }, onDark], ['a layout less', { ...starter, layouts: layouts.slice(1) }, onDark]]) {
+    ['another page', { ...starter, masters: [{ id: 'master-1', background: '@lt2' }] }, defaultThemeColors.accent1], ['a layout less', { ...starter, layouts: layouts.slice(1) }, defaultThemeColors.accent1]]) {
     const { shown } = fixture({ document: () => ({ deck: { slides: accent, design } }), designTokens: async () => ({ layout_id: 'blank', master_graphics: false }) });
     assert.deepEqual(await shown('apply_operations', { deck_id: 'open', operations: [pattern('section')] }), [`shield-check ${expected} 1.8`], what);
-    assert.deepEqual(await shown('apply_operations', { deck_id: 'open', operations: [blocks('section')] }), [`shield-check ${onDark} 1.8`], `${what}, blocks`);
+    assert.deepEqual(await shown('apply_operations', { deck_id: 'open', operations: [blocks('section')] }), [`shield-check ${expected} 1.8`], `${what}, blocks`);
   }
 });
 

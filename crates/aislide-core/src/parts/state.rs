@@ -136,6 +136,21 @@ impl<'a> NativeRegenerationGuard<'a> {
         Ok(())
     }
 
+    /// `in_the_place` of a new part. It is in the file where another part had the name before.
+    fn in_the_place(&mut self, slide_id: &str, id: &str) -> Result<Option<String>> {
+        self.load_original()?;
+        self.original.as_ref().map_or(Ok(None), |(package, native)| in_the_place(package, native, slide_id, id))
+    }
+
+    /// What the file has on this slide that the deck does not show.
+    pub(crate) fn unseen_on(&mut self, slide: &crate::model::Slide) -> Result<Option<String>> {
+        self.load_original()?;
+        let source = slide.native_source_id.as_deref().unwrap_or(&slide.id);
+        let Some((package, native)) = &self.original else { return Ok(None) };
+        let Some((binding, opened)) = native.slides.iter().zip(&native.deck.slides).find(|(binding, _)| binding.id == source) else { return Ok(None) };
+        crate::native_save::unseen_on(package, binding, &opened.elements)
+    }
+
     pub(crate) fn check(&mut self, slide: &crate::model::Slide, id: &str) -> Result<()> {
         if self.origin.is_none() { return Ok(()); }
         let source = slide.native_source_id.as_deref().unwrap_or(&slide.id);
@@ -268,6 +283,11 @@ pub(crate) fn refresh(parts:&mut [PartInstance],deck:&Deck,origin:Option<&Import
     Ok(())
 }
 
+/// The hash of what the file has in the place of this part, if there is something.
+fn in_the_place(package:&Package,native:&NativeDeck,slide_id:&str,id:&str)->Result<Option<String>> {
+    native.slides.iter().any(|slide|slide.id==slide_id && slide.nodes.contains_key(id)).then(||native_hash(package,native,slide_id,id)).transpose()
+}
+
 /// The parts of slides that a changed report has made take the place of what the file has under the same names, whatever somebody has made of that there. One that stays as the document has it
 /// knows its place in the file already.
 pub(crate) fn replace_native(document:&Document,compiled:&mut crate::report::CompiledReport)->Result<()> {
@@ -275,10 +295,10 @@ pub(crate) fn replace_native(document:&Document,compiled:&mut crate::report::Com
     let Some(origin)=document.origin.as_ref().filter(|_|!parts.is_empty()) else {return Ok(());};
     let (package,native)=crate::origin_cache::Origin::new(STANDARD.decode(&origin.base64).map_err(|_|Error::Invalid("part origin".into()))?).native()?;
     for part in parts.iter_mut().filter(|part|part.native_sha256.is_none()) {
-        if !native.slides.iter().any(|slide|slide.id==part.slide_id && slide.nodes.contains_key(&part.element_id)) {continue;}
+        let Some(hash)=in_the_place(&package,&native,&part.slide_id,&part.element_id)? else {continue;};
         let Some(element)=deck.slides.iter_mut().find(|slide|slide.id==part.slide_id).and_then(|slide|slide.elements.iter_mut().find(|element|element.bounds().0==part.element_id)) else {continue;};
         explicit_native_padding(element);
-        part.native_sha256=Some(native_hash(&package,&native,&part.slide_id,&part.element_id)?);
+        part.native_sha256=Some(hash);
         *part.digest_mut()=render_hash(element)?;
     }
     Ok(())
@@ -746,7 +766,7 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
             if let Some(overflow)=super::layout_overflow(&element,&slide_theme)? {return Err(Error::Invalid(super::frame_clipping_message(&overflow,&locations)).into());}
         }
     }
-    let native_sha256=existing.and_then(|index|parts[index].native_sha256.clone());
+    let native_sha256=match existing {Some(index)=>parts[index].native_sha256.clone(),None=>native_guard.in_the_place(slide_id,id)?};
     if native_sha256.is_some() && finish.is_none() { explicit_native_padding(&mut element); }
     let mut dropped = Vec::new();
     let mut warnings = Vec::new();

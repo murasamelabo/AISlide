@@ -536,7 +536,8 @@ pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, shell: Deck, arran
 /// Puts a date, a footer or a number on the slides that was switched on for the deck: it is not in the report, but on the slides `before`.
 fn complete(deck: &mut Deck, before: &Deck) -> Result<()> {
     let slides = 0..deck.slides.len();
-    crate::fields::complete(deck, slides, |layout, template| !crate::fields::chosen(layout, template) || crate::fields::shows(before, template), true)
+    let shown = crate::fields::shown(before);
+    crate::fields::complete(deck, slides, &[], |layout, template| crate::fields::given(&shown, layout, template), true)
 }
 
 /// Compiles a report for which nobody has named a design.

@@ -405,21 +405,38 @@ fn build_once(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_
 }
 
 /// `compose_slide` in pattern mode: fills a new empty slide and registers its managed parts.
-pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::PartInstance>, slide_id: &str, id: &str, spec: &CompositionSpec, choice: &PatternChoice, native_guard: &mut crate::parts::state::NativeRegenerationGuard<'_>) -> Result<()> {
+pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::PartInstance>, slide_id: &str, id: &str, spec: &CompositionSpec, choice: &PatternChoice, native_guard: &mut crate::parts::state::NativeRegenerationGuard<'_>) -> Result<bool> {
     if !spec.blocks.is_empty() { return Err(Error::Invalid("pattern compositions place content in slots; omit blocks".into())); }
     if !spec.subtitle.is_empty() { return Err(Error::Invalid("pattern compositions have no subtitle; use a text slot or message_band".into())); }
     if spec.style != CompositionStyle::default() { return Err(Error::Invalid("pattern compositions take sizes and colors from design tokens; omit style".into())); }
     let index = deck.slides.iter().position(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("composition slide not found".into()))?;
-    let shown = crate::composition::cleared(deck, parts, index)?;
-    let tokens = crate::design_tokens::resolve_profile(deck, spec.component_profile)?;
+    let had = crate::composition::cleared(deck, index, native_guard)?;
+    let mut tokens = crate::design_tokens::resolve_profile(deck, spec.component_profile)?;
+    if let Some(plain) = tokens.fallback(deck).filter(|_| spec.component_profile.is_none()) {
+        let (mut changed, mut added) = (deck.clone(), parts.clone());
+        if set(&mut changed, &mut added, index, id, spec, choice, &tokens, native_guard).is_ok() {
+            (*deck, *parts) = (changed, added);
+            crate::composition::complete(deck, index, had, spec)?;
+            return Ok(false);
+        }
+        tokens = plain;
+    }
+    set(deck, parts, index, id, spec, choice, &tokens, native_guard)?;
+    crate::composition::complete(deck, index, had, spec)?;
+    Ok(tokens.setting == Setting::Foreign && spec.component_profile.is_none())
+}
+
+/// Sets the empty slide at `index` with these tokens.
+#[allow(clippy::too_many_arguments)]
+fn set(deck: &mut Deck, parts: &mut Vec<crate::parts::state::PartInstance>, index: usize, id: &str, spec: &CompositionSpec, choice: &PatternChoice, tokens: &DesignTokens, native_guard: &mut crate::parts::state::NativeRegenerationGuard<'_>) -> Result<()> {
+    let slide_id = deck.slides[index].id.clone();
     let layout_id = tokens.layout_id.clone().or_else(|| deck.slides[index].layout_id.clone());
     let theme = deck.design.as_ref().map_or_else(Theme::default, |design| crate::design::layout_theme(design, layout_id.as_deref()).clone());
     let numbered = spec.page_number.unwrap_or(matches!(tokens.setting, Setting::Second | Setting::Plain));
-    let chrome = Chrome { title: &spec.title, footer: &spec.footer, number: numbered.then_some((slide_id, index + 1)), layouts: deck.design.as_ref().map_or(&[], |design| &design.layouts) };
-    let built = build(&tokens, &theme, id, &chrome, choice, &spec.slots)?;
+    let chrome = Chrome { title: &spec.title, footer: &spec.footer, number: numbered.then_some((&slide_id, index + 1)), layouts: deck.design.as_ref().map_or(&[], |design| &design.layouts) };
+    let built = build(tokens, &theme, id, &chrome, choice, &spec.slots)?;
     deck.slides[index].title = spec.title.clone();
-    place(deck, parts, index, built, layout_id, &tokens, &theme, native_guard)?;
-    crate::composition::complete(deck, index, &shown, spec)
+    place(deck, parts, index, built, layout_id, tokens, &theme, native_guard)
 }
 
 /// Puts what `build` has made on the slide at `index`, which has nothing on it, registers the parts, measures the slide as it then is and describes it (`guided::describe`).
@@ -433,6 +450,7 @@ pub(crate) fn place(deck: &mut Deck, parts: &mut Vec<crate::parts::state::PartIn
     // A composed section slide has the accent color as page color and keeps it when its elements are removed. The marks of a content slide
     // have the same color, so the next content on that slide gets the paper back.
     else if tokens.setting == Setting::Plain && slide.background == "@accent1" { slide.background = "@lt1".into(); }
+    else if !tokens.master_graphics { crate::composition::readable_page(slide, deck.design.as_ref()); }
     slide.hide_master_graphics = built.hide_master || !tokens.master_graphics;
     slide.elements = built.elements;
     crate::parts::state::declare_decoration(&mut slide.review, &built.decorative);

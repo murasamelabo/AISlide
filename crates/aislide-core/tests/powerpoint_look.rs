@@ -2725,3 +2725,95 @@ fn placeholders_that_share_an_index_and_very_high_ones_do_not_keep_a_file_closed
         assert_eq!((&element(&other, 1, "Title")["text"], &element(&other, 1, "Outline")["text"]), (&json!("The title"), &json!("One\nTwo")), "{index}: another design");
     }
 }
+
+// ---------------------------------------------------------------- composed pages
+
+/// A page that is composed in a presentation from elsewhere, or in one that was made from a template, has its colors and its fonts, and nothing else in the file changes. On a
+/// master with a dark page it has a light one of its own, on which its texts can be read.
+#[test]
+fn a_page_is_composed_in_a_presentation_from_elsewhere() {
+    let dark = Deck::new().replace(MASTER, r#"bg1="lt1" tx1="dk1""#, r#"bg1="dk1" tx1="lt1""#);
+    let small = Deck::new().on(MASTER, "").on(&layout_part(1), "").on(&layout_part(2), "").replace(PRESENTATION, r#"cx="12192000" cy="6858000" type="screen16x9""#, r#"cx="9144000" cy="6858000""#);
+    let template = Deck::new().replace("[Content_Types].xml", "presentationml.presentation.main+xml", "presentationml.template.main+xml");
+    let template = execute_request(json!({"op":"import_template","id":"looks","kind":"potx","base64":STANDARD.encode(template.bytes())})).unwrap();
+    let chart = json!({"kind":"column","categories":["Q1","Q2"],"series":[{"name":"Orders","values":[3,5]}]});
+    let figures = json!({"title":"Orders grew","footer":"Synthetic data","pattern":{"id":"split/1-1"},"slots":{"left":{"kind":"chart","chart":chart},"right":{"kind":"image","base64":PNG,"mime_type":"image/png","alt":"A picture"}}});
+    let steps = json!({"title":"What comes next","pattern":{"id":"focus/full"},"slots":{"primary":{"kind":"steps","items":[{"label":"Ask"},{"label":"Check"}]}}});
+    let words = json!({"title":"In words","blocks":[{"kind":"text","paragraphs":[{"runs":[{"text":"One line."}]}]}]});
+    for (case, document) in [("a wide page", Deck::new().open()), ("a dark page", dark.open()), ("4:3", small.open()), ("a template", template)] {
+        let blank = &layout(&document, 3)["id"];
+        let start = slides(&document, json!([{"op":"insert","id":"figures","title":"New"},{"op":"insert","id":"steps","title":"New","layout_id":blank},{"op":"insert","id":"words","title":"New","layout_id":blank}]));
+        let filled = [("figures", &figures), ("steps", &steps), ("words", &words)].map(|(slide, spec)| json!({"op":"compose_slide","slide_id":slide,"id":format!("c-{slide}"),"spec":spec}));
+        let mut operations = filled.to_vec();
+        operations.push(json!({"op":"update_notes","slide_id":"figures","notes":"What to say here."}));
+        let result = request(&start, json!({"op":"apply_operations","operations":operations})).unwrap_or_else(|error| panic!("{case}: {error}"));
+        let plain: Vec<_> = result["render_warnings"].as_array().unwrap().iter().filter(|warning| warning["code"] == "DESIGN_ARRANGEMENT_PLAIN").map(|warning| warning["page_index"].clone()).collect();
+        assert_eq!(plain, [json!(3), json!(4)], "{case}");
+        let made = &result["document"];
+        let pages: Vec<_> = made["deck"]["slides"].as_array().unwrap()[3..].iter().map(|slide| (slide["background"].as_str().unwrap(), slide["inherit_background"] == true)).collect();
+        let inherits = case != "a dark page";
+        assert_eq!(pages, [("@lt1", false), ("@lt1", inherits), ("@lt1", inherits)], "{case}");
+        let undone = execute_request(json!({"op":"undo_transaction","document":made,"expected_revision":made["revision"],"receipt":result["receipt"]})).unwrap();
+        assert_eq!(undone["document"]["hash"], start["hash"], "{case}");
+        // What a part draws is read with the insets that it has by default, so the two other pages are compared.
+        kept_scaled(&slides(made, json!([{"op":"remove","slide_id":"steps"}])), case);
+        let file = saved(made);
+        assert_eq!(opened(&file)["parts"].as_array().unwrap().iter().map(|part| (&part["element_id"], &part["stale"])).collect::<Vec<_>>(), [(&json!("c-steps-primary"), &json!(false))], "{case}");
+        // The file gets parts, and only its lists of them change.
+        let before = Package::open(saved(&document)).unwrap();
+        let changed: Vec<_> = changed(&saved(&document), &file).into_iter().filter(|name| before.parts().contains_key(name)).collect();
+        assert_eq!(changed, ["[Content_Types].xml", "ppt/_rels/presentation.xml.rels", PRESENTATION], "{case}");
+    }
+}
+
+/// A slide with nothing but the footer and the number that its author gave it, or with placeholders without words, is an empty one. It keeps the first two with their words. A
+/// page gets the light color of the theme where its own background is too dark for the texts, and keeps another one.
+#[test]
+fn a_page_is_composed_on_a_slide_with_what_its_layout_gave_it() {
+    let filled = |color: &str| format!(r#"<p:bg><p:bgPr>{}<a:effectLst/></p:bgPr></p:bg>"#, solid(color));
+    let foot = |words: &str, page: &str| footers(4, words, page).split_inclusive("</p:sp>").skip(1).collect::<String>();
+    let deck = Deck::new().on(&layout_part(3), &foot("", "‹#›")).laid_out(2, 3).on(&slide_part(2), &foot("Company confidential", "2")).page(&slide_part(3), &filled("0B0C12"))
+        .on(&slide_part(1), &(placeholder(2, "Title", r#"type="title""#, "", "") + &placeholder(3, "Content", r#"idx="1""#, "", "")));
+    let document = deck.open();
+    let page = |slide: &str| json!({"op":"compose_slide","slide_id":slide,"id":format!("c{}", &slide[slide.len() - 1..]),"spec":{"title":"Next","pattern":{"id":"focus/full"},"slots":{"primary":{"kind":"steps","items":[{"label":"Ask"},{"label":"Check"}]}}}});
+    let start = slides(&document, json!([{"op":"insert","id":"page-4","title":"New","after":"slide-2","layout_id":layout(&document, 3)["id"]}]));
+    let ids: Vec<&str> = start["deck"]["slides"].as_array().unwrap().iter().map(|slide| slide["id"].as_str().unwrap()).collect();
+    let made = edit(&start, ids.iter().map(|slide| page(slide)).collect());
+    for document in [&made, &opened(&saved(&made))] {
+        let shown = |at: usize| document["deck"]["slides"][at]["elements"].as_array().unwrap().iter().filter(|element| !element["format"]["placeholder"].is_null()).map(|element| element["text"].as_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!([shown(1), shown(2)], [["Company confidential", "2"], ["Company confidential", "3"]]);
+        assert!(document["deck"]["slides"][0]["elements"].as_array().unwrap().iter().all(|element| element["id"] != "Title" && element["id"] != "Content"));
+        assert_eq!(document["deck"]["slides"][3]["background"], "@lt1");
+    }
+    // The page can go to another layout, which numbers its placeholders in its own way.
+    let other = deck.clone().laid_out(2, 1).on(&layout_part(3), &foot("", "‹#›").replace("idx=\"1", "idx=\"2")).open();
+    let read = opened(&saved(&edit(&other, json!([page("slide-2")]))));
+    let foot: Vec<_> = read["deck"]["slides"][1]["elements"].as_array().unwrap().iter().filter(|element| !element["format"]["placeholder"].is_null()).map(|element| (element["text"].clone(), element["format"]["placeholder"]["index"].clone())).collect();
+    assert_eq!(foot, [(json!("Company confidential"), json!(21)), (json!("2"), json!(22))]);
+    let pale = deck.clone().page(&slide_part(3), &filled("E8F0FF")).open();
+    assert_eq!(edit(&pale, json!([page("slide-3")]))["deck"]["slides"][2]["background"], "E8F0FF");
+    let moved = deck.on(&slide_part(2), &placeholder(5, "Footer", r#"type="ftr" sz="quarter" idx="11""#, &boxed([96, 40, 432, 40]), &plain("Draft"))).open();
+    assert!(refused(&moved, json!([page("slide-2")])).contains("slide slide-2 holds Footer; take off what is not needed with remove_elements"));
+    // A recipe goes by the same rule, also on a copy of a slide of the file.
+    let copied = slides(&document, json!([{"op":"duplicate","slide_id":"slide-2","id":"copy"}]));
+    let input = json!({"version":1,"title":"Two peers","source_caption":"Synthetic.","takeaway":"Both.","data":{"kind":"peer_concepts","peers":[{"label":"Collect"},{"label":"Act"}]}});
+    execute_request(json!({"op":"preview_recipe","document":copied,"slide_id":"copy","id":"r","variant":"icon-rows","input":input})).unwrap();
+}
+
+/// An empty page of the file can be filled, and one on which only the file has something is not empty.
+#[test]
+fn a_page_with_something_unseen_is_not_composed() {
+    let at = [96, 192, 600, 300];
+    let page = |slide: &Value| json!([{"op":"compose_slide","slide_id":slide,"id":"c","spec":{"title":"Next","pattern":{"id":"focus/full"},"slots":{"primary":{"kind":"chart","chart":{"kind":"bar","categories":["A","B"],"series":[{"name":"One","values":[1,2]}]}}}}}]);
+    let words = shape(21, "Words", &boxed(TITLE), &usual(), &plain("Words"));
+    let document = Deck::new().on(&slide_part(1), &diagram(20, "Foreign", at)).on(&slide_part(3), &(words + &diagram(20, "Foreign", at))).open();
+    let slide = |at: usize| &document["deck"]["slides"][at]["id"];
+    assert_eq!(document["deck"]["slides"][0]["elements"], json!([]));
+    kept(&edit(&document, page(slide(1))), "an empty page of the file");
+    assert!(refused(&document, page(slide(2))).contains("existing content is never replaced"));
+    let bare = edit(&document, json!([{"op":"remove_elements","slide_id":slide(2),"ids":["Words"]}]));
+    for (document, slide) in [(&document, slide(0)), (&bare, slide(2))] {
+        let error = refused(document, page(slide));
+        assert!(error.contains("holds Foreign, which AISlide cannot show"), "{error}");
+    }
+}

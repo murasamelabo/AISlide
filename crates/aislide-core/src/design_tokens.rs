@@ -1,7 +1,7 @@
 ﻿//! Design tokens: one resolved source of frames, spacing, type scale, script metrics and color
 //! roles for deterministic composition. Tokens are derived from the deck's design on demand and
-//! are never persisted: an unmodified design preset yields its own scale, any other design
-//! yields neutral defaults scaled to the canvas.
+//! are never persisted: a design preset yields its own scale, also with changed layouts that
+//! still have room for the texts, and any other design neutral defaults scaled to the canvas.
 use crate::{design_presets::Geometry, layout_patterns::{Canvas, Frame, GapScale}, model::{Deck, Element, PlaceholderKind}, Result};
 use serde::{Deserialize, Serialize};
 
@@ -139,12 +139,14 @@ pub(crate) enum Setting {
 #[derive(Clone, Debug, Serialize)]
 pub struct DesignTokens {
     pub version: u32,
-    /// `preset:<id>` for an unmodified design preset, otherwise `default`.
+    /// `preset:<id>` for the slides of a design preset, otherwise `default`.
     pub source: String,
     /// Version of the preset templates the deck carries, 1 or 2; absent without a preset. Applying a preset brings the deck to version 2.
     #[serde(skip_serializing_if = "Option::is_none")] pub template_version: Option<u32>,
     // The profile replaces `source`, so the composer cannot tell from it.
     #[serde(skip)] pub(crate) setting: Setting,
+    /// Whether these are the tokens of a preset in which somebody has changed the templates.
+    #[serde(skip)] edited: bool,
     pub canvas: Canvas,
     pub grid: f64,
     pub margin: f64,
@@ -250,21 +252,27 @@ fn line(size: f64) -> f64 { (crate::rich_text::open_line(size) / 2.0).ceil() * 2
 /// Height of the title without one of our designs on this page.
 pub(crate) fn plain_title((width, height): (u32, u32)) -> f64 { (PLAIN_TITLE * spread(Canvas { width, height })).round() }
 
-/// Tokens for the deck's current design and canvas.
+/// Tokens for the slides that are made in the deck's current design and canvas. A design preset in which somebody has changed the templates stays that preset as long as its
+/// layouts have places for the texts.
 pub fn resolve(deck: &Deck) -> Result<DesignTokens> {
     #[cfg(test)]
     RESOLVED.set(RESOLVED.get() + 1);
     crate::canvas::validate_size(deck.width, deck.height)?;
     let canvas = Canvas { width: deck.width, height: deck.height };
-    let preset = deck.design.as_ref().filter(|_| deck.width == 1280 && deck.height == 720).and_then(crate::design_presets::recognize);
-    Ok(match preset { Some(geometry) => preset_tokens(canvas, &geometry), None => default_tokens(canvas, deck) })
+    let design = deck.design.as_ref().filter(|_| (deck.width, deck.height) == crate::canvas::USUAL);
+    let preset = design.and_then(crate::design_presets::recognize).map(|geometry| preset_tokens(canvas, &geometry));
+    Ok(preset.or_else(|| of_edited(canvas, design?)).unwrap_or_else(|| default_tokens(canvas, deck)))
 }
 
-/// The tokens of one of our designs where somebody has changed its templates, for slides that are made anew in it. It stays that design as long as its
-/// layouts have places for the texts: the title and the footer stand where they are now, and the body between them. `tokens` are what `resolve` answers.
-pub(crate) fn of_edited(deck: &Deck, tokens: &DesignTokens) -> Option<DesignTokens> {
-    let (geometry, layout) = deck.design.as_ref().filter(|_| tokens.setting == Setting::Foreign && (deck.width, deck.height) == crate::canvas::USUAL).and_then(crate::design_presets::recognize_edited)?;
-    let mut own = preset_tokens(tokens.canvas, &geometry);
+impl DesignTokens {
+    /// The plain arrangement, which may have room for a text that has none in the layouts of a preset as somebody has changed them.
+    pub(crate) fn fallback(&self, deck: &Deck) -> Option<DesignTokens> { self.edited.then(|| default_tokens(self.canvas, deck)) }
+}
+
+/// The tokens of a preset in which somebody has changed the templates: the title and the footer stand where they are now, and the body between them.
+fn of_edited(canvas: Canvas, design: &crate::design::Design) -> Option<DesignTokens> {
+    let (geometry, layout) = crate::design_presets::recognize_edited(design)?;
+    let mut own = DesignTokens { edited: true, ..preset_tokens(canvas, &geometry) };
     for element in &layout.elements {
         let Element::Text { x, y, width, height, font_size, format, .. } = element else { continue; };
         match format.placeholder.as_ref().map(|placeholder| placeholder.kind) {
@@ -374,7 +382,7 @@ pub(crate) fn preset_tokens(canvas: Canvas, preset: &Geometry) -> DesignTokens {
         body: preset.body, steps: [preset.body + 4.0, preset.body + 8.0], caption: (preset.body - 8.0).max(MINIMUM_SIZE), minimum: MINIMUM_SIZE, line_spacing: LINE_SPACING,
     };
     DesignTokens {
-        version: VERSION, source: format!("preset:{}", preset.id), template_version: Some(if second { 2 } else { 1 }), setting: if second { Setting::Second } else { Setting::First }, canvas, grid: 8.0, margin, gutter: preset.gutter,
+        version: VERSION, source: format!("preset:{}", preset.id), template_version: Some(if second { 2 } else { 1 }), setting: if second { Setting::Second } else { Setting::First }, edited: false, canvas, grid: 8.0, margin, gutter: preset.gutter,
         gaps: GapScale { tight: 16.0, peer: grid(preset.gutter / 2.0, 16.0, 32.0), support: grid(preset.gutter * 2.0 / 3.0, 24.0, 48.0), contrast: grid(preset.gutter, 32.0, 64.0) },
         frames: Frames { title, body: frame(margin, preset.body_top, content, 640.0 - preset.body_top), footer, full_page: frame(margin, 64.0, content, 576.0) },
         type_scale, scripts: scripts(title, type_scale.title), colors: ROLES,
@@ -403,7 +411,7 @@ fn default_tokens(canvas: Canvas, deck: &Deck) -> DesignTokens {
     let mut card = CardStyle::new(crate::design_presets::surface_of(deck.design.as_ref(), 720.0 * scale), px(if wide { 24.0 } else { 20.0 }));
     card.band_padding = px(card.band_padding);
     DesignTokens {
-        version: VERSION, source: "default".into(), template_version: None, setting: if deck.design.as_ref().is_none_or(crate::design_presets::is_plain) { Setting::Plain } else { Setting::Foreign }, canvas, grid: 8.0, margin, gutter: px(if wide { 32.0 } else { 24.0 }),
+        version: VERSION, source: "default".into(), template_version: None, setting: if deck.design.as_ref().is_none_or(crate::design_presets::is_plain) { Setting::Plain } else { Setting::Foreign }, edited: false, canvas, grid: 8.0, margin, gutter: px(if wide { 32.0 } else { 24.0 }),
         gaps: GapScale { tight: px(gaps.tight), peer: px(gaps.peer), support: px(gaps.support), contrast: px(gaps.contrast) },
         frames: Frames { title, body: frame(margin, top, content, foot.y - px(12.0) - top), footer: foot, full_page: frame(margin, margin, content, height - margin * 2.0) },
         type_scale, scripts: scripts(title, type_scale.title), colors: ROLES, card,

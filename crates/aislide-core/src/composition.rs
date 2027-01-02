@@ -177,28 +177,53 @@ fn card(id: &str, item: &CardItem, frame: [f64; 4], style: &CompositionStyle) ->
     Ok(serde_json::from_value(json!({"type":"shape","id":id,"x":frame[0],"y":frame[1],"width":frame[2],"height":frame[3],"preset":"rect","fill":style.card_fill,"stroke":style.accent,"stroke_width":1,"text":crate::rich_text::plain_text(&paragraphs),"font_size":style.body_size,"bold":false,"color":"@dk1","format":{"font_family":"@minor","padding":{"left":padding,"right":padding,"top":padding,"bottom":padding},"paragraphs":paragraphs}}))?)
 }
 
-/// Takes the date, the footer and the number that it has from its layout off the new slide that is composed, and tells of which kinds they were. A slide with anything else
-/// is refused.
-pub(crate) fn cleared(deck: &mut Deck, parts: &[crate::parts::state::PartInstance], index: usize) -> Result<Vec<PlaceholderKind>> {
+/// `fields::emptied`, with a message for a slide that has content.
+pub(crate) fn emptied(slide: &mut crate::model::Slide, design: Option<&crate::design::Design>) -> Result<Vec<Element>> {
+    crate::fields::emptied(slide, design).map_err(|content| {
+        let more = content.len().saturating_sub(5);
+        let names = content.into_iter().take(5).chain((more > 0).then(|| format!("{more} more"))).collect::<Vec<_>>().join(", ");
+        Error::Conflict(format!("a page is composed on an empty slide, and existing content is never replaced: slide {} holds {names}; take off what is not needed with remove_elements, or insert another slide", slide.id))
+    })
+}
+
+/// Clears the slide that is composed, and answers with what `complete` puts back. A slide with content is refused, also with something that only the file of an opened deck has.
+pub(crate) fn cleared(deck: &mut Deck, index: usize, native_guard: &mut crate::parts::state::NativeRegenerationGuard<'_>) -> Result<Vec<Element>> {
     let Deck { slides, design, .. } = deck;
     let slide = &mut slides[index];
-    let taken = slide.native_source_id.is_some() || parts.iter().any(|part| part.slide_id == slide.id);
-    let shown = if taken { None } else { crate::fields::emptied(slide, design.as_ref()) };
-    shown.ok_or_else(|| Error::Conflict("compose_slide requires a new empty slide; existing or native content is never replaced".into()))
+    let had = emptied(slide, design.as_ref())?;
+    if let Some(unseen) = native_guard.unseen_on(slide)? {
+        return Err(Error::Unsupported(format!("a page is composed on an empty slide: slide {} holds {unseen}, which AISlide cannot show and keeps in the PPTX; insert another slide", slide.id)));
+    }
+    Ok(had)
 }
 
 /// Puts back on the slide what `cleared` has taken off, unless the composition has brought its own or leaves it no place. A pattern stands on a slide like the others of the
 /// deck, so that one has what is switched on for the deck in any case. Only the footer and the number of a cover or a section slide are up to the slide.
-pub(crate) fn complete(deck: &mut Deck, index: usize, shown: &[PlaceholderKind], spec: &CompositionSpec) -> Result<()> {
+pub(crate) fn complete(deck: &mut Deck, index: usize, mut had: Vec<Element>, spec: &CompositionSpec) -> Result<()> {
     let whole = spec.pattern.as_ref().map(|choice| crate::layout_patterns::traits(&choice.id).is_ok_and(|traits| traits.full_page));
-    crate::fields::complete(deck, index..index + 1, |layout, template| crate::fields::special(template).is_some_and(|placeholder| {
-        let kind = placeholder.kind;
-        let given = !crate::fields::chosen(layout, template) && if kind == PlaceholderKind::Date { whole.is_some() } else { whole == Some(false) };
-        (given || shown.contains(&kind)) && (kind != PlaceholderKind::SlideNumber || spec.page_number != Some(false))
-    }), false)
+    let asked = |element: &Element| crate::fields::special(element).is_some_and(|placeholder| placeholder.kind != PlaceholderKind::SlideNumber || spec.page_number != Some(false));
+    let usual = |template: &Element| if crate::fields::special(template).is_some_and(|placeholder| placeholder.kind == PlaceholderKind::Date) { whole.is_some() } else { whole == Some(false) };
+    had.retain(asked);
+    let shown = crate::fields::shown(deck);
+    crate::fields::complete(deck, index..index + 1, &had, |layout, template| asked(template) && usual(template) && crate::fields::given(&shown, layout, template), false)
 }
 
-pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::PartInstance>, slide_id: &str, id: &str, spec: &CompositionSpec, native_guard: &mut crate::parts::state::NativeRegenerationGuard<'_>) -> Result<()> {
+/// A warning about a slide on which the pattern has the plain arrangement, as `report_design` gives one for a report.
+pub(crate) fn plain_notice(page_index: usize, deck: &Deck) -> crate::export_static::RenderWarning {
+    let message = format!("slide_id {} has the plain arrangement, in the colors and fonts of this presentation but without the artwork of its layouts, because these are not those of a design preset on a page of {} x {} px, or were changed so that a text has no place in them; compare it with the other slides in a preview", deck.slides[page_index].id, crate::canvas::USUAL.0, crate::canvas::USUAL.1);
+    crate::export_static::RenderWarning { code: "DESIGN_ARRANGEMENT_PLAIN".into(), page_index, element_id: String::new(), element_ids: Vec::new(), scope: None, message }
+}
+
+/// Gives a slide without the artwork of its layout a page in the light color of its theme, if its texts are easier to read there than on the background that it has.
+pub(crate) fn readable_page(slide: &mut crate::model::Slide, design: Option<&crate::design::Design>) {
+    let theme = crate::design::slide_theme(slide, design);
+    let contrast = |ground: &str| ["@dk1", "@dk2"].into_iter().filter_map(|ink| crate::design::contrast(ink, ground, theme)).fold(f64::INFINITY, f64::min);
+    let present = contrast(crate::design::slide_background(slide, design));
+    if present < 4.5 && present < contrast("@lt1") { (slide.background, slide.inherit_background) = ("@lt1".into(), false); }
+}
+
+/// Fills an empty slide. The answer is whether it has the plain arrangement for want of the layouts of a design.
+pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::PartInstance>, slide_id: &str, id: &str, spec: &CompositionSpec, native_guard: &mut crate::parts::state::NativeRegenerationGuard<'_>) -> Result<bool> {
     if id.is_empty() || id.len() > 24 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')) { return Err(Error::Invalid("composition ID requires 1-24 ASCII letters, digits, underscores or hyphens".into())); }
     if let Some(pattern) = &spec.pattern { return crate::composition_pattern::compose(deck, parts, slide_id, id, spec, pattern, native_guard); }
     if spec.component_profile.is_some() { return Err(Error::Invalid("component_profile requires pattern mode; block mode uses its explicit style".into())); }
@@ -212,7 +237,7 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
     }
     valid_color(&style.card_fill)?; valid_color(&style.accent)?;
     let index = deck.slides.iter().position(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("composition slide not found".into()))?;
-    let shown = cleared(deck, parts, index)?;
+    let had = cleared(deck, index, native_guard)?;
     let width = deck.width as f64; let height = deck.height as f64;
     let margin = 48.0; let gutter = 24.0; let body_width = width - margin * 2.0;
     let title_height = style.title_size * 1.5;
@@ -278,6 +303,7 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
     deck.slides[index].layout_id = None;
     deck.slides[index].hide_master_graphics = true;
     deck.slides[index].elements = elements;
+    readable_page(&mut deck.slides[index], deck.design.as_ref());
     for (part_id, part) in managed {
         let text_up_to = crate::parts::state::beside(&part, || Some(style.body_size));
         crate::parts::state::change_with_text(deck, parts, slide_id, &part_id, &part, false, text_up_to, native_guard)?;
@@ -288,5 +314,6 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
         return Err(Error::Invalid(format!("composition text overflows {}: reduce content or split the slide; font sizes are not reduced", measurement.element_id)));
     }
     crate::guided::describe(&mut deck.slides[index], parts, native_guard.record_language);
-    complete(deck, index, &shown, spec)
+    complete(deck, index, had, spec)?;
+    Ok(false)
 }

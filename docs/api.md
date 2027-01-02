@@ -346,14 +346,27 @@ A new report takes the same three fields, except `none`, before its texts are me
 
 `compose_slide` is a typed batch operation with `slide_id`, a 1-24 character
 ASCII identifier `id`, and `spec:{title,subtitle?,footer?,style?,blocks}`.
-It accepts 1-3 vertically arranged content blocks on a new empty slide in a
-generated document. Imported native documents and nonempty slides reject;
-notes are retained. A slide with nothing but the date, the footer and the number
-that `set_design_field` has switched on for the deck is an empty one too, and has
-them again when it is composed, unless its content leaves them no room.
+It accepts 1-3 vertically arranged content blocks on an empty slide, in a new
+presentation, an opened PPTX or one that was made from a template. A slide with
+content rejects, and the message names it; so does one with something that only the
+file has, such as SmartArt. Notes are retained. A slide with nothing but placeholders
+without words and the date, the footer and the number of its layout is an empty one
+too. It has these three again, with their words, when it is composed, unless its
+content leaves them no room.
 `compose_slide` replaces inherited page graphics with its own title,
 optional subtitle and footer, using the current theme. Use explicit editing
 or master/layout operations when an existing template must be retained.
+
+An opened file whose layouts are those of a design preset, with a page of 1280x720,
+gets the same page as a new presentation. As in a report, layouts that somebody has
+changed since keep the arrangement of the preset as long as each text has a place in
+them. In any other deck a [pattern](#layout-patterns) has the plain arrangement: the
+colors and fonts of the deck, without the artwork of its layouts and masters.
+`render_warnings` says so for each such page (`DESIGN_ARRANGEMENT_PLAIN`). A page without
+the artwork of a master keeps its background if the texts can be read there, and gets
+the light color of the theme otherwise, as in a template with a dark master. Signed and
+protected files refuse every edit, and a file with sections or custom shows refuses a new
+slide.
 
 Blocks are `cards:{items:[{label,detail?}],columns?}` (1-6 cards, 1-3 columns),
 `callout:{text}`, `text:{paragraphs}`, `steps:{items}`,
@@ -756,10 +769,9 @@ not arbitrary new creation JSON. Human review checks relation meaning, original
 source-label readability, explanation anchors and repeated-role consistency.
 
 `preview_recipe:{document,slide_id,id,input,variant,max_dimension?}` prepares a
-candidate on a new empty generated slide and returns `base_revision`,
-`base_hash`, `candidate_hash` and one PNG `preview`. Notes, native source slides
-and existing elements reject, except for the date, the footer and the number of
-the deck. Preview does not change the document or Undo
+candidate on an empty slide and returns `base_revision`,
+`base_hash`, `candidate_hash` and one PNG `preview`. Notes and existing elements
+reject; what an empty slide is, `compose_slide` says. Preview does not change the document or Undo
 history, save files or fetch sources. PNG size is 160-1600px (default 1280),
 with the existing 2 MiB image budget and no automatic resolution reduction.
 
@@ -792,10 +804,12 @@ body sizes for slides with little text, caption, minimum 16px and
 without one: 95.833, see [Authoring Model](#authoring-model)), per-script
 budgets (`latin`/`east_asian`: language, average advance in em, comfortable reading measure, characters per title line and
 title lines), theme color roles, the card style, the layout composed slides
-use and whether master graphics stay visible. An unmodified design preset on
+use and whether master graphics stay visible. A design preset on
 a 1280x720 canvas yields `source:"preset:<id>"` with that preset's margins,
 heading/body sizes and gutter-derived gaps, and `template_version` tells which
-version of the preset templates the deck carries; any other or edited design yields
+version of the preset templates the deck carries. Layouts that somebody has changed
+keep it, with the title and the footer where they are now, as long as each text has a
+place in them. Any other design yields
 `source:"default"` with the layout-pattern body and sizes scaled to the canvas
 height, or to its width on a page that is narrower than 4:3. The footer and the
 slide number get the height that their line needs. On a page that is so large that
@@ -1209,7 +1223,7 @@ Every operation has `op` and `slide_id`, plus the following fields:
 | `set_effects` | `ids`, `effects` | Overlay supplied shadow/glow/soft-edge/reflection on 1-128 visual targets without changing rich text |
 | `set_text_padding` | `ids`, required `padding` | Set explicit inner padding, or `null` for legacy defaults; retains frames/font sizes and detaches inheritance when changed |
 | `set_rich_text` | `id`, `paragraphs` | Replace ordinary text from one rich source; derive canonical text without accepting a second body |
-| `compose_slide` | `id`, `spec: CompositionSpec` | Populate a new empty generated slide with shared page styling and coordinate-free content; retains managed parts/graphs |
+| `compose_slide` | `id`, `spec: CompositionSpec` | Populate an empty slide, also of an opened file, with shared page styling and coordinate-free content; retains managed parts/graphs |
 | `set_slide_background` | `color` | Set RGB/theme color and disable background inheritance |
 | `set_connector` | `id`, `connector`, optional `frame` | Replace all connector settings, optionally changing its frame |
 | `set_picture_crop` | `id`, `crop` | Replace a picture's crop |

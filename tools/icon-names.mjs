@@ -17,6 +17,7 @@ const channels = (color) => [0, 2, 4].map((at) => parseInt(color.slice(at, at + 
 const rgb = (values) => values.map((value) => Math.round(value).toString(16).padStart(2, '0')).join('').toUpperCase();
 const mix = (color, surface, share) => { const below = channels(surface); return rgb(channels(color).map((channel, index) => channel + (below[index] - channel) * share)); };
 const tint = (color, white) => mix(color, 'FFFFFF', white);
+const painted = (color, colors) => color.startsWith('@') ? colors[color.slice(1)] : color;
 
 // The theme of a guided deck: its brand color and tints of it (crates/aislide-core/src/guided.rs).
 export function guidedThemeColors(brandColor) {
@@ -37,7 +38,7 @@ const panelAccents = ['@dk2', '@accent1'];
 // the hue of the brand color. If that does not help either, as on a fill in the accent itself, the icon is as dark or as light as the text of the
 // theme.
 function defaultColor(path, around, { colors, background, groups }) {
-  const paint = (color) => color.startsWith('@') ? colors[color.slice(1)] : color;
+  const paint = (color) => painted(color, colors);
   // A tint is mixed with white, or with the page where that is darker than the words on it (mix in crates/aislide-core/src/parts/briefing.rs).
   const night = contrastRatio(colors.lt1, '000000') < contrastRatio(colors.dk1, '000000');
   const pale = (color, share) => mix(paint(color), night ? colors.lt1 : 'FFFFFF', share);
@@ -87,14 +88,16 @@ const isPlain = (design) => !design || design.masters.length === 1 && design.mas
 
 // A slide as the operations of a call leave it, as far as its colors go. compose_slide with blocks takes it off its layout. With a pattern it
 // goes to the layout that the design tokens name; there it shows the page of a preset, and otherwise keeps a page color of its own, unless that
-// is the one of a section slide in the plain design (place in composition_pattern.rs).
+// is the one of a section slide in the plain design (place in composition_pattern.rs). Without the graphics of a master its texts have to be
+// readable on the page.
 function slideAfter(slide, operations, design, tokens) {
   return operations.filter(({ slide_id }) => slide_id === slide.id).reduce((before, operation) => {
     if (operation.op === 'set_slide_background') return { ...before, background: operation.color, inherit_background: false };
     if (operation.op !== 'compose_slide') return before;
-    if (!composesPattern(operation)) return { ...before, layout_id: undefined };
-    return { ...before, layout_id: tokens?.layout_id ?? before.layout_id, inherit_background: before.inherit_background || tokens?.master_graphics,
+    if (!composesPattern(operation)) return readable({ ...before, layout_id: undefined }, design);
+    const after = { ...before, layout_id: tokens?.layout_id ?? before.layout_id, inherit_background: before.inherit_background || tokens?.master_graphics,
       background: before.background === '@accent1' && isPlain(design) ? '@lt1' : before.background };
+    return tokens?.master_graphics ? after : readable(after, design);
   }, slide);
 }
 
@@ -102,6 +105,14 @@ function slideAfter(slide, operations, design, tokens) {
 function slideColors(design, slide) {
   const { theme, background = '@lt1' } = slideDesign(design, slide);
   return { colors: { ...defaultThemeColors, ...theme?.colors }, background };
+}
+
+// The slide with the light page of its theme, if its texts are easier to read there than on the background that it has (readable_page in
+// crates/aislide-core/src/composition.rs).
+function readable(slide, design) {
+  const { colors, background } = slideColors(design, slide);
+  const contrast = (ground) => Math.min(...[colors.dk1, colors.dk2].map((ink) => contrastRatio(ink, painted(ground, colors))));
+  return contrast(background) < 4.5 && contrast(background) < contrast('@lt1') ? { ...slide, background: '@lt1', inherit_background: false } : slide;
 }
 
 const PICTURE_ONLY = 'This field takes a picture (base64 with mime_type, or the asset_id of a registered PNG or JPEG), not an icon by name: that goes in an icon field, or in icon of the operation add_picture';
