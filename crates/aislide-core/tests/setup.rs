@@ -67,12 +67,10 @@ fn a_new_report_gets_the_theme_and_then_the_font() {
     let words = |document: &Value| all(document).iter().filter(|element| element["type"] == "table").flat_map(|table| table["format"]["cells"].as_array().unwrap().clone()).filter(|cell| cell["row"] == 0).map(|cell| cell["style"]["text_style"]["color"].clone()).collect::<Vec<_>>();
     let usual = run(compiled(sections.clone(), json!({"design_preset": "dynamic"})))["document"].clone();
     assert_ne!(words(&document), words(&usual), "the header stands on the accent color and has another ink there");
-    // The fixed layouts have a theme too.
-    if DEFAULT.is_none() {
-        let plain = run(compiled(json!([table("North")]), json!({"theme": theme})))["document"].clone();
-        assert_eq!((&plain["deck"]["design"]["masters"][0]["id"], &plain["deck"]["design"]["theme"]["name"]), (&json!("master-1"), &json!("Synthetic company")));
-        assert!(all(&plain).iter().any(|element| element["fill"] == "@accent1"));
-    }
+    // A theme alone goes on the default design.
+    let usual = run(compiled(json!([table("North")]), json!({"theme": theme})))["document"].clone();
+    assert_eq!(usual, run(compiled(json!([table("North")]), json!({"design_preset": DEFAULT, "theme": theme})))["document"]);
+    assert_eq!(usual["deck"]["design"]["theme"]["name"], "Synthetic company");
     assert!(refused(compiled(json!([table("North")]), json!({"font_family": " "}))).contains("font_family"));
     assert!(refused(compiled(json!([table("North")]), json!({"theme": {"name": "x", "colors": {}, "fonts": theme["fonts"]}}))).contains("twelve"));
     assert!(refused(compiled(json!([table("North")]), json!({"color": "FFD100"}))).contains("unknown field"));
@@ -84,15 +82,47 @@ fn only_an_empty_presentation_can_have_the_plain_design() {
     let plain = empty(json!({"design_preset": "none"}));
     assert_eq!((&plain["deck"]["design"]["masters"][0]["elements"], &plain["deck"]["slides"][0]["elements"], &plain["deck"]["slides"][0]["layout_id"]), (&json!([]), &json!([]), &json!("blank")));
     assert_eq!(empty(json!({"design_preset": "none", "font_family": "Yu Gothic"}))["deck"]["design"]["theme"]["fonts"]["major"], "Yu Gothic");
-    if DEFAULT.is_none() { assert_eq!(empty(json!({})), plain); }
-    assert!(refused(compiled(json!([table("North")]), json!({"design_preset": "none"}))).contains("design preset none not found"));
+    let sources = data(3, json!({"id": "made", "options": {"design_preset": "none"}}));
+    let document = run(compiled(json!([table("North")]), json!({})))["document"].clone();
+    let another = json!({"op": "apply_design_preset", "deck": document["deck"], "preset_id": "none"});
+    for request in [compiled(json!([table("North")]), json!({"design_preset": "none"})), sources, updated(&document, json!({"design_preset": "none"}), |_| ()), another] {
+        let error = refused(request);
+        assert!(error.contains("design preset none is the empty page of create_presentation") && error.contains(&format!("which then has {DEFAULT}")), "{error}");
+    }
+}
+
+#[test]
+fn a_new_deck_for_which_no_design_is_named_has_the_default_one() {
+    let named = |mut request: Value, at: &str| { request[at]["design_preset"] = json!(DEFAULT); run(request) };
+    let empty = json!({"op": "create_presentation", "id": "empty", "title": "Empty", "setup": {}});
+    let sections = json!([{"title": "Plan", "layout": "cover"}, {"title": "The way", "layout": "process", "body": ["One", "Two"]}, table("North")]);
+    for (request, at) in [(empty, "setup"), (compiled(sections, json!({})), "options"), (data(3, json!({"id": "made", "options": {}})), "options")] {
+        let answer = run(request.clone());
+        assert_eq!(answer, named(request, at));
+        let document = answer.get("document").unwrap_or(&answer);
+        assert_eq!(run(json!({"op": "design_tokens", "deck": document["deck"]}))["source"], format!("preset:{DEFAULT}"));
+    }
+}
+
+/// The colors and the fonts are those of the file, also those that it leaves open.
+#[test]
+fn a_theme_file_gets_the_layouts_of_the_default_design() {
+    let mut theme = preset_theme("pop");
+    theme["name"] = json!("Synthetic company");
+    let own = run(json!({"op": "create_presentation", "id": "own", "title": "Own", "setup": {"design_preset": "none", "theme": theme}}));
+    let file = run(json!({"op": "export_template", "document": own, "kind": "thmx"}));
+    let document = run(json!({"op": "import_template", "id": "themed", "kind": "thmx", "base64": file["base64"]}));
+    let design = &document["deck"]["design"];
+    assert_eq!((&design["theme"]["colors"], &design["theme"]["fonts"]["major"], &design["masters"][0]["name"]), (&theme["colors"], &theme["fonts"]["major"], &json!("Trusted report")));
+    assert_eq!(design["layouts"].as_array().unwrap().len(), 21);
+    assert_eq!(saved(&document)["deck"]["design"]["theme"]["colors"], theme["colors"]);
 }
 
 #[test]
 fn the_preset_of_a_new_deck_is_marked_in_the_list() {
     let presets = run(json!({"op": "design_presets"}));
     let marked: Vec<&str> = presets.as_array().unwrap().iter().filter(|preset| preset.get("default").is_some()).map(|preset| preset["id"].as_str().unwrap()).collect();
-    assert_eq!(marked, DEFAULT.into_iter().collect::<Vec<_>>());
+    assert_eq!(marked, [DEFAULT]);
 }
 
 #[test]
@@ -111,7 +141,7 @@ fn with_an_id_a_new_report_is_a_document() {
 
 #[test]
 fn a_value_of_a_data_report_is_linked_to_the_element_that_shows_it() {
-    for design in [None, Some("public"), Some("minimal"), Some("stylish"), Some("pop"), Some("dynamic"), Some("trust"), Some("luxury")] {
+    for design in ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"] {
         for rows in [3, 14] {
             let options = json!({"design_preset": design});
             let answer = run(data(rows, json!({"id": "made", "options": options})));
@@ -158,6 +188,100 @@ fn redesigned(document: &Value, preset: Option<&str>, theme: Option<&Value>) -> 
     let change = preset.map_or_else(|| json!({"op": "apply_theme", "theme": theme}), |preset| json!({"op": "apply_design_preset", "preset_id": preset}));
     request.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
     run(request)
+}
+
+/// The operations that a refusal proposes.
+fn proposed(error: &str) -> Value {
+    let list = &error[error.find("apply_operations with operations ").unwrap_or_else(|| panic!("{error}")) + "apply_operations with operations ".len()..];
+    serde_json::Deserializer::from_str(list).into_iter::<Value>().next().unwrap().unwrap()
+}
+
+/// The slides have a look that is not made any more. So no change of the report touches them until somebody names a design, and the refusal says how to change the words themselves.
+#[test]
+fn a_report_without_a_design_keeps_its_slides_until_one_is_named() {
+    let document = open(&json!(STANDARD.encode(WITHOUT_DESIGN)));
+    let same = run(updated(&document, json!({}), |_| ()));
+    assert_eq!((&same["document"]["hash"], &same["slides"]["kept"], &same["slides"]["remade"]), (&document["hash"], &json!(["s1", "s2", "s3", "s4"]), &json!([])));
+
+    let change = |report: &mut Value| {
+        report["sections"][0]["title"] = json!("A plan for the morning");
+        report["sections"][3]["title"] = json!("What the day costs");
+        report["sections"][3]["metrics"][0]["value"] = json!("99");
+    };
+    let error = refused(updated(&document, json!({}), change));
+    for words in ["REPORT_WITHOUT_DESIGN: nothing was changed, and the slides keep their look", "Edit the slide itself", &format!("name design_preset, for example {DEFAULT}")] { assert!(error.contains(words), "{error}"); }
+    let operations = proposed(&error);
+    let places: Vec<[&Value; 2]> = operations.as_array().unwrap().iter().map(|operation| [&operation["slide_id"], &operation["id"]]).collect();
+    assert_eq!((places.len(), places[0], places[1]), (3, [&json!("s1"), &json!("title")], [&json!("s4"), &json!("title")]), "{error}");
+    let edited = run(json!({"op": "apply_operations", "document": document, "expected_revision": 0, "expected_hash": document["hash"], "operations": operations}))["document"].clone();
+    let look = |document: &Value, slide: usize| document["deck"]["slides"][slide]["elements"].as_array().unwrap().iter().map(|element| {
+        json!([element["id"], element["x"], element["y"], element["width"], element["font_size"], element["color"], element["fill"]])
+    }).collect::<Vec<_>>();
+    let again = saved(&edited);
+    assert_eq!([1, 2].map(|slide| &again["deck"]["slides"][slide]["elements"]), [1, 2].map(|slide| &document["deck"]["slides"][slide]["elements"]));
+    assert_eq!([0, 3].map(|slide| look(&again, slide)), [0, 3].map(|slide| look(&document, slide)));
+    let words: Vec<&str> = [0, 3].iter().flat_map(|slide| again["deck"]["slides"][*slide]["elements"].as_array().unwrap()).filter_map(|element| element["text"].as_str()).collect();
+    assert!(["A plan for the morning", "What the day costs", "99"].iter().all(|text| words.contains(text)), "{words:?}");
+
+    // A theme or a font alone names no design, and neither does a section that is gone or has another table.
+    for more in [json!({"font_family": "Yu Gothic"}), json!({"theme": preset_theme("pop")})] { assert!(refused(updated(&document, more, |_| ())).contains("REPORT_WITHOUT_DESIGN")); }
+    let ways = "Edit the slide itself: set_rich_text, update_chart and update_notes in apply_operations change a text, a chart and the notes, edit_table the cells of a table, and edit_slides adds, moves and removes slides.";
+    let cell = |report: &mut Value| report["sections"][2]["rows"][1][0] = json!("Another");
+    for error in [
+        refused(updated(&document, json!({"remove": ["s2"]}), |report| { report["sections"].as_array_mut().unwrap().remove(1); })),
+        refused(updated(&document, json!({}), cell)),
+    ] { assert!(error.contains("REPORT_WITHOUT_DESIGN") && error.contains(ways) && !error.contains("with operations"), "{error}"); }
+    // Where words have changed as well, the operations for them are not taken for all of it.
+    let error = refused(updated(&document, json!({}), |report| { change(report); cell(report); }));
+    assert!(error.contains(ways) && error.contains("Other changes of the report are not among them"), "{error}");
+    assert_eq!(proposed(&error), operations);
+    let table = |document: &Value| document["deck"]["slides"][2]["elements"].as_array().unwrap().iter().find(|element| element["type"] == "table").unwrap().clone();
+    let edited = run(json!({"op": "edit_table", "document": document, "expected_revision": 0, "slide_id": "s3", "id": table(&document)["id"], "operations": [{"op": "set_cell_text", "row": 1, "column": 0, "text": "Another"}]}))["document"].clone();
+    assert_eq!(table(&saved(&edited))["rows"][1][0], "Another");
+}
+
+/// What the refusal recommends for words goes with a later design if the report has it too. What somebody has drawn has no name of the report and stays, on the unknown slides as well.
+#[test]
+fn what_somebody_has_drawn_on_slides_without_a_design_stays_when_they_get_one() {
+    let note = json!({"type": "text", "id": "mine", "x": 700, "y": 600, "width": 300, "height": 30, "text": "My own note", "font_size": 16, "color": "@dk1", "bold": false});
+    let ground = json!({"type": "rect", "id": "ground", "x": 0, "y": 0, "width": 1280, "height": 720, "fill": "FFF8E7"});
+    let document = open(&json!(STANDARD.encode(WITHOUT_DESIGN)));
+    let document = run(json!({"op": "apply_operations", "document": document, "expected_revision": 0, "expected_hash": document["hash"], "operations": [{"op": "add_elements", "slide_id": "s4", "elements": [note]}]}))["document"].clone();
+    let document = run(json!({"op": "transaction", "document": document, "transaction": {"expected_revision": 1, "expected_hash": document["hash"], "operations": [{"op": "add", "path": "/deck/slides/3/elements/0", "value": ground}]}}))["document"].clone();
+    for document in [saved(&document), document] {
+        let output = run(updated(&document, json!({"design_preset": DEFAULT}), |report| report["sections"][3]["title"] = json!("What the day costs")));
+        let after = saved(&output["document"]);
+        let ids: Vec<&str> = on(&after["deck"], "s4").iter().map(|element| element["id"].as_str().unwrap()).collect();
+        let place = |id: &str| ids.iter().position(|other| *other == id).unwrap();
+        assert!(ids[0] == "ground" && place("mine") > place("s4-title"), "{ids:?}");
+        assert!(ids.iter().all(|id| ["ground", "mine"].contains(id) || id.starts_with("s4-")), "{ids:?}");
+        for slide in ["s1", "s2", "s3"] { assert!(on(&after["deck"], slide).iter().all(|element| element["id"].as_str().unwrap().starts_with(&format!("{slide}-"))), "{slide}"); }
+        let message = output["issues"].as_array().unwrap().iter().find(|issue| issue["code"] == "SLIDE_EDITS_UNKNOWN").unwrap()["message"].as_str().unwrap();
+        assert!(message.contains("made anew with the words of the report") && message.contains("No words by hand were found there") && message.contains("What was drawn there stays"), "{message}");
+    }
+}
+
+/// Words that somebody has corrected on a slide without a design are named when the report takes their place, and those that the report has by then are not.
+#[test]
+fn words_by_hand_that_a_design_replaces_are_named() {
+    let document = open(&json!(STANDARD.encode(WITHOUT_DESIGN)));
+    let title = |slide: &str, text: &str| json!({"op": "set_rich_text", "slide_id": slide, "id": "title", "paragraphs": [{"runs": [{"text": text}]}]});
+    let edited = run(json!({"op": "apply_operations", "document": document, "expected_revision": 0, "expected_hash": document["hash"], "operations": [title("s2", "How the morning goes"), title("s4", "What the day costs")]}))["document"].clone();
+    let table = edited["deck"]["slides"][2]["elements"].as_array().unwrap().iter().find(|element| element["type"] == "table").unwrap()["id"].clone();
+    let edited = run(json!({"op": "edit_table", "document": edited, "expected_revision": 1, "slide_id": "s3", "id": table, "operations": [{"op": "set_cell_text", "row": 1, "column": 0, "text": "A cell by hand"}]}))["document"].clone();
+    for document in [saved(&edited), edited] {
+        let message = |change: fn(&mut Value)| {
+            let output = run(updated(&document, json!({"design_preset": DEFAULT}), change));
+            output["issues"].as_array().unwrap().iter().find(|issue| issue["code"] == "SLIDE_EDITS_UNKNOWN").unwrap()["message"].as_str().unwrap().to_owned()
+        };
+        let all = message(|_| ());
+        let named = all.split("have them again: ").nth(1).unwrap_or_else(|| panic!("{all}"));
+        for words in ["How the morning goes", "A cell by hand", "What the day costs"] { assert!(named.contains(&format!("(\"{words}\")")), "{all}"); }
+        assert!(!named.contains("slide 1 "), "{all}");
+        let some = message(|report| report["sections"][3]["title"] = json!("What the day costs"));
+        let named = some.split("have them again: ").nth(1).unwrap();
+        assert!(named.contains("How the morning goes") && named.contains("A cell by hand") && !named.contains("What the day costs"), "{some}");
+    }
 }
 
 /// The warnings of a redesign as the issues that `update_report` makes of them, but for what is of the report.
@@ -288,16 +412,19 @@ fn a_file_with_a_report_from_before_the_designs_opens_and_can_be_edited() {
     let again = saved(&edited);
     assert_eq!((words(&again), &again["deck"]["slides"][0]["elements"]), (json!("How the morning goes"), &document["deck"]["slides"][0]["elements"]));
 
-    // Its report can be changed in its own arrangement.
+    // All of them get a design together, also the process, whose boxes stand in a group of the file, and one Undo brings them back.
     let retitle = |report: &mut Value| report["sections"][3]["title"] = json!("What the day costs");
-    if DEFAULT.is_none() {
-        let output = run(updated(&document, json!({}), retitle));
-        assert_eq!((&output["slides"]["remade"], &output["slides"]["kept"]), (&json!(["s4"]), &json!(["s1", "s2", "s3"])));
-        assert_eq!(saved(&output["document"])["deck"]["slides"][3]["title"], "What the day costs");
+    let document = run(json!({"op": "edit_slides", "document": document, "expected_revision": 0, "operations": [{"op": "rename", "slide_id": "s1", "title": "Renamed by hand"}]}))["document"].clone();
+    for preset in ["public", "minimal", "stylish", "pop", "dynamic", DEFAULT, "luxury"] {
+        let output = run(updated(&document, json!({"design_preset": preset}), retitle));
+        assert!(output["issues"].as_array().unwrap().iter().any(|issue| issue["code"] == "SLIDE_EDITS_UNKNOWN"), "{}", output["issues"]);
+        assert_eq!(output["slides"]["remade"], json!(["s1", "s2", "s3", "s4"]));
+        let steps = on(&output["document"]["deck"], "s2");
+        assert!(steps.iter().all(|element| element["type"] != "group") && on(&saved(&output["document"])["deck"], "s2").iter().map(|element| &element["id"]).eq(steps.iter().map(|element| &element["id"])), "{preset}");
+        assert_eq!(run(json!({"op": "design_tokens", "deck": output["document"]["deck"]}))["source"], format!("preset:{preset}"));
+        let undone = run(json!({"op": "undo_transaction", "document": output["document"], "expected_revision": output["document"]["revision"], "receipt": output["receipt"]}));
+        assert_eq!(undone["document"]["hash"], document["hash"]);
     }
-    // The boxes of the process stand in a group of the file, from which nothing can be taken out.
-    let error = refused(updated(&document, json!({"design_preset": "trust"}), retitle));
-    assert!(error.contains("REPORT_SLIDES_HELD") && error.contains("s2"), "{error}");
     // As a new presentation the same report gets the design, once it is without the IDs that it has got in this one.
     let mut report = document["report"].clone();
     for section in report["sections"].as_array_mut().unwrap() {

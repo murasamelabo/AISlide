@@ -32,7 +32,7 @@ fn records(package: &Package) -> Vec<(String, String)> {
 /// A deck of this version with everything that its record can have but a creation record, and the presentation of it.
 fn made() -> (Value, Package) {
     let source = run(json!({"op":"ingest","input":{"name":format!("{SECRET}.csv"),"format":"csv","base64":STANDARD.encode("Label,Value\nOne,12\n")}}));
-    let created = run(json!({"op":"create_presentation","id":"made","title":"Made","setup":{}}));
+    let created = run(json!({"op":"create_presentation","id":"made","title":"Made","setup":{"design_preset":"none"}}));
     let example = run(json!({"op":"part_catalog"}))["presets"].as_array().unwrap().iter().find(|preset| preset["id"] == "list/icon-rows").unwrap()["example"].clone();
     let document = run(json!({"op":"insert_part","document":created,"expected_revision":created["revision"],"slide_id":created["deck"]["slides"][0]["id"],"id":"rows","spec":example}))["document"].clone();
     let document = changed(&document, json!([{"op":"replace","path":"/sources","value":[source]}]));

@@ -1464,7 +1464,7 @@ test('phase6 SDK authored modern metadata cannot be forged by raw transactions',
 
 test('SDK charts may leave out colors and get the look, while plain charts stay plain', async () => {
   const client = new AislideClient(requestCore);
-  const session = await client.createPresentation('chart-look-sdk', 'Synthetic look');
+  const session = await client.createPresentation('chart-look-sdk', 'Synthetic look', { setup: { design_preset: 'none' } });
   const chart = { type: 'chart', x: 60, y: 60, width: 640, height: 448, kind: 'column', categories: ['North', 'East'], series: [{ name: 'Sales (units)', values: [3, 5] }] };
   const find = (from, id) => from.document.deck.slides[0].elements.find(element => element.id === id);
   await session.addElements('slide-1', [{ ...chart, id: 'new' }]);
@@ -1540,8 +1540,7 @@ test('G25 G27 SDK rich notes and auxiliary masters survive native reopen and exa
 
 test('G23 G25 SDK master themes and fields are native undoable and reject stale revisions', async () => {
   const client = new AislideClient(requestCore);
-  const session = await client.createPresentation('design-field-sdk', 'Synthetic design field');
-  await session.updateDesign(await requestCore({ op: 'design_defaults' }));
+  const session = await client.createPresentation('design-field-sdk', 'Synthetic design field', { setup: { design_preset: 'none' } });
   const original = await session.exportPresentation();
   const { session: opened } = await client.openPresentation('opened-design-field', original.base64);
   await opened.setDesignField({ master_id: 'master-1', kind: 'slide_number', reference_date: '2026-09-18' }, { expectedRevision: 0 });
@@ -1993,7 +1992,7 @@ test('design preset SDK shares native layouts, preservation, revision guards and
   const presets = await client.designPresets();
   assert.equal(presets.length, 7);
   for (const preset of presets) {
-    const session = await client.createPresentation(`preset-${preset.id}`, 'Preset example');
+    const session = await client.createPresentation(`preset-${preset.id}`, 'Preset example', { setup: { design_preset: 'none' } });
     const original = session.document;
     await session.applyDesignPreset(preset.id, { expectedRevision: 0 });
     assert.deepEqual(session.document.deck.design.masters.map((master) => master.id), ['preset-master'], 'the unused master of a new deck goes');
@@ -2450,6 +2449,13 @@ test('a deck from an outline keeps its report, and a changed report makes the sl
 
   const plain = await client.createDocument({ id: 'plain', deck: (await client.request({ op: 'compile', report: await client.request({ op: 'sample' }) })).deck });
   await assert.rejects(() => plain.updateReport(report), /was not made from a report/);
+
+  // An earlier version made this one without a design.
+  const { session: old } = await client.openPresentation('old', (await readFile('crates/aislide-core/tests/fixtures/report-without-design.pptx')).toString('base64'));
+  const { hash, report: first } = old.document;
+  assert.equal((await old.updateReport(first)).document.hash, hash);
+  await assert.rejects(() => old.updateReport({ ...first, title: 'Another' }), /REPORT_WITHOUT_DESIGN/);
+  assert.deepEqual([old.document.hash, old.revision], [hash, 0]);
 });
 
 test('a report with many photos can be changed and undone', async () => {
@@ -2474,15 +2480,14 @@ test('a report with many photos can be changed and undone', async () => {
 
 test('one PPTX opens, edits and saves', async () => {
   const client = new AislideClient(requestCore);
-  const compiled = await client.request({ op: 'compile', report: await client.request({ op: 'sample' }) });
-  const session = await client.createDocument({ id: 'single-pptx-client', deck: compiled.deck });
+  const { session } = await client.createReport('single-pptx-client', await client.request({ op: 'sample' }));
   const exported = await session.exportPresentation();
   const opened = await client.openPresentation('single-pptx-reopened', exported.base64);
   assert.equal(opened.session.document.deck.slides.length, 12);
   assert.equal(opened.session.document.origin.native, true);
-  const title = opened.session.document.deck.slides[0].elements.findIndex((element) => element.id === 'title');
+  const title = opened.session.document.deck.slides[0].elements.findIndex((element) => element.id === 's1-title');
   const original = opened.session.document;
-  await opened.session.transact([{ op: 'replace', path: `/deck/slides/0/elements/${title}/text`, value: 'One editable PPTX\nNo sidecar' }]);
+  await opened.session.replaceTextContent('s1', { id: 's1-title', text: 'One editable PPTX\nNo sidecar' });
   const updated = await opened.session.exportPresentation();
   const verified = await client.openPresentation('edited-single-pptx', updated.base64);
   assert.equal(verified.session.document.deck.slides[0].elements[title].text, 'One editable PPTX\nNo sidecar');
@@ -2519,18 +2524,18 @@ test('authoring APIs share revision guards, theme inheritance and undo', async (
 test('portable client ingests, edits, undoes and restores a source-bound presentation without a GUI', async () => {
   const client = new AislideClient(requestCore);
   const source = await client.ingest({ format: 'csv', name: 'fixture.csv', base64: Buffer.from('Quarter,Value\nQ1,-2\nQ2,0\nQ3,12\n').toString('base64') });
-  const result = await client.dataReport(source, { title: 'Provided values', period: 'Fixture', table_index: 0, category_column: 0, value_columns: [1], row_start: 0, row_count: 3, chart_kind: 'column' });
-  const session = await client.createDocument({ id: 'client-fixture', deck: result.compiled.deck, report: result.report, sources: [source], bindings: result.bindings });
+  const { session } = await client.createDataReport('client-fixture', source, { title: 'Provided values', period: 'Fixture', table_index: 0, category_column: 0, value_columns: [1], row_start: 0, row_count: 3, chart_kind: 'column' });
   const snapshot = session.document;
   snapshot.deck.title = 'External mutation';
   assert.equal(session.document.deck.title, 'Provided values');
   const index = session.document.deck.slides[3].elements.findIndex((element) => element.type === 'chart');
+  const { x } = session.document.deck.slides[3].elements[index];
   await session.transact([{ op: 'replace', path: `/deck/slides/3/elements/${index}/x`, value: 80 }]);
   assert.equal(session.revision, 1);
   await assert.rejects(() => session.transact([{ op: 'replace', path: '/deck/title', value: 'Stale' }], { expectedRevision: 0 }));
   assert.equal(session.revision, 1);
   await session.undo();
-  assert.equal(session.document.deck.slides[3].elements[index].x, 64);
+  assert.equal(session.document.deck.slides[3].elements[index].x, x);
   await session.redo();
   assert.equal(session.document.deck.slides[3].elements[index].x, 80);
   assert.deepEqual((await client.recoverSession(session.recoveryEnvelope)).document, session.document);

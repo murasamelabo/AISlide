@@ -19,7 +19,7 @@ fn unsupported_shape(id: usize, name: &str, placeholder: Option<&str>) -> String
 }
 
 fn native_projection_fixture(pages: usize, master_art: &str, layout_art: &str, hide_master: bool) -> (Value, Vec<u8>) {
-    let mut scene = execute_request(json!({"op":"create_presentation","id":"projection-source","title":"Synthetic projection"})).unwrap()["deck"].clone();
+    let mut scene = execute_request(json!({"op":"create_presentation","id":"projection-source","title":"Synthetic projection","setup":{"design_preset":"none"}})).unwrap()["deck"].clone();
     let slide = scene["slides"][0].clone();
     scene["slides"] = json!((0..pages).map(|index| {
         let mut slide = slide.clone();
@@ -115,7 +115,7 @@ fn retained_native_objects_remain_visible_as_preview_and_preflight_warnings() {
 
 #[test]
 fn unpreviewed_master_objects_do_not_borrow_same_named_slide_evidence() {
-    let mut scene = execute_request(json!({"op":"create_presentation","id":"scope-source","title":"Synthetic scopes"})).unwrap()["deck"].clone();
+    let mut scene = execute_request(json!({"op":"create_presentation","id":"scope-source","title":"Synthetic scopes","setup":{"design_preset":"none"}})).unwrap()["deck"].clone();
     scene["design"]["masters"][0]["elements"] = json!([shape()]);
     scene["slides"][0]["elements"] = json!([{"type":"rect","id":"shape","x":20,"y":30,"width":100,"height":60,"fill":"FFFFFF"}]);
     let mut package = Package::open(export(scene)).unwrap();

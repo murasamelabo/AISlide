@@ -19,7 +19,7 @@ const directory = resolve(values.out);
 await mkdir(directory, { recursive: true });
 const client = new AislideClient(requestCore);
 const catalog = await client.partCatalog();
-const session = await client.createPresentation('office-prototype', 'AISlide Office interactive prototype — synthetic data');
+const session = await client.createPresentation('office-prototype', 'AISlide Office interactive prototype — synthetic data', { setup: { design_preset: 'none' } });
 const templates = ['summary', 'dashboard', 'timeline', 'comparison', 'map'];
 await session.editSlides([
   { op: 'rename', slide_id: 'slide-1', title: 'Summary — synthetic data' },

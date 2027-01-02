@@ -34,7 +34,7 @@ fn stateless_text_helpers_validate_and_return_only_an_element() {
 }
 
 fn document() -> Value {
-    let mut document = execute_request(json!({"op":"create_presentation","id":"review-api","title":"Synthetic review"})).unwrap();
+    let mut document = execute_request(json!({"op":"create_presentation","id":"review-api","title":"Synthetic review","setup":{"design_preset":"none"}})).unwrap();
     document["deck"]["slides"][0]["elements"] = json!([text_element()]);
     document["deck"]["slides"][0]["notes"] = json!("PRIVATE_SYNTHETIC_NOTE");
     execute_request(json!({"op":"new_document","id":"review-api","deck":document["deck"]})).unwrap()

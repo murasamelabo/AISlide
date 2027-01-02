@@ -705,10 +705,8 @@ test('a comment is not added to a slide that changed after the user chose its ta
 test('a slide that shows its page number has another fingerprint and label at another place, and a comment chosen before the move is refused', { timeout: 120000 }, async () => {
   // The first slide shows its page number through the slide number field of the design; the second shows none.
   const create = async session => {
-    const { deck_id } = await session.call('create_presentation', { title: 'Synthetic numbered deck' });
-    await session.call('update_design', { deck_id, expected_revision: 0, design: await requestCore({ op: 'design_defaults' }) });
-    const { revision } = await session.call('get_document', { deck_id });
-    await session.call('set_design_field', { deck_id, expected_revision: revision, field: { master_id: 'master-1', kind: 'slide_number', reference_date: '2026-09-18' } });
+    const { deck_id } = await session.call('create_presentation', { title: 'Synthetic numbered deck', setup: { design_preset: 'none' } });
+    await session.call('set_design_field', { deck_id, expected_revision: 0, field: { master_id: 'master-1', kind: 'slide_number', reference_date: '2026-09-18' } });
     const document = await session.call('get_document', { deck_id });
     document.deck.slides.push({ ...structuredClone(document.deck.slides[0]), id: 'slide-plain', title: 'Synthetic plain slide', elements: [] });
     await session.call('apply_transaction', { deck_id, expected_revision: document.revision, operations: [{ op: 'replace', path: '/deck', value: document.deck }] });
@@ -808,8 +806,7 @@ test('the target of a comment is found while the slide shows it, however many el
   const rects = (prefix, count) => Array.from({ length: count }, (_unused, index) => ({ type: 'rect', id: `${prefix}${index}`, x: 20 + index % 32 * 20, y: 20 + Math.floor(index / 32) * 20, width: 12, height: 12, fill: 'B0BEC5' }));
   // The layout and the master of the slide hold as many elements as the core takes; the slide holds one.
   const create = async session => {
-    const { deck_id } = await session.call('create_presentation', { title: 'Synthetic crowded deck' });
-    await session.call('update_design', { deck_id, expected_revision: 0, design: await requestCore({ op: 'design_defaults' }) });
+    const { deck_id } = await session.call('create_presentation', { title: 'Synthetic crowded deck', setup: { design_preset: 'none' } });
     const document = await session.call('get_document', { deck_id });
     const { design, slides: [slide] } = document.deck;
     const layout = design.layouts.find(item => item.id === slide.layout_id) ?? design.layouts[0];

@@ -13,8 +13,7 @@ const slides = 21;
 const parts = await client.partCatalog();
 const flow = parts.presets.find((entry) => entry.id === 'flow/balanced').example;
 for (const preset of await client.designPresets()) {
-  const session = await client.createPresentation(`demo-${preset.id}`, preset.name);
-  await session.applyDesignPreset(preset.id);
+  const session = await client.createPresentation(`demo-${preset.id}`, preset.name, { setup: { design_preset: preset.id } });
   await session.assignLayout('slide-1', 'preset-cover');
   await session.editSlides(preset.design.layouts.filter((layout) => layout.id !== 'preset-cover').map((layout) => ({ op: 'insert', id: layout.id, title: layout.name, layout_id: layout.id })));
   const deck = session.document.deck;

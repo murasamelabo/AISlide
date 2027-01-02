@@ -179,7 +179,7 @@ mod tests {
 
     /// A deck with a managed part and a picture, saved as a PPTX and opened again, so that the document carries the file as its origin.
     fn opened(id: &str) -> Value {
-        let created = serde_json::to_value(crate::editing::create(id.into(), format!("Synthetic {id}")).unwrap()).unwrap();
+        let created = serde_json::to_value(crate::editing::create_plain(id.into(), format!("Synthetic {id}")).unwrap()).unwrap();
         let slide = created["deck"]["slides"][0]["id"].clone();
         let mut pixels = std::io::Cursor::new(Vec::new());
         image::RgbaImage::from_pixel(8, 6, image::Rgba([32, 96, 160, 255])).write_to(&mut pixels, image::ImageFormat::Png).unwrap();

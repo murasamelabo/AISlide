@@ -81,8 +81,8 @@ fn between(xml: &str, from: &str, to: &str, value: &str) -> String {
 fn exported() -> &'static [u8] {
     static EXPORT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     EXPORT.get_or_init(|| {
-        let compiled = execute_request(json!({"op":"compile","report":execute_request(json!({"op":"sample"})).unwrap()})).unwrap();
-        let mut deck = compiled["deck"].clone();
+        // The deck of the sample report as versions made it in which a report could be without a design.
+        let mut deck: Value = serde_json::from_str(include_str!("fixtures/deck-without-design.json")).unwrap();
         deck["design"] = execute_request(json!({"op":"design_defaults"})).unwrap();
         let deck = execute_request(json!({"op":"assign_layout","deck":deck,"slide_id":"s3","layout_id":"title-content"})).unwrap();
         STANDARD.decode(execute_request(json!({"op":"export","deck":deck})).unwrap()["base64"].as_str().unwrap()).unwrap()
@@ -1324,7 +1324,7 @@ fn a_shrinking_text_goes_on_shrinking_in_a_deck_of_aislide() {
     let words = (0..22).map(|line| paragraph(0, &format!("Line {line}"))).collect::<String>().replace(r#"dirty="0""#, r#"dirty="0" sz="2800""#);
     let slide = shape(3, "Content", None, BODY, "", &words).replace("<a:bodyPr/>", r#"<a:bodyPr wrap="square"><a:normAutofit fontScale="40000" lnSpcReduction="20000"/></a:bodyPr>"#);
     let source = Deck { slide, ..Default::default() }.open();
-    let own = execute_request(json!({"op":"create_presentation","id":"own","title":"Own deck"})).unwrap();
+    let own = execute_request(json!({"op":"create_presentation","id":"own","title":"Own deck","setup":{"design_preset":"none"}})).unwrap();
     let own = if own["document"].is_null() { own } else { own["document"].clone() };
     let slide = own["deck"]["slides"][0]["id"].clone();
     let copied = execute_request(json!({"op":"edit_selection","document":source,"expected_revision":source["revision"],"slide_id":"slide-3","operation":{"op":"copy","ids":["Content"],"format":"keep_source_formatting"}})).unwrap();
@@ -1406,7 +1406,7 @@ fn a_shrunk_title_gets_its_size_back_with_a_font_that_needs_less_room() {
 /// A shape without a padding has its text in the text rectangle of its form, which can change while the frame stays.
 #[test]
 fn a_shrinking_text_gets_another_scale_with_another_form_of_its_shape() {
-    let own = execute_request(json!({"op":"create_presentation","id":"own","title":"Own deck"})).unwrap();
+    let own = execute_request(json!({"op":"create_presentation","id":"own","title":"Own deck","setup":{"design_preset":"none"}})).unwrap();
     let slide = own["deck"]["slides"][0]["id"].clone();
     let words = "A long text that needs quite some lines in the narrow middle of this arrow ".repeat(6);
     let arrow = json!({"type":"shape","id":"arrow","x":80,"y":200,"width":630,"height":210,"preset":"chevron","fill":"EEF1FB","stroke":"2F6DB5","stroke_width":1,"rotation":0,"text":words.trim_end(),"font_size":24,"color":"112233","bold":false,"format":{"autofit":{"font_scale":100_000}}});
@@ -1792,7 +1792,7 @@ fn a_text_of_an_own_deck_that_powerpoint_has_changed_takes_edits() {
     ];
     let words = |id: &str, y: u32, runs: Value| json!({"type":"text","id":id,"x":80,"y":y,"width":520,"height":80,"text":"Words of this text","font_size":24,"color":"202525","bold":false,"format":{"font_family":"Arial","paragraphs":runs}});
     let two = json!([{"runs":[{"text":"Words of "},{"text":"this text","style":{"bold":true}}]}]);
-    for setup in [json!({}), json!({"design_preset":"trust"})] {
+    for setup in [json!({"design_preset":"none"}), json!({"design_preset":"trust"})] {
         let created = execute_request(json!({"op":"create_presentation","id":"own","title":"Own","setup":setup})).unwrap();
         let made = edit(&created, json!([{"op":"add_elements","slide_id":"slide-1","elements":[words("plain", 200, json!([])), words("runs", 320, two.clone())]}]));
         let bytes = saved(&made);

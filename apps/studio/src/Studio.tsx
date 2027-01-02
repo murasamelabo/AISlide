@@ -59,7 +59,7 @@ const stages = ['cover', 'section', 'statement', 'quote', 'closing']
 /** Why the core does not make the slide of a report anew with a picture, in words for somebody who does not know the report. */
 function placeRefused(reason: unknown) {
   const message = reason instanceof Error ? reason.message : String(reason)
-  if (/needs a design/.test(message)) return 'the presentation has none of the design presets'
+  if (/REPORT_WITHOUT_DESIGN/.test(message)) return 'the slides were made without a design'
   if (/REPORT_SLIDES_HELD/.test(message)) return 'the slide has something from PowerPoint that would be lost, such as an animation or a group'
   return message
 }
@@ -245,8 +245,10 @@ export default function Studio() {
   const [layoutReport, setLayoutReport] = useState<LayoutReport | null>(null)
   const [importWarnings, setImportWarnings] = useState<string[]>([])
   const [provider, setProvider] = useState<ProviderStatus | null>(null)
-  const [designChoices, setDesignChoices] = useState<Pick<DesignPreset, 'id' | 'name'>[]>([])
+  const [designChoices, setDesignChoices] = useState<Pick<DesignPreset, 'id' | 'name' | 'default'>[]>([])
   const [reportJson, setReportJson] = useState('')
+  /** The design for a report that was made without one: nothing as long as the core has not asked for it, and empty until one is chosen. */
+  const [reportDesign, setReportDesign] = useState<string | null>(null)
   const [notes, setNotes] = useState<Issue[]>([])
   const [inspection, setInspection] = useState<Inspection | null>(null)
   const [imported, setImported] = useState('')
@@ -500,13 +502,20 @@ export default function Studio() {
       else await apply({ ...deck, slides: deck.slides.map((item) => item.id === slide.id ? { ...item, elements: item.elements.map((old) => old.id === next.id ? next : old) } : item) })
     } finally { activeOperation.current = false; setBusy(false) }
   }
+  async function loadDesigns() {
+    if (!designChoices.length) setDesignChoices((await core<DesignPreset[]>({ op: 'design_presets' })).map(({ id, name, default: usual }) => ({ id, name, default: usual })))
+  }
   async function compileReport() {
     if (!session.current) throw new Error('No document is open')
     setNotes([])
     // The whole report stands in the field, so what is not there any more was taken out on purpose.
     const changed = JSON.parse(reportJson); const kept = reportIds(changed)
-    const { document, issues } = await session.current.updateReport(changed, { remove: reportIds(report).filter((id) => !kept.includes(id)) })
-    setDocumentState(document); setStatus('Unsaved changes'); changeSlide(0); setReportJson(JSON.stringify(document.report, null, 2))
+    const { document, issues } = await session.current.updateReport(changed, { designPreset: reportDesign || undefined, remove: reportIds(report).filter((id) => !kept.includes(id)) }).catch(async (reason) => {
+      if (!/REPORT_WITHOUT_DESIGN/.test(String(reason))) throw reason
+      await loadDesigns(); setReportDesign('')
+      throw new Error('Nothing was changed. This presentation was made without a design, and its slides keep their look. To change words, close this window and edit them on the slide. To make all slides of the report anew, choose a design below and compile again. The slides then get the words of the report above, so first put into it what you have corrected on them. What you have drawn on them stays, and Undo brings all back.')
+    })
+    setReportDesign(null); setDocumentState(document); setStatus('Unsaved changes'); changeSlide(0); setReportJson(JSON.stringify(document.report, null, 2))
     const next = reportNotes(issues)
     setNotes(next)
     // They name their places in the report, so it stays open with them.
@@ -882,8 +891,8 @@ export default function Studio() {
         <Tool label="File operations" disabled={disable} onClick={() => { const anchor = document.activeElement as HTMLElement; const bounds = anchor.getBoundingClientRect(); openContext('file', { x: bounds.left, y: bounds.bottom, anchor }) }}><Menu size={18} /></Tool>
         <Tool label="New presentation" disabled={disable} onClick={() => replacePresentation(newPresentation)}><FilePlus2 size={18} /></Tool>
         <Tool label="Sources" disabled={disable} onClick={() => setModal('sources')}><Database size={18} /></Tool>
-        <Tool className="secondary" label="Generate with AI" disabled={disable || hasOrigin} onClick={() => void run(async () => { setProvider(await core<ProviderStatus>({ op: 'provider_status' })); if (!designChoices.length) setDesignChoices((await core<DesignPreset[]>({ op: 'design_presets' })).map(({ id, name }) => ({ id, name }))); setModal('generate') })}><Sparkles size={20} /><span>Generate</span></Tool>
-        <Tool className="secondary" label="Report data" disabled={disable || !report} onClick={() => { setReportJson(JSON.stringify(report, null, 2)); setNotes([]); setError(''); setModal('report') }}><FileJson2 size={20} /><span>Report data</span></Tool>
+        <Tool className="secondary" label="Generate with AI" disabled={disable || hasOrigin} onClick={() => void run(async () => { setProvider(await core<ProviderStatus>({ op: 'provider_status' })); await loadDesigns(); setModal('generate') })}><Sparkles size={20} /><span>Generate</span></Tool>
+        <Tool className="secondary" label="Report data" disabled={disable || !report} onClick={() => { setReportJson(JSON.stringify(report, null, 2)); setReportDesign(null); setNotes([]); setError(''); setModal('report') }}><FileJson2 size={20} /><span>Report data</span></Tool>
         <Tool label="Open PPTX" disabled={disable} onClick={() => nativeInput.current?.click()}><FolderOpen size={19} /></Tool>
         <Tool label="Inspect PPTX" disabled={disable} onClick={() => pptxInput.current?.click()}><FileInput size={19} /></Tool>
         <Tool className="primary" label="Save PPTX" disabled={disable} onClick={() => void run(async () => { await savePresentation() })}><Save size={20} /><span>Save .pptx</span></Tool>
@@ -1097,6 +1106,7 @@ export default function Studio() {
       <label className="field report-field">Report JSON<textarea aria-label="Report JSON" className="code-input" value={reportJson} onChange={(event) => setReportJson(event.target.value)} rows={19} spellCheck={false} /></label>
       <p id="report-replaces" className="report-note">Compiling the report makes the slides of changed sections anew. Changes made on them stay where the report says the same as before, and are replaced elsewhere. Other slides stay. Undo brings the changes back unless they take more than 4 MiB, as several photos can.</p>
       {error && <p className="error modal-error" role="alert">{error}</p>}
+      {reportDesign !== null && <label className="field report-field">Design<select aria-label="Design" value={reportDesign} onChange={(event) => setReportDesign(event.target.value)}><option value="">Keep the slides as they are</option>{designChoices.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}</select></label>}
       {notes.length > 0 && <section className="source-form" role="status" aria-label="Report notes"><p className="warning">The slides have been made. Please note:</p><IssueList issues={notes} /></section>}
       <div className="modal-actions"><label className="secondary upload-label"><FolderOpen size={16} />Open JSON<input type="file" accept=".json" onChange={(event) => { const file = event.target.files?.[0]; if (file) void run(async () => { if (file.size > 2 * 1024 * 1024) throw new Error('JSON must be smaller than 2 MiB'); setReportJson((await file.text()).replace(/^\uFEFF/, '')) }) }} /></label><button className="primary" disabled={busy} aria-describedby="report-replaces" onClick={() => void run(compileReport)}><Check size={16} />Compile report</button></div>
     </Modal>}

@@ -34,12 +34,16 @@ test('a design preset and output language reach generation and the draft keeps i
     await route.fulfill({ response, json: draft });
   });
   await page.getByLabel('Brief', { exact: true }).fill('Prepare a concise data report');
-  await page.getByLabel('Design', { exact: true }).selectOption('trust');
+  // The default design is chosen, and there is no draft without one.
+  const design = page.getByLabel('Design', { exact: true });
+  await expect(design).toHaveValue('trust');
+  await expect(design.getByRole('option')).toHaveCount(7);
+  await design.selectOption('minimal');
   await page.getByLabel('Output language', { exact: true }).selectOption('en');
   const sent = page.waitForRequest((request) => request.url().endsWith('/api/core') && request.postDataJSON()?.op === 'generate');
   await page.getByRole('button', { name: 'Generate draft', exact: true }).click();
   const input = (await sent).postDataJSON().input;
-  expect(input.design_preset).toBe('trust');
+  expect(input.design_preset).toBe('minimal');
   expect(input.language).toBe('en');
   await expect(page.locator('.generation-review')).toBeVisible();
   await expect(page.locator('.draft-preview')).toContainText('Fixture-generated analysis');

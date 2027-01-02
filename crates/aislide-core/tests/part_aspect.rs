@@ -133,7 +133,7 @@ fn titleless_graph(show_title: bool) -> Value {
 fn graph_part_findings(graph_title: bool, layout_title: bool, height: f64) -> (Value, Vec<Value>) {
     let spec = json!({"version":1,"preset":"diagram/custom","title":"Aspect","data":{"kind":"diagram","graph":titleless_graph(graph_title)},
         "layout":{"x":64,"y":144,"width":1152,"height":height,"show_title":layout_title}});
-    let document = execute_request(json!({"op":"create_presentation","id":"aspect-graph","title":"Aspect"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"aspect-graph","title":"Aspect","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"g1","spec":spec.clone()})).unwrap();
     let report = execute_request(json!({"op":"preflight_presentation","document":inserted["document"],"options":{"page_indices":[0]}})).unwrap();
     let findings = report["findings"].as_array().unwrap().iter().filter(|finding| finding["code"] == "PART_ASPECT_DISTORTED").cloned().collect();

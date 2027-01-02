@@ -10,7 +10,7 @@ const PROVENANCE: &str = "urn:aislide:provenance:3";
 
 #[test]
 fn selected_template_layouts_expose_source_ids_and_accept_document_names() {
-    let source = editing::create("layout-source".into(), "Synthetic layouts".into()).unwrap();
+    let source = editing::create_plain("layout-source".into(), "Synthetic layouts".into()).unwrap();
     let bytes = templates::export_potx(&source).unwrap();
     let source_ids = vec!["ppt/slideLayouts/slideLayout2.xml".to_owned(), "ppt/slideLayouts/slideLayout4.xml".to_owned()];
     let imported = templates::load_potx_with_options("selected-layouts".into(), bytes, &templates::TemplateImportOptions {
@@ -37,7 +37,7 @@ fn selected_template_layouts_expose_source_ids_and_accept_document_names() {
 #[test]
 fn review19_inert_external_hyperlinks_allow_inspection_and_selected_import() {
     let url = "https://www.example.com/contact";
-    let mut deck = editing::create("links".into(), "Synthetic links".into()).unwrap().deck;
+    let mut deck = editing::create_plain("links".into(), "Synthetic links".into()).unwrap().deck;
     deck.slides[0].elements.push(serde_json::from_value(serde_json::json!({"type":"text","id":"contact","x":80,"y":560,"width":600,"height":60,"text":"Contact","font_size":20,"color":"000000","bold":false,"format":{"hyperlink":url}})).unwrap());
     let source = document::create("links".into(), deck, vec![], vec![], None).unwrap();
     let bytes = templates::export_potx(&source).unwrap();
@@ -90,7 +90,7 @@ fn oversized_source() -> Vec<u8> {
 }
 
 fn synthetic_source(layout_count: usize, slide_count: usize) -> Vec<u8> {
-    let mut deck = editing::create("large-template".into(), "Synthetic template".into()).unwrap().deck;
+    let mut deck = editing::create_plain("large-template".into(), "Synthetic template".into()).unwrap().deck;
     let design = deck.design.as_mut().unwrap();
     design.masters[0].id = "brand-a".into(); design.masters[0].name = "Brand A".into();
     let mut second = design.masters[0].clone(); second.id = "brand-b".into(); second.name = "Brand B".into(); design.masters.push(second);
@@ -314,7 +314,7 @@ fn oversized_inspection_and_selected_blank_import_preserve_source_and_opaque_par
 }
 
 fn section_source() -> Vec<u8> {
-    let source = editing::create("sections-source".into(), "Sections".into()).unwrap();
+    let source = editing::create_plain("sections-source".into(), "Sections".into()).unwrap();
     let mut package = Package::open(templates::export_potx(&source).unwrap()).unwrap();
     let xml = package.text("ppt/presentation.xml").unwrap().to_owned();
     let parsed = roxmltree::Document::parse(&xml).unwrap();
@@ -398,7 +398,7 @@ fn template_selectors_are_exact_unique_and_source_bound() {
 fn selected_template_preserves_managed_fingerprints_and_removes_only_discarded_records() {
     use serde_json::json;
     let source = aislide_core::execute_request(json!({"op":"ingest","input":{"format":"csv","name":"synthetic.csv","base64":STANDARD.encode(b"Label,Value\nSelected,12\n")}})).unwrap();
-    let mut deck = editing::create("managed".into(), "Managed template".into()).unwrap().deck;
+    let mut deck = editing::create_plain("managed".into(), "Managed template".into()).unwrap().deck;
     deck.slides[0].elements.push(serde_json::from_value(json!({"id":"source-marker","type":"text","x":10,"y":10,"width":120,"height":30,"text":"12","font_size":18,"color":"202426","bold":false})).unwrap());
     let binding = json!({"slide_id":"slide-1","element_id":"source-marker","field":"/text","source_id":source["id"],"source_sha256":source["sha256"],"locator":"record:2/column:2","raw_value":"12","value":"12","transform":"display_scalar","stale":false});
     let document = document::create("managed".into(), deck, vec![serde_json::from_value(source).unwrap()], vec![serde_json::from_value(binding).unwrap()], None).unwrap();
@@ -576,7 +576,7 @@ fn default_and_strip_only_options_retain_unlisted_layout_relationships() {
 
 #[test]
 fn potx_factory_preserves_opaque_content_and_produces_a_pptx_document() {
-    let mut deck = editing::create("template-source".into(), "Template".into()).unwrap().deck;
+    let mut deck = editing::create_plain("template-source".into(), "Template".into()).unwrap().deck;
     deck.design = Some(Design::default());
     let source = document::create("template-source".into(), deck, vec![], vec![], None).unwrap();
     let potx = templates::export_potx(&source).unwrap();
@@ -617,7 +617,7 @@ fn thmx_palette_and_fonts_roundtrip_via_declared_theme_manager() {
 fn template_factories_reject_macros_protection_and_unsafe_theme_targets() {
     assert!(templates::load_potx("protected".into(), vec![0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]).is_err());
     assert!(templates::load_thmx(vec![0xd0, 0xcf, 0x11, 0xe0]).is_err());
-    let source = editing::create("template-source".into(), "Template".into()).unwrap();
+    let source = editing::create_plain("template-source".into(), "Template".into()).unwrap();
     let potx = templates::export_potx(&source).unwrap();
     let mut parts = Package::open(potx).unwrap().parts().clone();
     parts.insert("ppt/vbaProject.bin".into(), vec![1, 2, 3]);

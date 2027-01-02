@@ -26,29 +26,28 @@ const source = await client.ingest({ name: 'World Bank - Japan population 2020-2
   derived_from_sha256: createHash('sha256').update(raw).digest('hex'),
   transformation: 'Selected date and value for JPN/SP.POP.TOTL. Sorted ascending by year, renamed columns Year and Population. Values unchanged. Original API response retained beside this CSV.',
 } });
-const result = await client.dataReport(source, { title: 'Japan population / \u65e5\u672c\u306e\u4eba\u53e3', period: '2020-2023 / WORLD BANK WDI', table_index: 0, category_column: 0, value_columns: [1], row_start: 0, row_count: 4, chart_kind: 'column' });
+const { session } = await client.createDataReport('world-bank-benchmark', source, { title: 'Japan population / \u65e5\u672c\u306e\u4eba\u53e3', period: '2020-2023 / WORLD BANK WDI', table_index: 0, category_column: 0, value_columns: [1], row_start: 0, row_count: 4, chart_kind: 'column' });
 const titles = [
   'Japan population\n\u65e5\u672c\u306e\u4eba\u53e3', 'Source and selection / \u51fa\u5178\u3068\u9078\u629e', 'Data scope / \u30c7\u30fc\u30bf\u7bc4\u56f2',
   'Population by year / \u5e74\u5225\u4eba\u53e3', 'Recorded trend / \u63a8\u79fb', 'Year comparison / \u5e74\u5225\u6bd4\u8f03',
   'Source values / \u5143\u30c7\u30fc\u30bf', 'Evidence / \u8a3c\u62e0', 'Native assets / \u7de8\u96c6\u53ef\u80fd\u306a\u753b\u50cf',
   'Reproducible workflow / \u518d\u73fe\u624b\u9806', 'Interpretation limits / \u89e3\u91c8\u306e\u9650\u754c', 'Source identity / \u51fa\u5178\u8b58\u5225',
 ];
-for (const [index, slide] of result.compiled.deck.slides.entries()) {
-  slide.title = titles[index]; slide.elements.find((element) => element.id === 'title').text = titles[index]; result.report.sections[index].title = titles[index];
-}
+const { report } = session.document;
+for (const [index, section] of report.sections.entries()) section.title = titles[index];
 const icon = await readFile('apps/studio/src-tauri/icons/app.png');
-const picture = await requestCore({ op: 'create_picture', id: 'asset-icon', base64: icon.toString('base64'), mime_type: 'image/png', alt: 'AISlide application icon; not population evidence' });
-const assetSlide = result.compiled.deck.slides[8];
-assetSlide.elements = assetSlide.elements.filter((element) => ['accent', 'period', 'title', 'footer-rule', 'footer', 'page'].includes(element.id));
-assetSlide.elements.push({ ...picture, x: 890, y: 265, width: 240, height: 240 });
-assetSlide.elements.push({ type: 'text', id: 'asset-caption', x: 64, y: 260, width: 700, height: 290, text: 'Native PowerPoint picture\n\nPosition and crop remain editable.\nThis application icon is not data evidence.\n\nAsset: repository-generated AISlide icon.', font_size: 25, color: '202525', bold: false });
-assetSlide.notes += `\nAsset SHA-256: ${createHash('sha256').update(icon).digest('hex')}\nAsset path: apps/studio/src-tauri/icons/app.png`;
-const session = await client.createDocument({ id: 'world-bank-benchmark', deck: result.compiled.deck, report: result.report, sources: [source], bindings: result.bindings });
+report.sections[8] = {
+  id: report.sections[8].id, title: titles[8], layout: 'image',
+  body: ['Position and crop remain editable.', 'This application icon is not data evidence.', 'Asset: repository-generated AISlide icon.'],
+  image: { base64: icon.toString('base64'), mime_type: 'image/png', alt: 'AISlide application icon; not population evidence' },
+  notes: `Asset SHA-256: ${createHash('sha256').update(icon).digest('hex')}\nAsset path: apps/studio/src-tauri/icons/app.png`,
+};
+await session.updateReport(report);
 const layout = await requestCore({ op: 'measure_layout', deck: session.document.deck });
 const exported = await session.exportPresentation();
 await writeFile(join(directory, 'report.pptx'), Buffer.from(exported.base64, 'base64'), { flag: 'wx' });
 await writeFile(join(directory, 'report.scene.json'), JSON.stringify(session.document.deck), { flag: 'wx' });
 await writeFile(join(directory, 'layout.json'), JSON.stringify(layout, null, 2), { flag: 'wx' });
 const errors = layout.issues.filter((issue) => issue.severity === 'error');
-console.log(JSON.stringify({ directory, source_url: url, source_sha256: source.sha256, upstream_sha256: source.attribution.derived_from_sha256, values, slides: 12, charts: 3, pictures: 1, bindings: result.bindings.length, measured_frames: layout.measurements.length, fonts: layout.fonts, layout_errors: errors }, null, 2));
+console.log(JSON.stringify({ directory, source_url: url, source_sha256: source.sha256, upstream_sha256: source.attribution.derived_from_sha256, values, slides: 12, charts: 3, pictures: 1, bindings: session.document.bindings.length, measured_frames: layout.measurements.length, fonts: layout.fonts, layout_errors: errors }, null, 2));
 if (errors.length) process.exitCode = 1;

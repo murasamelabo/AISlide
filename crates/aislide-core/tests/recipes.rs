@@ -2,6 +2,8 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{json, Value};
 
+fn plain() -> Setup { Setup { design_preset: Some("none".into()), ..Default::default() } }
+
 fn layer_input() -> RecipeInput {
     serde_json::from_value(json!({
         "version": 1, "title": "Synthetic layer responsibilities", "source_caption": "Synthetic layout fixture; not production evidence.",
@@ -31,7 +33,7 @@ fn catalog_exposes_initial_and_specialized_information_relationships() {
 
 #[test]
 fn a_variant_that_takes_less_than_its_recipe_says_so_in_the_catalog() {
-    let document = create_with_setup("limits".into(), "Synthetic recipes".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("limits".into(), "Synthetic recipes".into(), &plain()).unwrap();
     let catalog = recipes::catalog();
     let limit = |recipe: &str, variant: &str, name: &str| {
         let entry = |list: &Value, id: &str| list.as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
@@ -106,7 +108,7 @@ fn recipe_recommendations_discriminate_reader_goals_and_reject_forced_relations(
 
 #[test]
 fn layer_recipe_builds_a_diagram_and_table_from_the_same_ordered_data() {
-    let document = create_with_setup("recipe".into(), "Synthetic recipes".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("recipe".into(), "Synthetic recipes".into(), &plain()).unwrap();
     let input = layer_input();
     let prepared = recipes::prepare(&document.deck, &input, "diagram-table").unwrap();
     let composition = serde_json::to_value(prepared.composition()).unwrap();
@@ -196,7 +198,7 @@ fn text(element: &Value) -> String {
 #[test]
 fn source_reading_keeps_image_bytes_aspect_attribution_notes_and_label_emphasis() {
     for variant in ["visual-left", "visual-right"] {
-        let document = create_with_setup("source".into(), "Synthetic recipe".into(), &Setup::default()).unwrap();
+        let document = create_with_setup("source".into(), "Synthetic recipe".into(), &plain()).unwrap();
         let input = source_input();
         let result = apply(&document, &input, variant);
         let slide = &result["document"]["deck"]["slides"][0];
@@ -241,7 +243,7 @@ fn visual_top_enlarges_the_actual_contained_source_without_distortion() {
 
 #[test]
 fn screenshot_details_enlarge_source_labels_and_keep_markers_off_the_original() {
-    let document = create_with_setup("screen-details".into(), "Synthetic screen details".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("screen-details".into(), "Synthetic screen details".into(), &plain()).unwrap();
     let raster = image::DynamicImage::ImageRgb8(image::RgbImage::new(1200, 1131));
     let mut bytes = Vec::new();
     raster.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
@@ -281,7 +283,7 @@ fn screenshot_details_enlarge_source_labels_and_keep_markers_off_the_original() 
 
 #[test]
 fn supplied_screen_regions_align_in_original_and_details_and_survive_native_reopen() {
-    let document = create_with_setup("screen-regions".into(), "Synthetic screen regions".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("screen-regions".into(), "Synthetic screen regions".into(), &plain()).unwrap();
     let raster = image::DynamicImage::ImageRgb8(image::RgbImage::new(1200, 1131));
     let mut bytes = Vec::new();
     raster.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
@@ -323,7 +325,7 @@ fn supplied_screen_regions_align_in_original_and_details_and_survive_native_reop
 
 #[test]
 fn new_recipe_variants_preserve_source_images_positions_and_relationships() {
-    let document = create_with_setup("visual-decisions".into(), "Synthetic visual decisions".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("visual-decisions".into(), "Synthetic visual decisions".into(), &plain()).unwrap();
     let wide = apply(&document, &source_input(), "visual-top");
     let elements = wide["document"]["deck"]["slides"][0]["elements"].as_array().unwrap();
     let picture = elements.iter().find(|element| element["type"] == "picture").unwrap();
@@ -401,7 +403,7 @@ fn component_profile_is_shared_by_recipes_and_ordinary_pattern_composition() {
 
 #[test]
 fn normal_supporting_takeaway_is_visibly_separated_from_body_and_source() {
-    let document = create_with_setup("takeaway-boundary".into(), "Synthetic takeaway boundary".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("takeaway-boundary".into(), "Synthetic takeaway boundary".into(), &plain()).unwrap();
     let mut input = source_input();
     input.component_profile = Some(aislide_core::design_tokens::ComponentProfile::TechnicalBriefing);
     let result = apply(&document, &input, "visual-left");
@@ -417,7 +419,7 @@ fn normal_supporting_takeaway_is_visibly_separated_from_body_and_source() {
 
 #[test]
 fn emphasis_methods_are_selected_by_strength_and_relationship_without_losing_text() {
-    let document = create_with_setup("emphasis-methods".into(), "Synthetic emphasis methods".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("emphasis-methods".into(), "Synthetic emphasis methods".into(), &plain()).unwrap();
     let styles = execute_request(json!({"op": "component_styles", "deck": document.deck, "profile": "technical_briefing"})).unwrap();
     assert_eq!(styles["emphasis_variants"].as_array().expect("emphasis methods must be discoverable").len(), 6);
     for (strength, relationship, expected) in [
@@ -457,7 +459,7 @@ fn emphasis_methods_are_selected_by_strength_and_relationship_without_losing_tex
 
 #[test]
 fn visual_quality_profile_uses_open_components_without_changing_legacy_cards() {
-    let document = create_with_setup("open-components".into(), "Synthetic open components".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("open-components".into(), "Synthetic open components".into(), &plain()).unwrap();
     let compose = |profile: Value| execute_request(json!({"op": "apply_operations", "document": document, "expected_revision": document.revision, "expected_hash": document.hash, "operations": [{
         "op": "compose_slide", "slide_id": "slide-1", "id": "open", "spec": {
             "title": "Supplied peer concepts", "component_profile": profile,
@@ -486,7 +488,7 @@ fn visual_quality_profile_uses_open_components_without_changing_legacy_cards() {
 
 #[test]
 fn visual_quality_takeaway_retains_explicit_rich_text_emphasis() {
-    let document = create_with_setup("rich-takeaway".into(), "Synthetic emphasis".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("rich-takeaway".into(), "Synthetic emphasis".into(), &plain()).unwrap();
     let result = execute_request(json!({"op": "apply_operations", "document": document, "expected_revision": document.revision, "expected_hash": document.hash, "operations": [{
         "op": "compose_slide", "slide_id": "slide-1", "id": "emphasis", "spec": {
             "title": "Supplied evidence", "component_profile": "technical_briefing",
@@ -511,7 +513,7 @@ fn visual_quality_takeaway_retains_explicit_rich_text_emphasis() {
 
 #[test]
 fn visual_quality_entity_nodes_share_label_and_detail_styles() {
-    let document = create_with_setup("node-roles".into(), "Synthetic node roles".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("node-roles".into(), "Synthetic node roles".into(), &plain()).unwrap();
     let input: RecipeInput = serde_json::from_value(json!({
         "version": 1, "title": "Synthetic definition and instance", "source_caption": "Synthetic fixture.", "takeaway": "Keep equivalent labels consistent.",
         "data": {"kind": "entity_instance_map", "definition": {"label": "Definition", "detail": "Common configuration"}, "relation_label": "Instantiates", "instances": [{"label": "Instance", "detail": "Local permissions"}]}
@@ -525,7 +527,7 @@ fn visual_quality_entity_nodes_share_label_and_detail_styles() {
 
 #[test]
 fn shared_profile_keeps_embedded_takeaways_and_conditions_in_the_same_band() {
-    let document = create_with_setup("conditional-components".into(), "Synthetic conditional components".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("conditional-components".into(), "Synthetic conditional components".into(), &plain()).unwrap();
     for (input, variant) in [(outcome_input(), "shift-rows"), (layer_input(), "annotated-layers")] {
         let mut value = serde_json::to_value(input).unwrap();
         value["component_profile"] = json!("technical_briefing");
@@ -552,7 +554,7 @@ fn shared_profile_keeps_embedded_takeaways_and_conditions_in_the_same_band() {
 
 #[test]
 fn component_profile_rejects_unsupported_block_mode_without_silent_ignoring() {
-    let document = create_with_setup("profile-guard".into(), "Synthetic profile guard".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("profile-guard".into(), "Synthetic profile guard".into(), &plain()).unwrap();
     let result = execute_request(json!({"op": "apply_operations", "document": document, "expected_revision": document.revision, "expected_hash": document.hash, "operations": [{
         "op": "compose_slide", "slide_id": "slide-1", "id": "unsupported", "spec": {
             "title": "Supplied title", "component_profile": "technical_briefing", "blocks": [{"kind": "callout", "text": "Supplied content"}]
@@ -563,7 +565,7 @@ fn component_profile_rejects_unsupported_block_mode_without_silent_ignoring() {
 
 #[test]
 fn activity_outcome_keeps_definitions_and_measurement_conditions_visible() {
-    let document = create_with_setup("outcome".into(), "Synthetic recipe".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("outcome".into(), "Synthetic recipe".into(), &plain()).unwrap();
     let input = outcome_input();
     let result = apply(&document, &input, "shift-rows");
     let slide = &result["document"]["deck"]["slides"][0];
@@ -580,7 +582,7 @@ fn activity_outcome_keeps_definitions_and_measurement_conditions_visible() {
 fn every_variant_is_atomic_undoable_and_can_reopen_as_pptx() {
     for (input, variants) in [(layer_input(), vec!["diagram-table", "annotated-layers"]), (source_input(), vec!["visual-left", "visual-right"]), (outcome_input(), vec!["shift-rows"])] {
         for variant in variants {
-            let document = create_with_setup("roundtrip".into(), "Synthetic recipes".into(), &Setup::default()).unwrap();
+            let document = create_with_setup("roundtrip".into(), "Synthetic recipes".into(), &plain()).unwrap();
             let before = serde_json::to_value(&document).unwrap();
             let result = apply(&document, &input, variant);
             assert_eq!(serde_json::to_value(&document).unwrap(), before, "recipe preparation must not mutate its input");
@@ -603,7 +605,7 @@ fn every_variant_is_atomic_undoable_and_can_reopen_as_pptx() {
 
 #[test]
 fn recipes_reject_missing_conditions_duplicate_ids_stale_design_and_nonempty_targets() {
-    let document = create_with_setup("guard".into(), "Synthetic recipes".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("guard".into(), "Synthetic recipes".into(), &plain()).unwrap();
     let mut layer = layer_input();
     if let recipes::RecipeData::LayerRoleMap { layers, .. } = &mut layer.data { layers[1].id = layers[0].id.clone(); }
     assert!(recipes::prepare(&document.deck, &layer, "diagram-table").unwrap_err().to_string().contains("distinct"));
@@ -624,7 +626,7 @@ fn recipes_reject_missing_conditions_duplicate_ids_stale_design_and_nonempty_tar
 
 #[test]
 fn recipes_keep_identical_text_in_distinct_visual_roles() {
-    let document = create_with_setup("roles".into(), "Synthetic recipes".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("roles".into(), "Synthetic recipes".into(), &plain()).unwrap();
     let mut layer = layer_input();
     if let recipes::RecipeData::LayerRoleMap { layers, .. } = &mut layer.data {
         for item in layers { item.label = "Operations".into(); item.role = "Operations".into(); }
@@ -643,7 +645,7 @@ fn recipes_keep_identical_text_in_distinct_visual_roles() {
 
 #[test]
 fn recipes_reject_notes_only_targets_without_erasing_them() {
-    let document = create_with_setup("notes".into(), "Synthetic recipes".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("notes".into(), "Synthetic recipes".into(), &plain()).unwrap();
     let prepared = recipes::prepare(&document.deck, &layer_input(), "diagram-table").unwrap();
     let mut deck = document.deck.clone();
     deck.slides[0].notes = "Existing speaker notes must not be replaced.".into();
@@ -654,7 +656,7 @@ fn recipes_reject_notes_only_targets_without_erasing_them() {
 
 #[test]
 fn recipe_protocol_previews_without_mutation_and_applies_the_exact_candidate_once() {
-    let document = create_with_setup("protocol-recipes".into(), "Synthetic recipes".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("protocol-recipes".into(), "Synthetic recipes".into(), &plain()).unwrap();
     let input = layer_input();
     let before = serde_json::to_value(&document).unwrap();
     let catalog = execute_request(json!({"op": "recipe_catalog"})).unwrap();
@@ -707,7 +709,7 @@ fn recipes_keep_supplied_content_across_existing_design_presets() {
 
 #[test]
 fn recipes_reject_body_that_cannot_fit_even_within_character_limits() {
-    let document = create_with_setup("fit-recipes".into(), "Synthetic recipes".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("fit-recipes".into(), "Synthetic recipes".into(), &plain()).unwrap();
     let mut input = layer_input();
     if let recipes::RecipeData::LayerRoleMap { layers, .. } = &mut input.data {
         *layers = (0..5).map(|index| recipes::LayerRole { id: format!("layer-{index}"), label: "WW".repeat(24), role: "WW".repeat(60) }).collect();
@@ -717,7 +719,7 @@ fn recipes_reject_body_that_cannot_fit_even_within_character_limits() {
 
 #[test]
 fn recipe_review_keeps_both_layer_headings_visible_and_bound_to_the_candidate() {
-    let document = create_with_setup("heading-recipes".into(), "Synthetic recipes".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("heading-recipes".into(), "Synthetic recipes".into(), &plain()).unwrap();
     let mut input = layer_input();
     if let recipes::RecipeData::LayerRoleMap { layer_heading, role_heading, .. } = &mut input.data {
         *layer_heading = "Supplied layers".into(); *role_heading = "Assigned work".into();
@@ -739,7 +741,7 @@ fn recipe_review_keeps_both_layer_headings_visible_and_bound_to_the_candidate() 
 
 #[test]
 fn recipe_review_rejects_table_content_that_requires_caption_size() {
-    let document = create_with_setup("table-size-recipes".into(), "Synthetic recipes".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("table-size-recipes".into(), "Synthetic recipes".into(), &plain()).unwrap();
     let mut input = layer_input();
     if let recipes::RecipeData::LayerRoleMap { layers, .. } = &mut input.data { layers[0].role = ["Measure"; 15].join("\n"); }
     let error = recipes::prepare(&document.deck, &input, "diagram-table").unwrap_err();
@@ -789,7 +791,7 @@ fn a_figure_recipe_draws_one_managed_part_above_its_takeaway() {
     let figures = figures();
     assert_eq!(listed, figures.iter().map(|(recipe, variant, preset, _)| (*recipe, *variant, *preset)).collect::<Vec<_>>(), "the catalog lists what is drawn");
     for design in [None, Some("trust"), Some("luxury")] {
-        let setup = Setup { design_preset: design.map(Into::into), ..Default::default() };
+        let setup = Setup { design_preset: Some(design.unwrap_or("none").into()), ..Default::default() };
         let document = create_with_setup("figure-recipes".into(), "Synthetic recipes".into(), &setup).unwrap();
         for (recipe, variant, preset, data) in &figures {
             let place = format!("{design:?}/{variant}");
@@ -817,7 +819,7 @@ fn a_figure_recipe_draws_one_managed_part_above_its_takeaway() {
 
 #[test]
 fn a_figure_recipe_refuses_what_its_variant_would_leave_out() {
-    let document = create_with_setup("figure-refusals".into(), "Synthetic recipes".into(), &Setup::default()).unwrap();
+    let document = create_with_setup("figure-refusals".into(), "Synthetic recipes".into(), &plain()).unwrap();
     let figures = figures();
     let data = |variant: &str| figures.iter().find(|figure| figure.1 == variant).unwrap().3.clone();
     let with = |variant: &str, path: &str, value: Value| {
@@ -886,7 +888,7 @@ fn every_relation_has_a_recipe_and_the_reader_goal_names_the_first_variant() {
 /// A date that is switched on for the deck is none of the content of a slide. The recipe takes the slide, and the date stays.
 #[test]
 fn a_recipe_fills_a_slide_that_has_nothing_but_the_date_of_its_deck() {
-    let document = serde_json::to_value(create_with_setup("dated".into(), "Synthetic recipes".into(), &Setup::default()).unwrap()).unwrap();
+    let document = serde_json::to_value(create_with_setup("dated".into(), "Synthetic recipes".into(), &plain()).unwrap()).unwrap();
     let field = json!({"master_id": document["deck"]["design"]["masters"][0]["id"], "kind": "date", "reference_date": "2026-12-26"});
     let deck = execute_request(json!({"op": "set_design_field", "deck": document["deck"], "field": field})).unwrap();
     let dated = execute_request(json!({"op": "new_document", "id": "dated", "deck": deck})).unwrap();

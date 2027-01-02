@@ -134,6 +134,7 @@ fn invalid_geometry_and_duplicate_ids_are_rejected() {
     duplicate.slides[1].id = duplicate.slides[0].id.clone();
     assert!(export_pptx(&duplicate).is_err());
     let mut invalid = original;
-    if let aislide_core::model::Element::Rect { x, .. } = &mut invalid.slides[0].elements[0] { *x = f64::NAN; }
+    let aislide_core::model::Element::Text { x, .. } = &mut invalid.slides[0].elements[0] else { panic!("the first element of a cover is its title") };
+    *x = f64::NAN;
     assert!(export_pptx(&invalid).is_err());
 }

@@ -1,4 +1,4 @@
-﻿import type { AislideDocument, DataMapping, DataReport, Deck, Design, Element, ObjectCatalog, ObjectKind, PatchOperation, PresentationExport, Report, SourceBinding, SourceDocument, SourceInput, Theme } from './types'
+﻿import type { AislideDocument, DataMapping, Deck, Design, Element, ObjectCatalog, ObjectKind, PatchOperation, PresentationExport, Report, SourceBinding, SourceDocument, SourceInput, Theme } from './types'
 import type { Master, Slide, SlideLayout } from './types'
 import type { PartCatalog, PartSpec, GraphCatalog, GraphIcon, GraphSpec, GraphOperation, GraphCreation, GraphDiagnosticsSnapshot, SlideOperation, ElementOperation, AssetInput, DesignPreset } from './types'
 import type { AuthoringProfile, BestPracticeGuide, BestPracticeProfiles, GuidedInput, GuidedReview } from './types'
@@ -94,7 +94,6 @@ export class AislideClient {
   /** Explicit POTX/THMX factory returning a new revision-zero document, never modifying another session. Its `importWarnings` name what the document shows otherwise than the file. */
   importTemplate(id: string, input: TemplateInput, options?: RequestOptions): Promise<DocumentSession>
   ingest(input: SourceInput, options?: RequestOptions): Promise<SourceDocument>
-  dataReport(source: SourceDocument, mapping: DataMapping, options?: RequestOptions): Promise<DataReport>
   designCapabilities(options?: RequestOptions): Promise<import('./types').DesignCapabilities>
   designPresets(options?: RequestOptions): Promise<DesignPreset[]>
   /** The photos that come with AISlide. `photo:<name>` as the `base64` of a picture stands for one. */

@@ -190,7 +190,7 @@ pub(crate) fn stretched(asked: &Need, room: f64, stretch: f64) -> f64 {
 pub(crate) fn settle(pattern_id: &str, [top, height]: [f64; 2], gaps: GapScale, options: &ResolveOptions, stretch: f64, need: &dyn Fn(&str) -> Option<Need>) -> Result<Settled> {
     let pattern = find(pattern_id)?;
     let count = options.count.or(pattern.count.map(|[_, _, default]| default)).unwrap_or(0);
-    let root = framed(&pattern, options.message_band, options.lead);
+    let root = framed(&pattern, options);
     let mut walk = Walk { context: Context { gaps, count, text: 1.0 }, need, rows: BTreeMap::new(), fits: true };
     let Some(asked) = walk.asked(&root, "") else { return Ok(Settled { rows: BTreeMap::new(), fits: true, natural: 0.0 }) };
     let (top, room) = (top.round(), height.round());

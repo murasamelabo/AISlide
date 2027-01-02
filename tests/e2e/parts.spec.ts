@@ -192,7 +192,9 @@ test('all catalog part previews render with visible content and fitted labels', 
     await expect(dialog.getByRole('button', { name: 'Insert part', exact: true })).toBeEnabled();
     await expect(dialog.locator('.part-preview [role="status"]')).toHaveCount(0);
     await page.evaluate(() => document.fonts.ready);
-    const overflow = await dialog.locator('.part-preview .slide-text').evaluateAll((nodes) => nodes.filter((node) => node.scrollHeight > node.clientHeight + 2 || node.scrollWidth > node.clientWidth + 2).map((node) => node.textContent));
+    // The lines have to stand in their frame. The letters of some fonts are higher than a line and reach over it, which the page shows as PowerPoint does.
+    const overflow = await dialog.locator('.part-preview .slide-text').evaluateAll((nodes) => nodes.filter((node) => getComputedStyle(node).overflow !== 'visible' || node.scrollWidth > node.clientWidth + 2
+      || [...node.children].some((line) => line.getBoundingClientRect().bottom > node.getBoundingClientRect().bottom + 2)).map((node) => node.textContent));
     expect(overflow, preset.id).toEqual([]);
     const pixels = await dialog.locator('.part-preview').screenshot({ path: `.artifacts/parts-previews/${preset.id.replaceAll('/', '-')}.png` });
     const stats = await sharp(pixels).removeAlpha().stats();

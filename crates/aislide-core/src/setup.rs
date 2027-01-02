@@ -1,11 +1,11 @@
 ﻿//! What a new presentation begins with, and what a report that is made anew gets: a design, a theme and a font. Which design a deck has when nobody names one is decided here and nowhere else.
-use crate::{design::{apply_theme, Design, Theme, ThemeFonts}, design_presets::{apply_with_warnings, is_of, is_plain}, document::Document, editing::{blank, plain_deck}, export_static::RenderWarning, model::{valid_text, Deck}, restage::{redesign, Cause}, Error, Result};
+use crate::{design::{apply_theme, Design, Theme, ThemeFonts}, design_presets::{apply_with_warnings, is_of}, document::Document, editing::{blank, plain_deck}, export_static::RenderWarning, model::{valid_text, Deck}, restage::{redesign, Cause}, Error, Result};
 use serde::{Deserialize, Serialize};
 
-/// The design preset of a new deck for which none is named. Without one a report has the fixed layouts, and a presentation without a report the plain design.
-pub const DEFAULT: Option<&str> = None;
+/// The design preset of a new deck for which none is named.
+pub const DEFAULT: &str = "trust";
 
-/// Instead of a preset, the plain design. Only a presentation without a report can have it.
+/// Instead of a preset, the plain design with an empty page. Only a presentation without a report can have it.
 pub const PLAIN: &str = "none";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -21,7 +21,7 @@ pub struct Setup {
 
 impl Setup {
     /// With the default where no design is named.
-    fn or_default(&self) -> Self { Self { design_preset: self.design_preset.clone().or_else(|| DEFAULT.map(str::to_owned)), ..self.clone() } }
+    fn or_default(&self) -> Self { Self { design_preset: Some(self.design_preset.clone().unwrap_or_else(|| DEFAULT.into())), ..self.clone() } }
 
     pub(crate) fn says_nothing(&self) -> bool { self.design_preset.is_none() && self.theme.is_none() && self.font_family.is_none() }
 
@@ -56,16 +56,18 @@ impl Setup {
     }
 
     /// The deck of a new report, without its slides.
-    pub fn shell(&self) -> Result<Deck> {
-        let setup = self.or_default();
-        let plain = Deck { slides: Vec::new(), ..plain_deck(String::new()) };
-        if setup.says_nothing() { Ok(Deck { design: None, ..plain }) } else { setup.dress_shell(plain) }
+    pub fn shell(&self) -> Result<Deck> { self.or_default().dress_shell(plain_deck(String::new())) }
+
+    /// The same without the default, for the layouts at fixed places, which only tests still ask for.
+    pub(crate) fn fixed_shell(&self) -> Result<Deck> {
+        let plain = plain_deck(String::new());
+        if self.says_nothing() { Ok(Deck { design: None, slides: Vec::new(), ..plain }) } else { self.dress_shell(plain) }
     }
 
-    /// The same for the report of `deck`, which keeps its own design unless it is a plain one or another is named, with what of this setup is new to it: that is nothing if the deck stays as it is.
+    /// The same for the report of `deck`, which keeps its own design unless another is named, with what of this setup is new to it: that is nothing if the deck stays as it is.
     pub(crate) fn shell_like(&self, deck: &Deck) -> Result<(Deck, Setup)> {
         let (own, shell) = (deck.design.as_ref(), crate::report::shell(deck));
-        let mut chosen = if own.is_none_or(is_plain) { self.or_default() } else { self.clone() };
+        let mut chosen = self.clone();
         chosen.design_preset = chosen.design_preset.filter(|preset| !own.is_some_and(|design| is_of(design, preset)));
         let kept = |mut theme: Theme| own.is_some_and(|design| { theme.fonts.after_edit(&design.theme.fonts); theme == design.theme });
         if chosen.design_preset.is_none() && chosen.theme_on(own)?.is_none_or(kept) { return Ok((shell, Self::default())); }

@@ -159,7 +159,6 @@ export class AislideClient {
     return new DocumentSession(this.#transport, document, { ...this.#options(options), importWarnings: warnings });
   }
   ingest(input, options) { return this.request({ op: 'ingest', input }, options); }
-  dataReport(source, mapping, options) { return this.request({ op: 'data_report', source, mapping }, options); }
   designCapabilities(options) { return this.request({ op: 'design_capabilities' }, options); }
   designPresets(options) { return this.request({ op: 'design_presets' }, options); }
   presetPhotos(options) { return this.request({ op: 'preset_photos' }, options); }

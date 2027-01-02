@@ -24,7 +24,7 @@ fn alternate() -> String {
 }
 
 fn source() -> Document {
-    let mut deck = editing::create("effects".into(), "Effects".into()).unwrap().deck;
+    let mut deck = editing::create_plain("effects".into(), "Effects".into()).unwrap().deck;
     deck.design = Some(Design::default());
     document::create("effects".into(), deck, vec![], vec![], None).unwrap()
 }

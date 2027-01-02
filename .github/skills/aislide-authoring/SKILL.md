@@ -23,7 +23,7 @@ Skills do not connect MCP. Label synthetic data.
 	retains 4); schemas name what they leave out: `only:["table"]` shows it.
 3. New deck: first choose photos that fit (`preset_photos`), own ones or none, then
 	`compile_report` with a `design_preset`; edit after. Else guided
-	authoring or `create_presentation`; set
+	authoring or `create_presentation` (preset `none`: empty page); set
 	`setup:{design_preset,font_family,theme?}` before content. Check glyph coverage;
 	names do not install/embed fonts.
 4. Reuse deck regions/styles. On empty slides, operation `compose_slide` takes 1-3 blocks

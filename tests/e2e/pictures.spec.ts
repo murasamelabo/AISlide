@@ -4,7 +4,7 @@ import AxeBuilder from '@axe-core/playwright'
 import sharp from 'sharp'
 import type { AislideDocument, Element, Slide } from '../../packages/client/types'
 import { readFile } from 'node:fs/promises'
-import { openSample, waitForCoreOperation } from './fixtures'
+import { openWithoutDesign, waitForCoreOperation } from './fixtures'
 
 test.setTimeout(90_000)
 
@@ -144,12 +144,12 @@ test('words about a photo on a cover are there for screen readers after it is sa
 })
 
 test('the status line says why a photo is not in the place of the cover', async ({ page }) => {
-  await openSample(page)
+  await openWithoutDesign(page)
   await page.getByRole('button', { name: 'Add picture', exact: true }).click()
   await Promise.all([waitForCoreOperation(page, 'transaction'), presetPhoto('Sea and change')(panel(page))])
   await expect(panel(page)).toHaveCount(0)
   await expect(page.locator('.slide-stage [data-element-id^="picture-"]')).toHaveCount(1)
-  await expect(page.locator('.status-bar')).toContainText('Added as an ordinary picture, not in the place of the slide for one: the presentation has none of the design presets')
+  await expect(page.locator('.status-bar')).toContainText('Added as an ordinary picture, not in the place of the slide for one: the slides were made without a design')
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
 

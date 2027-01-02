@@ -9,7 +9,7 @@ fn request(value: Value) -> Value { let name = value["op"].clone(); execute_requ
 
 /// A deck with one empty slide for each of the names; the first slide of a new deck is the first of them.
 fn document(preset: Option<&str>, names: &[&str]) -> Value {
-    let setup = preset.map_or(json!({}), |id| json!({"design_preset":id}));
+    let setup = json!({"design_preset":preset.unwrap_or("none")});
     let document = request(json!({"op":"create_presentation","id":"stages","title":"Stages","setup":setup}));
     let mut operations: Vec<Value> = names.iter().map(|name| json!({"op":"insert","id":name,"title":name})).collect();
     operations.push(json!({"op":"remove","slide_id":"slide-1"}));
@@ -215,7 +215,7 @@ fn the_art_of_a_layout_stays_clear_of_its_texts() {
 fn text_on_the_accent_color_stays_readable_with_a_light_accent() {
     let mut theme = request(json!({"op":"design_defaults"}))["theme"].clone();
     theme["colors"]["accent1"] = json!("FFD54F");
-    let new = request(json!({"op":"create_presentation","id":"light","title":"Light","setup":{"theme":theme}}));
+    let new = request(json!({"op":"create_presentation","id":"light","title":"Light","setup":{"design_preset":"none","theme":theme}}));
     let composed = try_compose(&new, &[("slide-1", section("現状と課題", Some("01"), None))]).unwrap();
     assert_eq!(element(slide(&composed, "slide-1"), "c-title")["color"], "@dk1");
     assert_eq!(element(slide(&deck(None, &[("section", section("現状と課題", None, None))]), "section"), "c-title")["color"], "@lt1");
@@ -457,7 +457,7 @@ fn content_slides_show_their_number_and_cover_and_section_slides_never_do() {
 fn a_slide_number_in_another_font_is_not_worth_a_warning() {
     // No machine has this font, so every text of these decks is drawn in another one.
     let missing = "AISlide Deliberately Missing Font";
-    for setup in [json!({"font_family":missing}), json!({"font_family":missing,"design_preset":"trust"})] {
+    for setup in [json!({"font_family":missing,"design_preset":"none"}), json!({"font_family":missing,"design_preset":"trust"})] {
         let new = request(json!({"op":"create_presentation","id":"fonts","title":"Fonts","setup":setup}));
         let document = try_compose(&new, &[("slide-1", columns("Three reasons"))]).unwrap();
         assert_eq!(element(slide(&document, "slide-1"), "c-page")["text"], "1");

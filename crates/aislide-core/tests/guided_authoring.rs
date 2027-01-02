@@ -177,7 +177,7 @@ fn issue38_guided_page_fields_follow_import_reorder_remove_and_native_reopen() {
     let mut second = input["slides"][0].clone(); second["id"] = json!("second");
     input["slides"].as_array_mut().unwrap().push(second);
     let source: document::Document = serde_json::from_value(execute_request(json!({"op":"create_guided_presentation","id":"pages-source","input":input})).unwrap()["document"].clone()).unwrap();
-    let target: document::Document = serde_json::from_value(execute_request(json!({"op":"create_presentation","id":"pages-target","title":"Pagination"})).unwrap()).unwrap();
+    let target: document::Document = serde_json::from_value(execute_request(json!({"op":"create_presentation","id":"pages-target","title":"Pagination","setup":{"design_preset":"none"}})).unwrap()).unwrap();
     for (native_source, native_target) in [(false,false),(false,true),(true,false),(true,true)] {
     let native = |document: &document::Document, id: &str| -> document::Document {
         let exported = document::export_presentation(document).unwrap();
@@ -971,7 +971,7 @@ fn issue77_same_named_text_outside_a_guided_slide_stays_a_warning() {
         assert_eq!(small_text_findings(&moved, json!({"page_indices":[0,1]}), "second", element)[0]["severity"], "warning");
     }
     // A hand-made deck with the same IDs and sizes has nothing that guided creation drew.
-    let mut plain = execute_request(json!({"op":"create_presentation","id":"plain","title":"Plain"})).unwrap()["deck"].clone();
+    let mut plain = execute_request(json!({"op":"create_presentation","id":"plain","title":"Plain","setup":{"design_preset":"none"}})).unwrap()["deck"].clone();
     plain["slides"][0]["elements"] = json!([
         {"type":"text","id":"source","x":64,"y":658,"width":600,"height":30,"text":"Source: synthetic","font_size":12,"color":"000000","bold":false},
         {"type":"text","id":"page","x":1132,"y":676,"width":84,"height":26,"text":"1 / 1","font_size":12,"color":"000000","bold":false}
@@ -2558,7 +2558,7 @@ fn issue107_guided_headline_edits_sync_slide_title_and_preflight_detects_mismatc
     assert_eq!(fmt_only["document"]["deck"]["slides"][0]["title"], "別の題名");
 
     // 5. Ordinary (non-guided) slide with an element named "headline" does NOT auto-sync slide.title.
-    let plain = execute_request(json!({"op":"create_presentation","id":"plain-107","title":"Plain"})).unwrap();
+    let plain = execute_request(json!({"op":"create_presentation","id":"plain-107","title":"Plain","setup":{"design_preset":"none"}})).unwrap();
     let with_hl = execute_request(json!({"op":"apply_operations","document":plain,"expected_revision":0,"expected_hash":plain["hash"],"operations":[
         {"op":"add_elements","slide_id":"slide-1","elements":[{"type":"text","id":"headline","x":64,"y":64,"width":800,"height":60,"text":"Before","font_size":28,"color":"@dk1","bold":true}]}
     ]})).unwrap();
@@ -3275,7 +3275,7 @@ fn issue144_update_part_draws_an_unscaled_part_as_insert_part_drew_it() {
     let mut problems = Vec::new();
     for entry in catalog["presets"].as_array().unwrap() {
         let (preset, spec) = (entry["id"].as_str().unwrap(), entry["example"].clone());
-        let document = execute_request(json!({"op":"create_presentation","id":"issue144-unscaled","title":"Synthetic"})).unwrap();
+        let document = execute_request(json!({"op":"create_presentation","id":"issue144-unscaled","title":"Synthetic","setup":{"design_preset":"none"}})).unwrap();
         let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"part","spec":spec})).unwrap_or_else(|error| panic!("{preset}: {error}"));
         let update = |result: &Value, spec: &Value| execute_request(json!({"op":"update_part","document":result["document"],"expected_revision":result["document"]["revision"],"slide_id":"slide-1","id":"part","spec":spec})).unwrap_or_else(|error| panic!("{preset}: {error}"));
         let mut renamed = spec.clone();

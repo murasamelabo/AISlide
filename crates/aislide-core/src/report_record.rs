@@ -97,7 +97,7 @@ mod tests {
 
     /// A deck of empty slides with these IDs.
     fn deck(ids: impl Iterator<Item = String>) -> Deck {
-        let mut deck = crate::editing::create("report".into(), "Synthetic report".into()).unwrap().deck;
+        let mut deck = crate::editing::create_plain("report".into(), "Synthetic report".into()).unwrap().deck;
         deck.slides = ids.map(|id| { let mut slide = deck.slides[0].clone(); slide.id = id; slide }).collect();
         deck
     }

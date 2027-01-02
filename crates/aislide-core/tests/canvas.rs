@@ -219,7 +219,7 @@ fn issue158_keep_takes_a_smaller_canvas_and_names_the_slide_element_that_does_no
     let text = |id: &str, x: f64, y: f64, size: f64| json!({"type":"text","id":id,"x":x,"y":y,"width":300,"height":60,"text":"Kept","font_size":size,"color":"000000","bold":false});
     let frame = |element: &Value| ["x", "y", "width", "height"].map(|field| element[field].as_f64().unwrap());
     let size = |document: &Value| (document["deck"]["width"].as_u64().unwrap(), document["deck"]["height"].as_u64().unwrap());
-    let new = execute_request(json!({"op":"create_presentation","id":"issue158","title":"Resize"})).unwrap();
+    let new = execute_request(json!({"op":"create_presentation","id":"issue158","title":"Resize","setup":{"design_preset":"none"}})).unwrap();
     for (width, height) in [(1200, 700), (640, 360), (320, 320), (720, 1280)] {
         let resized = resize(&new, width, height, "keep").unwrap_or_else(|error| panic!("{width}x{height}: {error}"))["document"].clone();
         assert_eq!(size(&resized), (width.into(), height.into()));

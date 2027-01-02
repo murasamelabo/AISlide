@@ -1,4 +1,4 @@
-﻿use aislide_core::{execute_request, report::{compile_report, compile_report_with, sample_report, ReportInput}, setup::Setup};
+﻿use aislide_core::{execute_request, report::{compile_report, compile_report_with, sample_report, ReportInput}, setup::{Setup, DEFAULT}};
 use serde_json::{json, Value};
 
 const PRESETS: [&str; 7] = ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"];
@@ -90,9 +90,12 @@ fn every_preset_compiles_the_english_sample_into_pattern_slides() {
         assert!(cards.len() == 3 && cards.iter().all(|card| card["y"] == cards[0]["y"]), "{preset} three columns use columns/3");
         let metrics = &deck["slides"][2];
         assert!(metrics["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s3-i4.value"));
-        assert!(metrics["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s3-message"), "{preset} metric commentary sits in the message band");
+        assert!(metrics["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s3-note"), "{preset} a caveat stands in small print");
         let table = &deck["slides"][3];
         assert!(table["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s7-primary" && element["type"] == "table"));
+        assert!(table["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s7-decision"), "{preset} the conclusion sits in the message band");
+        // What is done in an order has numbers.
+        for slide in [7, 10] { assert_eq!(deck["slides"][slide]["elements"].as_array().unwrap().iter().filter(|element| element["id"].as_str().unwrap().ends_with(".number")).count(), 3, "{preset} {slide}"); }
     }
 }
 
@@ -166,6 +169,115 @@ fn a_note_leaves_a_large_table_the_width_of_the_page() {
     }
 }
 
+fn side(element: &Value, side: &str) -> f64 { element[side].as_f64().unwrap_or_else(|| panic!("{side} of {element}")) }
+
+fn chart(kind: &str, categories: usize) -> Value { json!({"kind": kind, "categories": (1..=categories).map(|at| format!("Office {at}")).collect::<Vec<_>>(), "series": [{"name": "Minutes", "values": (1..=categories).collect::<Vec<_>>()}]}) }
+
+/// A conclusion keeps its place whatever stands beside it, and a source or a caveat stands below everything in small print without a ground.
+#[test]
+fn a_source_or_a_caveat_stands_in_small_print_below_the_content() {
+    let items = json!([{"label": "Slots", "detail": "More of them."}, {"label": "Papers", "detail": "Read before."}, {"label": "Notice", "detail": "Quiet hours."}]);
+    let dated = json!([{"label": "Slots", "date": "2026-04"}, {"label": "Papers", "date": "2026-05"}]);
+    let metrics = json!([{"label": "Wait", "value": "20 min"}, {"label": "Visits", "value": "180"}, {"label": "Desks", "value": "4"}]);
+    let graph = json!({"nodes": [{"id": "a", "label": "Slots"}, {"id": "b", "label": "Papers"}], "edges": [{"id": "e", "source": "a", "target": "b"}]});
+    let kinds = [
+        json!({"layout": "metrics", "metrics": metrics}), json!({"layout": "metrics", "metrics": [metrics[0]]}), json!({"layout": "table", "rows": [["A", "B"], ["One", "1"], ["Two", "2"]]}), json!({"layout": "chart", "chart": chart("column", 4)}), json!({"layout": "chart", "chart": chart("pie", 4)}),
+        json!({"layout": "chart", "chart": chart("line", 4), "items": items}), json!({"layout": "columns", "items": items}), json!({"layout": "process", "items": items}), json!({"layout": "timeline", "items": dated}), json!({"layout": "diagram", "graph": graph}), json!({"layout": "agenda", "items": [{"label": "Slots"}, {"label": "Papers"}]}),
+    ];
+    for [conclusion, note] in [["More slots shorten the wait.", "Note: all values are synthetic."], ["枠を増やすと待ち時間が短くなる。", "注：数値はすべて合成値です。"], ["More slots shorten the wait.", "Source: desk log, 2026"]] {
+        for preset in PRESETS {
+            let sections = kinds.iter().flat_map(|kind| [json!([conclusion]), json!([conclusion, note]), json!([note])].map(|body| { let mut section = kind.clone(); section["title"] = json!("Waits"); section["body"] = body; section })).collect();
+            let deck = compiled(&report_of(sections), preset)["deck"].clone();
+            assert_designed(&deck, preset, kinds.len() * 3);
+            for (index, slide) in deck["slides"].as_array().unwrap().iter().enumerate() {
+                let (all, own) = (slide["elements"].as_array().unwrap(), format!("{}-", slide["id"].as_str().unwrap()));
+                let small = all.iter().find(|element| element["id"] == format!("{own}note"));
+                let says = |element: &&Value, words: &str| element["text"].as_str().is_some_and(|text| text.contains(words));
+                assert!(index % 3 == 2 || all.iter().any(|element| says(&element, conclusion)), "{preset} {index}: the conclusion is there");
+                // A single number needs something beside it, and that is the note where nothing else is there.
+                if index % 3 == 0 || index == 5 { assert!(small.is_none(), "{preset} {index}"); continue; }
+                let small = small.unwrap_or_else(|| panic!("{preset} {index} has no small print"));
+                assert_eq!((&small["type"], &small["text"], &small["bold"]), (&json!("text"), &json!(note), &json!(false)), "{preset} {index}");
+                assert!((16.0..=18.0).contains(&side(small, "font_size")), "{preset} {index}: {}", small["font_size"]);
+                assert_eq!(all.iter().filter(|element| says(element, note)).count(), 1, "{preset} {index}");
+                for other in all.iter().filter(|other| !["note", "footer", "page"].iter().any(|name| other["id"] == format!("{own}{name}"))) { assert!(side(other, "y") + side(other, "height") <= side(small, "y") + 0.5, "{preset} {index}: {} reaches into the note", other["id"]); }
+            }
+        }
+    }
+}
+
+/// A conclusion and a note leave a chart beside its findings almost as high as the conclusion alone.
+#[test]
+fn a_note_leaves_a_chart_with_findings_its_height() {
+    let items = |language: &str, count: usize| (0..count).map(|at| if language == "ja" { json!({"label": format!("項目{at}"), "detail": "当日に行う。"}) } else { json!({"label": format!("Point {at}"), "detail": "Same day."}) }).collect::<Vec<_>>();
+    for preset in PRESETS { for (language, conclusion, note) in [("en", "One more desk cuts the wait.", "Note: preliminary figures."), ("ja", "窓口を一つ増やすと、待ち時間は短くなる。", "注：速報値です。")] {
+        let section = |count: usize, body: Value| json!({"title": "Waits", "layout": "chart", "chart": chart("column", 6), "items": items(language, count), "body": body});
+        let deck = compiled(&report_of(vec![section(3, json!([conclusion])), section(3, json!([conclusion, note])), section(4, json!([conclusion, note])), section(3, json!([note]))]), preset)["deck"].clone();
+        let find = |slide: usize, name: &str| { let slide = &deck["slides"][slide]; slide["elements"].as_array().unwrap().iter().find(|element| element["id"] == format!("{}-{name}", slide["id"].as_str().unwrap())).cloned() };
+        let heights = [0, 1, 2, 3].map(|slide| side(&find(slide, "primary").unwrap(), "height"));
+        assert!(heights[1..].iter().all(|height| *height >= heights[0] * 0.8), "{preset} {language}: {heights:?}");
+        assert!([1, 2, 3].iter().all(|slide| find(*slide, "note").is_some()) && [1, 2].iter().all(|slide| find(*slide, "message").unwrap()["text"] == conclusion), "{preset} {language}");
+    } }
+}
+
+/// Several strings with an asterisk are findings, and one is a note.
+#[test]
+fn a_list_with_asterisks_is_no_small_print() {
+    let section = |body: Value| json!({"title": "Waits", "layout": "chart", "chart": chart("column", 4), "body": body});
+    let deck = compiled(&report_of(vec![section(json!(["* Revenue rose.", "* Costs fell."])), section(json!(["Revenue rose.", "* Without the new desk."])), section(json!(["* Revenue rose.", "* Costs fell.", "Note: synthetic."]))]), "trust")["deck"].clone();
+    let notes = |slide: usize| elements(&deck).find(|(_, element)| element["id"] == format!("s{}-note", slide + 1)).map(|(_, element)| element["text"].clone());
+    assert_eq!([0, 1, 2].map(notes), [None, Some(json!("* Without the new desk.")), Some(json!("Note: synthetic."))]);
+}
+
+/// One line leads to a chart that has the width of the page. Longer words, and all words about a pie or about many bars below one another, stand beside it.
+#[test]
+fn one_line_leaves_a_chart_the_width_of_the_page() {
+    let long = "The second office is the slowest one, because its forms changed in April and many people came twice before they had all the papers that the desk asks for.";
+    for preset in PRESETS {
+        for (kind, categories) in [("column", 4), ("line", 12), ("bar", 8), ("bar", 32), ("pie", 4), ("doughnut", 4)] {
+            let section = |body: Value| json!({"title": "Waits", "layout": "chart", "body": body, "chart": chart(kind, categories)});
+            let deck = compiled(&report_of([json!(["The second office is the slowest one."]), json!(["10時台がもっとも長い。"]), json!([long]), json!(["One.", "Two."]), json!([])].map(section).into()), preset)["deck"].clone();
+            let find = |slide: usize, name: &str| elements(&deck).find(|(_, element)| element["id"] == format!("s{}-{name}", slide + 1)).map(|(_, element)| element.clone());
+            for slide in 0..4 {
+                let (above, beside) = (find(slide, "lead-message"), find(slide, "support"));
+                if slide > 1 || ["pie", "doughnut"].contains(&kind) || categories == 32 { assert!(above.is_none() && (beside.is_some() || slide == 3), "{preset} {kind} {slide}"); continue; }
+                let (above, primary) = (above.unwrap_or_else(|| panic!("{preset} {kind} {slide}: no line above the chart")), find(slide, "primary").unwrap());
+                assert_eq!((side(&primary, "x"), side(&primary, "width")), (side(&find(4, "primary").unwrap(), "x"), side(&find(4, "primary").unwrap(), "width")), "{preset} {kind} {slide}");
+                assert!(beside.is_none() && side(&above, "font_size") >= 24.0 && side(&above, "height") < side(&above, "font_size") * 2.5 && side(&above, "y") + side(&above, "height") <= side(&primary, "y"), "{preset} {kind} {slide}: {above}");
+            }
+        }
+    }
+}
+
+/// A sentence that is alone on its page is larger than the title of other pages. What is too long for that is an ordinary page, but for one with a picture.
+#[test]
+fn a_statement_is_larger_than_a_title_or_an_ordinary_page() {
+    let [english, japanese] = ["Treat retention as a testable priority.", "四月の第二週から、証明書の窓口で一か月試す案をお諮りします。"];
+    let [long, more] = ["More people used the new desk this quarter, and replies became faster, because two teams share the queue now. At night there are still too few of us, so many cases wait until the next day.", "この四半期は新しい窓口の利用が増え、問い合わせへの返答が早くなりました。一方で、夜間の対応は担当者が足りず、翌日に持ち越す件数が目立ちます。来月は二つの部署で試します。"];
+    let picture = json!({"base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "mime_type": "image/png", "alt": "", "arrangement": "band"});
+    for preset in PRESETS {
+        let section = |body: Value| json!({"title": "What it means", "layout": "statement", "body": body});
+        let mut sections: Vec<Value> = [json!([english]), json!([japanese]), json!([english, "Measure the outcome before scaling the program."]), json!([english, "Note: synthetic."]), json!([long]), json!([more]), json!([long, long]), json!(["Growth: it rose.", "Costs: they stayed within the budget of the year.", "Focus: retention comes next, before everything else that we do."])].map(section).into();
+        // The large letters of this design have no room for so much below a picture.
+        if preset != "dynamic" { sections.push(json!({"title": "What it means", "layout": "statement", "body": [more], "image": picture})); }
+        let title = side(&execute_request(json!({"op": "design_tokens", "deck": compiled(&report_of(vec![section(json!(["Yes"]))]), preset)["deck"]})).unwrap()["type_scale"], "title");
+        let output = compiled(&report_of(sections), preset);
+        for (index, slide) in output["deck"]["slides"].as_array().unwrap().iter().enumerate() {
+            let find = |name: &str| slide["elements"].as_array().unwrap().iter().find(|element| element["id"] == format!("s{}-{name}", index + 1));
+            let size = |element: &Value| element["format"]["paragraphs"][0]["runs"][0]["style"]["font_size"].as_f64().unwrap_or_else(|| side(element, "font_size"));
+            match index {
+                0..=3 => {
+                    assert!(size(find("statement").unwrap()) >= title, "{preset} {index}");
+                    assert_eq!(find("statement-attribution").map(|note| (note["text"].clone(), side(note, "font_size") <= 18.0)), (index == 3).then(|| (json!("Note: synthetic."), true)), "{preset} {index}");
+                }
+                8 => assert!(find("statement").is_some() && slide["elements"].as_array().unwrap().iter().any(|element| element["type"] == "picture"), "{preset}: the picture stays"),
+                7 => assert_eq!(slide["elements"].as_array().unwrap().iter().filter(|element| element["id"].as_str().unwrap().ends_with(".card")).count(), 3, "{preset}: strings with headings are cards"),
+                _ => assert!(find("statement").is_none() && size(find("title").unwrap()) == title && find("body").is_some_and(|body| size(body) < title && body["bold"] == false), "{preset} {index}"),
+            }
+        }
+    }
+}
+
 /// Whoever has written a report learns in one answer what has no room in it.
 #[test]
 fn a_refusal_names_every_place_without_room() {
@@ -236,16 +348,14 @@ fn a_body_that_is_too_long_as_one_message_is_named() {
 }
 
 #[test]
-fn legacy_compilation_is_unchanged_without_a_preset_and_preset_errors_are_actionable() {
+fn a_report_without_a_preset_has_the_default_one_and_preset_errors_are_actionable() {
     let report = sample_report();
-    let legacy = serde_json::to_value(compile_report(&report).unwrap()).unwrap();
-    assert_eq!(serde_json::to_value(compile_report_with(&report, &Setup::default()).unwrap()).unwrap(), legacy);
+    let usual = serde_json::to_value(compile_report(&report).unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(compile_report_with(&report, &Setup::default()).unwrap()).unwrap(), usual);
     let mut compiled = execute_request(json!({"op":"compile","report":report})).unwrap();
+    assert_eq!(compiled, execute_request(json!({"op":"compile","report":report,"options":{"design_preset":DEFAULT}})).unwrap());
     assert!(compiled.as_object_mut().unwrap().remove("report").is_some_and(|report| report["sections"][0]["id"] == "s1"));
-    assert_eq!(compiled, legacy);
-    assert!(legacy["deck"].get("design").is_none());
-    let designed = execute_request(json!({"op":"compile","report":report,"options":{"design_preset":"trust"}})).unwrap();
-    assert!(designed["deck"]["design"].is_object());
+    assert_eq!(compiled, usual);
     assert!(execute_request(json!({"op":"compile","report":report,"options":{"design_preset":"unknown"}})).unwrap_err().to_string().contains("design preset unknown not found"));
     assert!(execute_request(json!({"op":"compile","report":report,"options":{"preset":"trust"}})).is_err(), "unknown option fields are rejected");
 
@@ -253,7 +363,6 @@ fn legacy_compilation_is_unchanged_without_a_preset_and_preset_errors_are_action
     single.sections[8].body.clear();
     let error = compile_report_with(&single, &Setup { design_preset: Some("trust".into()), ..Default::default() }).unwrap_err().to_string();
     assert!(error.contains("report.sections[8].body") && error.contains("single metric"), "{error}");
-    assert!(compile_report(&single).is_ok(), "the legacy layout still accepts it");
 
     let mut long = japanese_report();
     long.sections[6].body = vec!["\u{9577}\u{3044}\u{6587}\u{7ae0}\u{3002}".repeat(48); 4];

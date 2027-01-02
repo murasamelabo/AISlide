@@ -40,6 +40,14 @@ export async function chartPicture(page: Page, scope = '.slide-stage') {
   })
 }
 
+/** Opens a file of a version in which a report could be without a design. */
+export async function openWithoutDesign(page: Page) {
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: 'Save PPTX', exact: true })).toBeEnabled({ timeout: 30_000 })
+  await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles('crates/aislide-core/tests/fixtures/report-without-design.pptx')
+  await expect(page.locator('.document-name')).toContainText('report-without-design.pptx')
+}
+
 /**
  * Opens and saves the sample deck. The page sends its core requests one after the other and stops at the first that fails. A time-out looks the same
  * wherever it stopped, so the error lists the requests with their answers, and a refused one ends the wait at once. One without an answer ends it at the

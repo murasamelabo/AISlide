@@ -140,7 +140,7 @@ fn ratios_and_gutters_follow_the_canvas_tokens() {
 fn slots_without_a_body_of_their_own_stand_in_that_of_the_deck() {
     let designs = ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"];
     for design in std::iter::once(None).chain(designs.map(Some)) {
-        let created = execute_request(json!({"op":"create_presentation","id":"body","title":"Body","setup":design.map_or(json!({}), |design| json!({"design_preset":design}))})).unwrap();
+        let created = execute_request(json!({"op":"create_presentation","id":"body","title":"Body","setup":{"design_preset":design.unwrap_or("none")}})).unwrap();
         for (width, height) in [(1280, 720), (1920, 1080), (3840, 2160)] {
             let name = format!("{design:?} on {width}x{height}");
             let deck = execute_request(json!({"op":"resize_canvas","document":created,"expected_revision":0,"width":width,"height":height,"mode":"scale"})).unwrap()["document"]["deck"].clone();

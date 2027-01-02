@@ -12,9 +12,9 @@ use crate::{
     line_ends::{authored, rejoined},
     model::{connects, element_list, Deck, Element, Slide, TextAlign},
     parts::{clearance::overlap, state::PartInstance},
-    report::{designed, CompiledReport, Section},
+    report::{designed, Arrangement, CompiledReport, ReportInput, Section},
     report_names::{self, kindred, Names, Side},
-    report_reviews::{made_at_first, slide_of, start},
+    report_reviews::{drawn, made, made_at_first, slide_of, start},
     report_sources::lines_now,
     report_update::{begins, counts, find, placeless, same, says, speaks, Edit, Former},
     restage::{close, fits, frame},
@@ -31,6 +31,40 @@ use std::{cell::OnceCell, collections::{BTreeMap, BTreeSet}, slice::from_ref};
 #[derive(Default)]
 pub(crate) struct Merged { pub(crate) dressed: BTreeMap<(String, String), String>, pub(crate) kept: Vec<Edit>, pub(crate) lost: Vec<Edit>, pub(crate) told: BTreeSet<(String, String)>, pub(crate) over: Vec<(String, String)> }
 
+/// An earlier version of this program has set the body of some sections at other places. Where a slide to be made anew is set so, what its report makes of it (`was`) is taken in the way of the slide,
+/// and so are the edits on it found. The slide keeps that way (`compiled`) as long as its body says the same and the design stays (`kept`).
+pub(crate) fn as_set_before(document: &Document, sections: [&[Section]; 2], report: &ReportInput, former: &[Former<'_>], was: Option<&mut CompiledReport>, compiled: &mut CompiledReport, kept: bool) {
+    let Some(was) = was else { return; };
+    let arranged = |at: usize, made: &CompiledReport| slide_of(Some(made), &former[at].slide.id).is_none_or(|made_one| {
+        let [own, made_one] = [former[at].slide, made_one].map(placeless);
+        is_arranged(&own, &element_list(&own.elements), &Side::of(&made_one, &sections[0][at], &made.parts))
+    });
+    let others: Vec<(usize, usize)> = former.iter().enumerate().filter(|(at, former)| !former.stays && !arranged(*at, was)).filter_map(|(at, former)| Some((at, former.next?))).collect();
+    if others.is_empty() { return; }
+    let (Some(seen), now) = (made(document, Arrangement::Seen), OnceCell::new()) else { return; };
+    for (at, next) in others.into_iter().filter(|(at, _)| arranged(*at, &seen)) {
+        take(was, &seen, &former[at].slide.id);
+        let [before, after] = [&sections[0][at], &sections[1][next]];
+        if !kept || (before.layout, &before.body) != (after.layout, &after.body) { continue; }
+        if let Some(now) = now.get_or_init(|| drawn(document, report, Arrangement::Seen)) { take(compiled, now, &former[at].slide.id); }
+    }
+}
+
+/// Puts a slide of `from` with its parts in the place of the one with the same ID.
+fn take(into: &mut CompiledReport, from: &CompiledReport, id: &str) {
+    let Some((own, other)) = into.deck.slides.iter_mut().find(|slide| slide.id == id).zip(slide_of(Some(from), id)) else { return; };
+    own.clone_from(other);
+    into.parts.retain(|part| part.slide_id != id);
+    into.parts.extend(from.parts.iter().filter(|part| part.slide_id == id).cloned());
+}
+
+/// Whether a slide is arranged as its report draws it (`was`): nothing on it that shows the report has a name that the report does not give, and no text says also what one says that is not there.
+fn is_arranged(own: &Slide, listed: &[&Element], was: &Side<'_>) -> bool {
+    let written: Vec<&Element> = listed.iter().copied().filter(|own| was.element(id(own)).is_some_and(|was| !same(own, was))).collect();
+    let elsewhere = |element: &Element| speaks(element) && find(listed, id(element)).is_none() && says(&written, element);
+    own.elements.iter().all(|own| was.element(id(own)).is_some() || !was.is_content(id(own))) && !was.slide.elements.iter().any(elsewhere)
+}
+
 /// Puts what stays of the edits on the slides of changed sections into `compiled`. `dressed`: the deck of the document in another design, if it comes to one,
 /// which has another look for everything.
 pub(crate) fn merge(document: &Document, sections: [&[Section]; 2], former: &[Former<'_>], made: Option<&CompiledReport>, compiled: &mut CompiledReport, dressed: Option<&Deck>) -> Merged {
@@ -44,8 +78,11 @@ pub(crate) fn merge(document: &Document, sections: [&[Section]; 2], former: &[Fo
     }).collect();
     let slides = former;
     for (at, former) in slides.iter().enumerate().filter(|(_, former)| !former.stays) {
-        let Some(((made, next), was)) = made.zip(former.next).zip(slide_of(made, &former.slide.id)) else { continue; };
-        let [own, was, now] = [former.slide, was, &compiled.deck.slides[next]].map(placeless);
+        let Some(next) = former.next else { continue; };
+        // Nobody can tell what the report had made where it cannot be drawn any more. What somebody has drawn stays there as well.
+        let was = slide_of(made, &former.slide.id).cloned().unwrap_or_else(|| Slide { elements: Vec::new(), ..former.slide.clone() });
+        let made_parts = made.map_or(&[][..], |made| &made.parts);
+        let [own, was, now] = [former.slide, &was, &compiled.deck.slides[next]].map(placeless);
         let dressed = dressed.map(|deck| placeless(&deck.slides[former.at]));
         let others = slides.iter().zip(&placed).enumerate().filter(|(other, (entry, _))| *other != at && entry.slide.layout_id == former.slide.layout_id);
         let others: Vec<bool> = others.filter_map(|(_, (_, moved))| *moved).collect();
@@ -53,9 +90,9 @@ pub(crate) fn merge(document: &Document, sections: [&[Section]; 2], former: &[Fo
         let (moved, count) = (placed[at] == Some(true), others.iter().filter(|moved| **moved).count());
         let rearranged = moved && count > 1 && 2 * count > others.len();
         let (elements, own_ones) = {
-            let names = Names::of(Side::of(&was, &sections[0][at], &made.parts), Side::of(&now, &sections[1][next], &compiled.parts), None);
+            let names = Names::of(Side::of(&was, &sections[0][at], made_parts), Side::of(&now, &sections[1][next], &compiled.parts), None);
             let theme = slide_theme(&now, compiled.deck.design.as_ref()).unwrap_or(&usual);
-            Join { own: &own, listed: element_list(&own.elements), names, parts: [&document.parts, &made.parts, &compiled.parts], sections, at: [at, next], theme, first: &first, opened: document.origin.is_some(), dressed: dressed.as_ref(), rearranged, settled: !moved, tells: plain || designed(&own) }.slide(&mut merged)
+            Join { own: &own, listed: element_list(&own.elements), names, parts: [&document.parts, made_parts, &compiled.parts], sections, at: [at, next], theme, first: &first, opened: document.origin.is_some(), dressed: dressed.as_ref(), rearranged, settled: !moved, tells: plain || designed(&own) }.slide(&mut merged)
         };
         let (there, slide): (BTreeSet<&str>, _) = (element_list(&elements).into_iter().map(id).collect(), &mut compiled.deck.slides[next]);
         if let Some(review) = &mut slide.review {
@@ -63,7 +100,7 @@ pub(crate) fn merge(document: &Document, sections: [&[Section]; 2], former: &[Fo
             review.table_headers.retain(|id, _| there.contains(id.as_str()));
             review.reading_order.retain(|id| there.contains(id.as_str()));
         }
-        if was.title == now.title { slide.title.clone_from(&own.title); }
+        if was.title == now.title && !was.elements.is_empty() { slide.title.clone_from(&own.title); }
         let top = |name: &str| elements.iter().any(|element| id(element) == name);
         compiled.parts.retain(|part| part.slide_id != own.id || top(&part.element_id) && !own_ones.contains(&part.element_id));
         compiled.parts.extend(document.parts.iter().filter(|part| part.slide_id == own.id && own_ones.contains(&part.element_id)).cloned());
@@ -186,7 +223,7 @@ impl Join<'_> {
         let (was, now) = (&self.names.was, &self.names.now);
         let mut places: Vec<Vec<Element>> = now.slide.elements.iter().map(|element| vec![element.clone()]).collect();
         let mut own_ones = BTreeSet::new();
-        if self.is_arranged() {
+        if is_arranged(self.own, &self.listed, was) {
             let loose = self.is_loose();
             for element in &was.slide.elements { self.element(element, loose, &mut places, &mut own_ones, merged); }
         } else {
@@ -204,7 +241,9 @@ impl Join<'_> {
             }
             // What it stands behind can have another name in another design.
             let next = |before: &Element| self.names.next(id(before)).map_or_else(|| id(before).to_owned(), |(next, _)| id(next).to_owned());
-            let behind = self.own.elements[..at].iter().rev().find_map(|before| { let next = next(before); all.iter().position(|element| id(element) == next) }).map_or(0, |place| place + 1);
+            // Where nobody knows what the report had made, it stands over all or behind all.
+            let over = was.slide.elements.is_empty() && 2 * at >= self.own.elements.len();
+            let behind = self.own.elements[..at].iter().rev().find_map(|before| { let next = next(before); all.iter().position(|element| id(element) == next) }).map_or(if over { all.len() } else { 0 }, |place| place + 1);
             all.insert(behind, self.left(own, id(own), merged));
             own_ones.insert(id(own).to_owned());
         }
@@ -233,14 +272,6 @@ impl Join<'_> {
     }
 
     fn edit(&self, element: &Element, what: &'static str, was: String) -> Edit { Edit { slide_id: self.own.id.clone(), element_id: Some(id(element).to_owned()), what, was } }
-
-    /// Whether the slide is arranged as its report is drawn now: nothing on it that shows the report has a name that the report does not give, and no text says also what one says that is not there.
-    fn is_arranged(&self) -> bool {
-        let was = &self.names.was;
-        let written: Vec<&Element> = self.listed.iter().copied().filter(|own| was.element(id(own)).is_some_and(|was| !same(own, was))).collect();
-        let elsewhere = |element: &Element| speaks(element) && find(&self.listed, id(element)).is_none() && says(&written, element);
-        self.own.elements.iter().all(|own| was.element(id(own)).is_some() || !was.is_content(id(own))) && !was.slide.elements.iter().any(elsewhere)
-    }
 
     /// Whether a design that somebody has put on the slide, or another layout, has put most elements somewhere else than the report does. Then no place on it and no look is an edit. Where all have
     /// the size that they have from the report, somebody has moved them by hand.

@@ -1151,7 +1151,7 @@ fn pr14_strict_operations_still_inspect_xml_without_protection_element_names() {
 #[test]
 fn issue105_clean_copy_detaches_stale_part_specs_and_custom_xml_removes_provenance() {
     use review::InspectionCategory::*;
-    let created = aislide_core::execute_request(json!({"op":"create_presentation","id":"issue105","title":"Clean provenance"})).unwrap();
+    let created = aislide_core::execute_request(json!({"op":"create_presentation","id":"issue105","title":"Clean provenance","setup":{"design_preset":"none"}})).unwrap();
     let part_one = json!({"version":1,"preset":"list/icon-rows","title":"旧い見出し（合成）","data":{"kind":"icon_rows","rows":[
         {"label":"旧ラベル1","detail":"連絡先 legacy-owner@example.com（合成）"},
         {"label":"旧ラベル2","detail":"補足"}
@@ -1268,7 +1268,7 @@ fn issue105_clean_copy_detaches_stale_part_specs_and_custom_xml_removes_provenan
 #[test]
 fn issue115_clean_copy_custom_xml_only_preserves_classification_label_parts() {
     use review::InspectionCategory::*;
-    let created = aislide_core::execute_request(json!({"op":"create_presentation","id":"issue115-lbl","title":"Labelled"})).unwrap();
+    let created = aislide_core::execute_request(json!({"op":"create_presentation","id":"issue115-lbl","title":"Labelled","setup":{"design_preset":"none"}})).unwrap();
     let with_refs = aislide_core::execute_request(json!({"op":"set_references","document":created,"expected_revision":0,"expected_hash":created["hash"],"options":{
         "placement":"appendix_only","title":"References","entries":[
             {"id":"ref-a","name":"Source A","url":"https://example.com/a","slide_ids":["slide-1"],"publish":true}

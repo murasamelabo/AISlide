@@ -98,7 +98,7 @@ test('source mapping preserves provenance inside one PPTX after save and reopen'
   expect(saved.document.sources[0].name).toBe('provided.csv');
   expect(saved.document.bindings.length).toBeGreaterThan(0);
   await page.getByRole('button', { name: /^Slide 1:/ }).click();
-  await page.getByRole('button', { name: 'Select title', exact: true }).click();
+  await page.getByRole('button', { name: 'Select s1-title', exact: true }).click();
   await page.getByLabel('Text content', { exact: true }).fill('Manual later edit');
   await page.getByRole('button', { name: 'Apply changes', exact: true }).click();
   await expect(page.locator('.slide-stage').getByText('Manual later edit', { exact: true })).toBeVisible();
@@ -124,7 +124,7 @@ test('native PPTX opens alone, preserves no-op bytes and allows direct text edit
   const saved = await noOp; const path = testInfo.outputPath('no-op.pptx'); await saved.saveAs(path);
   expect(await readFile(path)).toEqual(bytes);
   await page.getByRole('button', { name: /^Slide 3:/ }).click();
-  await page.getByRole('button', { name: 'Select title', exact: true }).click();
+  await page.getByRole('button', { name: 'Select s3-title', exact: true }).click();
   await page.getByLabel('Text content', { exact: true }).fill('Imported native title');
   await page.getByRole('button', { name: 'Apply changes', exact: true }).click();
   await expect(page.locator('.slide-stage').getByText('Imported native title', { exact: true })).toBeVisible();

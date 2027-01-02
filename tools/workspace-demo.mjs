@@ -23,7 +23,7 @@ const text = (id, value, x, y, width, height, size) => ({ type: 'text', id, text
 const note = 'Synthetic workspace qualification: generated icons, editable graph and sample chart values. No real company, production system or performance evidence.';
 try {
   await client.connect(transport);
-  const created = await call('create_presentation', { title: 'Workspace operations' });
+  const created = await call('create_presentation', { title: 'Workspace operations', setup: { design_preset: 'none' } });
   const deck_id = created.deck_id;
   await call('edit_slides', { deck_id, expected_revision: 0, operations: [
     { op: 'insert', id: 'icons', title: 'Local icon insertion' },

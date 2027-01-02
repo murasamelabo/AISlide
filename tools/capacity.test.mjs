@@ -97,7 +97,7 @@ test('G38 real CLI SDK lifecycle measures 64 and 128 synthetic slides', { timeou
     const exported = await measure('export_ms', () => session.exportPresentation());
     const reopened = await measure('open_ms', () => client.openPresentation(`g38-open-${count}`, exported.base64));
     assert.equal(reopened.session.document.deck.slides.length, count);
-    await measure('native_edit_ms', () => reopened.session.transact([{ op: 'replace', path: '/deck/slides/0/elements/2/text', value: 'Synthetic edit' }]));
+    await measure('native_edit_ms', () => reopened.session.replaceTextContent('s1', { id: 's1-title', text: 'Synthetic edit' }));
     await reopened.session.undo();
     assert.equal((await reopened.session.exportPresentation()).base64, exported.base64);
     await assert.rejects(requestCore({ op: 'validate', deck, capacity_profile: 'legacy' }), /slides/);
@@ -172,7 +172,7 @@ test('phase5 built Studio opens edits undoes and saves 256 slides without a netw
     await expect(page.locator('.thumbnail')).toHaveCount(256, { timeout: 30000 });
     await page.locator('.thumbnail').last().click();
     await expect(page.locator('.slide-stage')).toContainText('Synthetic page 256');
-    await page.getByRole('button', { name: 'Edit title', exact: true }).dblclick();
+    await page.getByRole('button', { name: 'Edit s256-title', exact: true }).dblclick();
     const editor = page.getByRole('textbox', { name: 'Slide text editor', exact: true });
     await editor.fill('Synthetic page edited'); await editor.press('Control+Enter');
     await expect(editor).toHaveCount(0, { timeout: 30000 });

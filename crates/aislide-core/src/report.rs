@@ -58,7 +58,7 @@ pub struct Section {
     pub image: Option<ReportImage>,
     /// Where the content of this slide comes from, shown at its foot in place of the title of the report.
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    #[schemars(skip)]
+    #[schemars(length(max = 180))]
     pub source: String,
     /// What the speaker says. Without it the notes repeat `body`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -269,7 +269,12 @@ pub(crate) fn validate_section(index: usize, section: &Section) -> Result<()> {
     let steps = section.layout == Layout::Process && section.items.is_empty();
     if steps && section.body.len() < 2 { return Err(Error::Invalid(format!("{path}.body: process requires 2-4 steps; actual={}", section.body.len()))); }
     let body_limit = if steps { 80 } else { 240 };
-    for (body_index, body) in section.body.iter().enumerate() { validate_text_at(body, body_limit, &format!("{path}.body[{body_index}]"))?; }
+    for (body_index, body) in section.body.iter().enumerate() {
+        validate_text_at(body, body_limit, &format!("{path}.body[{body_index}]")).map_err(|error| match error {
+            Error::Limit(message) if steps => Error::Limit(format!("{message}; shorten the step, or give the steps as items, each with a label and a detail of up to 240")),
+            error => error,
+        })?;
+    }
     for (metric_index, metric) in section.metrics.iter().enumerate() {
         validate_text_at(&metric.label, 48, &format!("{path}.metrics[{metric_index}].label"))?;
         validate_text_at(&metric.value, 20, &format!("{path}.metrics[{metric_index}].value"))?;
@@ -445,30 +450,42 @@ pub(crate) fn font_parity_issue() -> Issue {
 }
 
 /// Compiles a report that belongs to no document yet, and gives it its IDs.
-pub fn compile_new(mut report: ReportInput, setup: &Setup) -> Result<NewReport> {
+pub fn compile_new(report: ReportInput, setup: &Setup) -> Result<NewReport> { new(report, |report| compile_report_with(report, setup)) }
+
+fn new(mut report: ReportInput, compile: impl FnOnce(&ReportInput) -> Result<CompiledReport>) -> Result<NewReport> {
     crate::report_pictures::require(&report)?;
     crate::ids::check_names(&report)?;
     crate::ids::Ids::default().fill(&mut report, None, &[])?;
-    let compiled = compile_report_with(&report, setup)?;
+    let compiled = compile(&report)?;
     crate::report_pictures::name(&mut report, &compiled.deck)?;
     Ok(NewReport { compiled, report })
 }
 
-/// Compiles a report in the design, the theme and the font of a new deck. Without a design it has the fixed layouts, and the issues name its texts that have no room there.
+/// Compiles a report in the design, the theme and the font of a new deck.
 pub fn compile_report_with(report: &ReportInput, setup: &Setup) -> Result<CompiledReport> {
     crate::report_pictures::require(report)?;
     let shell = setup.shell()?;
+    crate::report_design::compile_in(&*crate::ids::filled(report)?, shell, false, &[])
+}
+
+/// `compile_report_with` in the layouts at fixed places, which reports without a design had. The issues name the texts that have no room there. Only tests call this: old files have such slides.
+#[doc(hidden)]
+pub fn compile_fixed(report: &ReportInput, setup: &Setup) -> Result<CompiledReport> {
+    crate::report_pictures::require(report)?;
     let report = &*crate::ids::filled(report)?;
-    if !shell.design.as_ref().is_none_or(crate::design_presets::is_plain) { return crate::report_design::compile_in(report, shell, false); }
-    let mut compiled = at_fixed_places(report, shell)?;
+    let mut compiled = at_fixed_places(report, setup.fixed_shell()?)?;
     compiled.issues.extend(misfits(report, &compiled.deck, compiled.deck.slides.iter()));
     Ok(compiled)
 }
 
-/// How `compile_like` arranges the slides: as the deck asks for it, in the design of the deck in any case, or as if a text had no room in the layouts of that design, where somebody has
-/// changed these.
+/// `compile_new` with `compile_fixed`.
+#[doc(hidden)]
+pub fn compile_new_fixed(report: ReportInput, setup: &Setup) -> Result<NewReport> { new(report, |report| compile_fixed(report, setup)) }
+
+/// How `compile_like` arranges the slides: in the design of the deck, as if a text had no room in the layouts of that design, where somebody has
+/// changed these, or in that design with the body of each section at the places where its slide in the deck has it, if there is such a way.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Arrangement { Own, Designed, Plain }
+pub(crate) enum Arrangement { Designed, Plain, Seen }
 
 /// A deck without its slides.
 pub(crate) fn shell(deck: &Deck) -> Deck {
@@ -476,7 +493,7 @@ pub(crate) fn shell(deck: &Deck) -> Deck {
 }
 
 /// The slides that a report has without a design, on the pages, in the theme and with the fonts of the deck `shell`, which has none yet.
-pub(crate) fn at_fixed_places(report: &ReportInput, shell: Deck) -> Result<CompiledReport> {
+fn at_fixed_places(report: &ReportInput, shell: Deck) -> Result<CompiledReport> {
     let mut compiled = fixed(report)?;
     crate::canvas::fit_slides(&mut compiled.deck, (shell.width, shell.height));
     if let Some(design) = shell.design {
@@ -494,25 +511,11 @@ pub(crate) fn at_fixed_places(report: &ReportInput, shell: Deck) -> Result<Compi
 pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, shell: Deck, arrangement: Arrangement) -> Result<CompiledReport> {
     crate::report_pictures::require(report)?;
     let page = (deck.width, deck.height);
-    // With a date, a number or a theme a deck without a design gets the starter design, and its slides stay where they are, on no layout. So do the new ones, unless the
-    // report has got something that has no place there. In a file every slide has a layout, but only those of a design are called after it. A slide that somebody has added says
-    // nothing about the others.
-    let known = |slide: &&Slide| report.sections.iter().any(|section| section.id == slide.id);
-    let any = deck.slides.iter().any(|slide| known(&slide));
-    let ours: Vec<&Slide> = deck.slides.iter().filter(|slide| !any || known(slide)).collect();
-    let some_designed = ours.iter().any(|slide| designed(slide));
-    let starter = arrangement == Arrangement::Own && shell.design.as_ref().is_some_and(crate::design_presets::is_plain) && (ours.iter().any(|slide| slide.layout_id.is_none()) || !some_designed);
-    let beyond = report.sections.iter().enumerate().filter(|_| starter).find_map(|(index, section)| beyond_fixed(index, section));
-    if shell.design.is_none() || starter && beyond.is_none() {
-        let mut compiled = at_fixed_places(report, shell)?;
-        complete(&mut compiled.deck, deck)?;
-        return Ok(compiled);
-    }
-    let plain = arrangement == Arrangement::Plain;
+    let (plain, seen) = (arrangement == Arrangement::Plain, if arrangement == Arrangement::Seen { &deck.slides[..] } else { &[] });
     let mut compiled = match crate::design_presets::composing_page(&shell)? {
-        None => crate::report_design::compile_in(report, shell, plain)?,
+        None => crate::report_design::compile_in(report, shell, plain, seen)?,
         Some((usual, scaled)) => {
-            let mut compiled = crate::report_design::compile_in(report, usual, plain)?;
+            let mut compiled = crate::report_design::compile_in(report, usual, plain, seen)?;
             if scaled {
                 crate::canvas::fit_slides(&mut compiled.deck, page);
                 crate::parts::state::resized(&mut compiled.parts, &compiled.deck, crate::canvas::from_usual(page))?;
@@ -525,19 +528,10 @@ pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, shell: Deck, arran
             compiled
         }
     };
-    // It is told once: as long as such a slide is there, the deck has both arrangements.
-    if let Some(what) = beyond.filter(|_| !some_designed) {
-        compiled.issues.push(Issue { severity: "warning".into(), code: "DESIGN_ARRANGEMENT_PLAIN".into(), message: format!("{what} has no place in a report without a design, so the slides that are made anew have the plain arrangement; set design_preset, for example public, minimal or trust, to have that of a preset") });
-    }
-    complete(&mut compiled.deck, deck)?;
+    // A date, a footer or a number that was switched on for the deck is not in the report, but on its slides.
+    let (slides, shown) = (0..compiled.deck.slides.len(), crate::fields::shown(deck));
+    crate::fields::complete(&mut compiled.deck, slides, &[], |layout, template| crate::fields::given(&shown, layout, template), true)?;
     Ok(compiled)
-}
-
-/// Puts a date, a footer or a number on the slides that was switched on for the deck: it is not in the report, but on the slides `before`.
-fn complete(deck: &mut Deck, before: &Deck) -> Result<()> {
-    let slides = 0..deck.slides.len();
-    let shown = crate::fields::shown(before);
-    crate::fields::complete(deck, slides, &[], |layout, template| crate::fields::given(&shown, layout, template), true)
 }
 
 /// Compiles a report for which nobody has named a design.
@@ -703,14 +697,26 @@ pub(crate) fn foot_line(report: &ReportInput, section: &Section) -> String {
     if section.source.trim().is_empty() { report.title.split('\n').map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ") } else { source_line(section) }
 }
 
-/// Whether an author has written what the line is, as in `Source: ...`. A name that only begins with the same letters, such as that of a reference
-/// room, does not say it.
-fn says_source(line: &str) -> bool {
-    const WORDS: [&str; 11] = ["sources", "source", "出典", "出所", "参考資料", "参考文献", "資料", "参考", "출처", "来源", "來源"];
-    let written = line.trim_start_matches(['(', '[', '（', '［', '【', '〔']).to_lowercase();
-    WORDS.iter().filter_map(|word| Some((word, written.strip_prefix(word)?))).any(|(word, rest)| {
-        rest.is_empty() || rest.starts_with([')', ']', '）', '］', '】', '〕']) || rest.trim_start().starts_with([':', '：', '-', '–', '—']) || !word.is_ascii() && rest.starts_with(char::is_whitespace)
+/// Whether an author has written what a text is with one of these words, as in `Source: ...` or `（注1）...`. A name that only begins with the same letters, such as that of a reference
+/// room, does not say it. In Japanese and Chinese a space is enough behind the word, and so it is in Korean, but for words that also mean something else.
+fn says(text: &str, words: &[&str]) -> bool {
+    let written = text.trim_start().trim_start_matches(['(', '[', '（', '［', '【', '〔']).to_lowercase();
+    words.iter().filter_map(|word| Some((word, written.strip_prefix(word)?))).any(|(word, rest)| {
+        let behind = rest.trim_start().trim_start_matches(|character: char| character.is_ascii_digit()).trim_start();
+        rest.is_empty() || behind.starts_with([')', ']', '）', '］', '】', '〕', ':', '：', '–', '—']) || behind.starts_with("- ") || !word.is_ascii() && !["주", "주의"].contains(word) && rest.starts_with(char::is_whitespace)
     })
+}
+
+fn says_source(text: &str) -> bool { says(text, &["sources", "source", "出典", "出所", "参考資料", "参考文献", "資料", "参考", "출처", "来源", "來源"]) }
+
+/// Whether a text only says where the content comes from or how far it goes: by the word or the mark that it begins with, or as a label for values that somebody has made up.
+pub(crate) fn is_aside(text: &str) -> bool {
+    let bare = |text: &str| text.trim_matches(|character: char| character.is_whitespace() || "()[]（）［］【】〔〕.。".contains(character)).to_lowercase();
+    let label = bare(text);
+    let label = ["only", "のみ"].iter().find_map(|word| label.strip_suffix(word)).map_or_else(|| label.clone(), bare);
+    if ["synthetic data", "sample data", "illustrative values", "合成データ", "架空のデータ", "サンプルデータ"].contains(&label.as_str()) { return true; }
+    let marked = text.trim_start().strip_prefix(['※', '*', '＊']).is_some_and(|rest| !rest.starts_with('*'));
+    marked || says_source(text) || says(text, &["notes", "note", "caution", "注記", "注意", "注釈", "注", "備考", "補足", "주의", "비고", "주", "备注", "備註", "注释", "附注"])
 }
 
 /// The source of a section as it stands at the foot of its slide, with the word that says what it is unless the author has written one.
@@ -729,17 +735,18 @@ pub fn sample_report() -> ReportInput {
     let mut sections = vec![
         make("Quarterly performance\n\u{56db}\u{534a}\u{671f}\u{30ec}\u{30dd}\u{30fc}\u{30c8}", Layout::Cover, &["SYNTHETIC DATA / DESIGN STUDY"]),
         make("The quarter at a glance", Layout::Columns, &["Growth\nRevenue increased in this synthetic scenario.", "Efficiency\nOperating costs stayed within the sample budget.", "Focus\nRetention is the next experiment, not a proven conclusion."]),
-        make("Three signals. One clear direction.", Layout::Metrics, &["Illustrative values only. Not investment or business guidance."]),
-        make("Revenue by region", Layout::Table, &["Source: built-in synthetic dataset. USD millions."]),
+        make("Three signals. One clear direction.", Layout::Metrics, &["Note: illustrative values only, not investment or business guidance."]),
+        make("Revenue by region", Layout::Table, &["Half of the sample revenue comes from the Americas."]),
         make("What changed this quarter", Layout::Columns, &["Demand\nSample enterprise accounts expanded.", "Mix\nThe fictional product mix shifted toward services.", "Capacity\nHeadcount is held constant in this scenario."]),
-        make("A healthier operating model", Layout::Metrics, &["All ratios are illustrative inputs, not audited results."]),
-        make("Channel performance", Layout::Table, &["Illustrative attribution. These rows are editable PowerPoint table cells."]),
-        make("From evidence to action", Layout::Columns, &["Collect\nRecord the source and period.", "Validate\nReconcile totals before drawing conclusions.", "Communicate\nState uncertainty alongside the result."]),
-        make("Risks worth watching", Layout::Table, &["Fictional risks for demonstrating the report layout."]),
-        make("The decision, in one sentence", Layout::Statement, &["Treat retention as a testable priority.\nMeasure the outcome before scaling the program."]),
-        make("Next quarter: three commitments", Layout::Columns, &["Baseline\nConfirm a reproducible metric definition.", "Experiment\nRun a small, measurable retention test.", "Review\nCompare outcomes with the original baseline."]),
-        make("Sources & methodology", Layout::Statement, &["Every number in this deck is synthetic.", "Generated locally by AISlide. No external source or AI model was called."]),
+        make("A healthier operating model", Layout::Metrics, &["Note: all ratios are illustrative inputs, not audited results."]),
+        make("Channel performance", Layout::Table, &["Direct sales convert best in this scenario.", "Note: illustrative attribution. These rows are editable PowerPoint table cells."]),
+        make("From evidence to action", Layout::Process, &["Collect\nRecord the source and period.", "Validate\nReconcile totals before drawing conclusions.", "Communicate\nState uncertainty alongside the result."]),
+        make("Risks worth watching", Layout::Table, &["Note: fictional risks for demonstrating the report layout."]),
+        make("The decision, in one sentence", Layout::Statement, &["Test retention before scaling the program."]),
+        make("Next quarter: three commitments", Layout::Process, &["Baseline\nConfirm a reproducible metric definition.", "Experiment\nRun a small, measurable retention test.", "Review\nCompare outcomes with the original baseline."]),
+        make("Sources & methodology", Layout::Columns, &["Numbers\nEvery number in this deck is synthetic.", "Method\nAISlide has made the deck on this computer.", "Sources\nNo external source or AI model was called."]),
     ];
+    sections[3].source = "Built-in synthetic dataset, USD millions".into();
     sections[2].metrics = [("Sample revenue", "$12.4M"), ("Sample growth", "+18%"), ("Sample retention", "94%")].into_iter().map(|(label, value)| Metric { label: label.into(), value: value.into(), ..Default::default() }).collect();
     sections[5].metrics = [("Gross margin", "72%"), ("Operating ratio", "0.64"), ("Payback period", "11 mo")].into_iter().map(|(label, value)| Metric { label: label.into(), value: value.into(), ..Default::default() }).collect();
     for (index, rows) in [
@@ -767,13 +774,19 @@ mod tests {
     }
 
     #[test]
+    fn a_text_says_by_its_first_word_that_it_is_a_source_or_a_note() {
+        for text in ["Synthetic data", "SAMPLE DATA ONLY.", "Illustrative values only", "(Synthetic data.)", "合成データ", "架空のデータ。", "（サンプルデータのみ）", "Source: desk log", "Sources - two files", "(Source) desk log", "Note: synthetic", "NOTES: two of them", "Note 1: synthetic", "Caution – synthetic", "注：合成値です。", "（注1）合成値です。", "注記: 合成値", "注意：速報値", "備考　速報値", "※ 合成値", "※合成値", "* p < 0.05", "＊速報値", "出典：窓口の記録", "参考: 記録", "주: 합성", "주의: 합성", "출처: 기록", "출처 기록", "注 速報値", "备注：合成", "來源：紀錄"] { assert!(is_aside(text), "{text}"); }
+        for text in ["Synthetic data shows a rise", "Sample data: it rose", "Only", "合成データで試した", "架空のデータです。窓口は三つ", "주 4일 근무제로 이직률이 줄었다.", "주 고객은 여성이다.", "주의 깊은 관리가 필요하다.", "Notebook sales rose", "Note-taking takes an hour", "Noted: nothing", "Sourcing: two suppliers", "Source-bound data", "Notes on the desk", "注文が増えた", "注目：午前の枠", "備考欄を減らす", "資料室を閉じる", "**Bold**", "Growth: it rose", ""] { assert!(!is_aside(text), "{text}"); }
+    }
+
+    #[test]
     fn a_fixed_layout_names_what_it_shows_by_metrics_and_lines() {
         let sections = [
             Section { metrics: vec![Metric { id: "costs-total".into(), label: "All costs".into(), value: "800".into(), ..Default::default() }, Metric { id: "total".into(), label: "All sales".into(), value: "900".into(), ..Default::default() }], id: "costs".into(), ..Section::new("Costs", Layout::Metrics) },
             Section { body: vec!["Read".into(), "Sort".into()], id: "way".into(), ..Section::new("The way", Layout::Process) },
         ];
         let report = ReportInput { title: "Costs".into(), subtitle: String::new(), period: String::new(), source: "Synthetic".into(), sections: sections.into() };
-        let compiled = compile_report(&report).unwrap();
+        let compiled = compile_fixed(&report, &Setup::default()).unwrap();
         let names = |slide: usize| crate::model::element_list(&compiled.deck.slides[slide].elements).into_iter().map(|element| element.bounds().0.to_owned()).filter(|id| id.contains('.')).collect::<Vec<_>>();
         assert_eq!(names(0), ["costs-costs-total.area", "costs-costs-total.value", "costs-costs-total.label", "costs-total.area", "costs-total.value", "costs-total.label"]);
         let [read, sort] = <[String; 2]>::try_from(line_ids(&report.sections[1].body)).unwrap();

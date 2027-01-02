@@ -80,8 +80,8 @@ test('new presentation protects unsaved changes with cancel and discard', async 
 for (const mode of ['inline', 'properties']) {
   test(`file replacement protects unapplied ${mode} drafts`, async ({ page }) => {
     await openSample(page);
-    if (mode === 'inline') await page.locator('.slide-stage').getByRole('button', { name: 'Edit title', exact: true }).dblclick();
-    else await page.getByRole('button', { name: 'Select title', exact: true }).click();
+    if (mode === 'inline') await page.locator('.slide-stage').getByRole('button', { name: 'Edit s1-title', exact: true }).dblclick();
+    else await page.getByRole('button', { name: 'Select s1-title', exact: true }).click();
     const field = page.getByRole('textbox', { name: mode === 'inline' ? 'Slide text editor' : 'Text content', exact: true });
     await field.fill('Unapplied title\nDraft');
     await page.getByRole('button', { name: 'New presentation', exact: true }).click();
@@ -105,10 +105,10 @@ for (const mode of ['inline', 'properties']) {
 
 test('Properties Apply prepares rich text and preserves IME, errors, in-flight blocking and Undo', async ({ page }) => {
   await openSample(page);
-  await page.getByRole('button', { name: 'Select title', exact: true }).click();
+  await page.getByRole('button', { name: 'Select s1-title', exact: true }).click();
   const field = page.getByRole('textbox', { name: 'Text content', exact: true });
   await expect(field).toBeVisible();
-  expect(await framedInHighContrast(page, page.locator('.layer-list button[aria-label^="Select "]'))).toEqual(['Select title']);
+  expect(await framedInHighContrast(page, page.locator('.layer-list button[aria-label^="Select "]'))).toEqual(['Select s1-title']);
   const original = await field.inputValue();
   const apply = page.getByRole('button', { name: 'Apply changes', exact: true });
   await page.getByRole('button', { name: 'Paragraph align right', exact: true }).click();
@@ -159,7 +159,7 @@ test('Properties Apply prepares rich text and preserves IME, errors, in-flight b
   expect(replacements).toBe(2);
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(rendered.locator('.document-paragraph')).toHaveText(original.split('\n'));
-  await page.getByRole('button', { name: 'Select title', exact: true }).click();
+  await page.getByRole('button', { name: 'Select s1-title', exact: true }).click();
   await expect(field).toHaveValue(original);
   await expect(rendered.locator('.document-paragraph').first()).toHaveCSS('text-align', 'right');
 });
@@ -167,16 +167,16 @@ test('Properties Apply prepares rich text and preserves IME, errors, in-flight b
 test('context commands target the clicked element and support keyboard dismissal', async ({ page }) => {
   await openSample(page);
   await page.getByRole('button', { name: 'Add rectangle', exact: true }).click();
-  const title = page.locator('.slide-stage').getByRole('button', { name: 'Edit title', exact: true });
+  const title = page.locator('.slide-stage').getByRole('button', { name: 'Edit s1-title', exact: true });
   await title.click({ button: 'right', position: { x: 3, y: 3 } });
   await page.getByRole('menuitem', { name: 'Duplicate element', exact: true }).click();
   await expect(page.locator('.layer-list button[aria-label^="Select copy-"]')).toHaveCount(1);
-  await page.getByRole('button', { name: 'Select title', exact: true }).click({ button: 'right' });
+  await page.getByRole('button', { name: 'Select s1-title', exact: true }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Delete element', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Select title', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Select s1-title', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Select title', exact: true })).toBeVisible();
-  const layer = page.getByRole('button', { name: 'Select title', exact: true });
+  await expect(page.getByRole('button', { name: 'Select s1-title', exact: true })).toBeVisible();
+  const layer = page.getByRole('button', { name: 'Select s1-title', exact: true });
   await layer.focus(); await layer.press('Shift+F10');
   await expect(page.getByRole('menu')).toBeVisible();
   await page.keyboard.press('ArrowDown'); await page.keyboard.press('Escape');
@@ -189,6 +189,9 @@ test('master presets preview spacing and native layouts while retaining content 
   await page.goto('/');
   await page.getByRole('button', { name: 'Add text', exact: true }).click();
   await expect(page.locator('.slide-stage').getByText('New text', { exact: true })).toBeVisible();
+  // The layouts are called the same in each design, and what the master draws is another thing.
+  const graphics = page.locator('.slide-stage .master-graphics');
+  const drawn = await graphics.innerHTML();
   await page.getByRole('button', { name: 'Edit masters and layouts', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Masters and layouts', exact: true });
   await dialog.getByRole('button', { name: 'Browse presets', exact: true }).click();
@@ -204,8 +207,9 @@ test('master presets preview spacing and native layouts while retaining content 
   await expect(dialog).toHaveCount(0);
   await expect(page.locator('.slide-stage').getByText('New text', { exact: true })).toBeVisible();
   await expect(page.getByLabel('Slide layout', { exact: true })).toHaveValue('preset-blank');
+  await expect.poll(() => graphics.innerHTML()).not.toBe(drawn);
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
-  await expect(page.getByLabel('Slide layout', { exact: true })).toHaveValue('blank');
+  await expect.poll(() => graphics.innerHTML()).toBe(drawn);
   await page.getByRole('button', { name: 'Redo', exact: true }).click();
   await page.getByLabel('Slide layout', { exact: true }).selectOption('preset-two-columns');
   await expect(page.locator('.slide-stage').getByText('New text', { exact: true })).toBeVisible();

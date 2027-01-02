@@ -4,7 +4,7 @@ use aislide_core::{execute_request, package::Package};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 
-const DESIGNS: [Option<&str>; 2] = [None, Some("trust")];
+const DESIGNS: [Option<&str>; 2] = [Some("trust"), Some("luxury")];
 
 fn run(request: Value) -> Value { execute_request(request).unwrap_or_else(|error| panic!("{error}")) }
 
@@ -233,22 +233,6 @@ fn only_the_numbers_of_the_slides_behind_a_new_one_change() {
     }
 }
 
-/// The number is an ordinary text without a design. A slide that comes to another place has the number of that, whatever it said before.
-#[test]
-fn fixed_numbers_stay_right_among_slides_that_somebody_has_added() {
-    let in_front = |document: &Value, id: &str| {
-        let more = inserted(document, "s1", id);
-        run(json!({"op": "edit_slides", "document": more, "expected_revision": more["revision"], "operations": [{"op": "move", "slide_id": id, "index": 0}]}))["document"].clone()
-    };
-    let one = in_front(&made(pages(&["One", "Two", "Three"]), None), "own");
-    let output = update(&one, |report| report["sections"][2]["title"] = json!("The third one"));
-    assert_eq!(numbers(&output["document"]), [1, 2, 4], "only the slide that was made anew has another number");
-    let two = in_front(&output["document"], "front");
-    let output = update(&two, |report| report["sections"].as_array_mut().unwrap().insert(1, page("Between")));
-    let after = &output["document"];
-    assert_eq!((ids(after), numbers(after)), (vec!["front", "own", "s1", output["slides"]["added"][0].as_str().unwrap(), "s2", "s3"], vec![1, 4, 5, 6]));
-}
-
 /// What a slide shows of the rest of the report belongs to what it says: the title of the report at its foot, the number of a chapter and the list of the chapters.
 #[test]
 fn a_slide_that_shows_something_from_elsewhere_changes_with_that() {
@@ -356,53 +340,6 @@ fn a_text_without_room_makes_no_other_slide_anew() {
     assert_eq!(slides(&output["document"])[0], slides(&document)[0]);
     let output = update(&output["document"], |report| report["sections"][1]["title"] = json!("Two again"));
     assert!(output["slides"]["kept"] == json!(["s1"]) && codes(&output).is_empty(), "{}", output["issues"]);
-}
-
-/// The slides of a deck that was made without a design keep their places when somebody puts one on them. Only those of changed sections come to its arrangement.
-#[test]
-fn a_design_that_somebody_has_applied_makes_no_other_slide_anew() {
-    let start = made(pages(&["One", "Two", "Three"]), None);
-    let deck = run(json!({"op": "apply_design_preset", "deck": start["deck"], "preset_id": "trust", "parts": [], "include_warnings": true}))["deck"].clone();
-    let dressed = transact(&start, json!([{"op": "replace", "path": "/deck", "value": deck}]));
-    for document in [open(&save(&dressed)), dressed] {
-        let document = written(&document, "s1", "What there is", "Somebody says it otherwise.");
-        let output = update(&document, |report| report["sections"][1]["title"] = json!("The second one"));
-        let after = &output["document"];
-        assert_eq!((&output["slides"]["kept"], &output["slides"]["remade"], lost(&output)), (&json!(["s1", "s3"]), &json!(["s2"]), NOTHING.to_vec()));
-        assert_eq!([&slides(after)[0], &slides(after)[2]], [&slides(&document)[0], &slides(&document)[2]]);
-        for after in [saves(after), after.clone()] {
-            // Nothing on the third slide was written by hand, whatever the arrangement of the second one is.
-            let output = update(&after, |report| report["sections"][2]["title"] = json!("The third one"));
-            assert_eq!((&output["slides"]["kept"], &output["slides"]["remade"], lost(&output)), (&json!(["s1", "s2"]), &json!(["s3"]), NOTHING.to_vec()));
-            // The slides at their former places show the period, and say something else with another one.
-            let output = update(&after, |report| report["period"] = json!("2027"));
-            assert!(["s1", "s3"].iter().all(|id| output["slides"]["remade"].as_array().unwrap().contains(&json!(id))), "{}", output["slides"]);
-        }
-    }
-}
-
-/// A section that needs a design gives its own slide the plain arrangement. The others stay at the places of a report without a design, also when that section is gone again.
-#[test]
-fn a_section_that_needs_a_design_makes_no_other_slide_anew() {
-    let start = made(pages(&["One", "Two", "Three"]), None);
-    let deck = run(json!({"op": "set_design_field", "deck": start["deck"], "field": {"master_id": "master-1", "kind": "date", "reference_date": "2026-12-26", "text": ""}}));
-    let dated = transact(&start, json!([{"op": "replace", "path": "/deck", "value": deck}]));
-    for (what, document) in [("opened", open(&save(&start))), ("with a date", dated)] {
-        let document = written(&document, "s2", "What there is", "Somebody says it otherwise.");
-        let cards = json!({"id": "s1", "title": "One", "layout": "columns", "items": [{"label": "Rent", "detail": "It goes up."}, {"label": "Power", "detail": "It stays."}]});
-        let output = update(&document, |report| report["sections"][0] = cards);
-        let after = &output["document"];
-        assert_eq!((&output["slides"]["kept"], &output["slides"]["remade"], lost(&output), codes(&output)), (&json!(["s2", "s3"]), &json!(["s1"]), NOTHING.to_vec(), vec!["DESIGN_ARRANGEMENT_PLAIN"]), "{what}");
-        assert_eq!(slides(after)[1..], slides(&document)[1..], "{what}");
-        for after in [saves(after), after.clone()] {
-            let output = update(&after, |report| report["sections"][2]["title"] = json!("The third one"));
-            assert_eq!((&output["slides"]["kept"], &output["slides"]["remade"], lost(&output)), (&json!(["s1", "s2"]), &json!(["s3"]), NOTHING.to_vec()), "{what}");
-            let gone: Vec<&Value> = after["report"]["sections"][0]["items"].as_array().unwrap().iter().map(|item| &item["id"]).collect();
-            let output = answer(&after, json!({"remove": gone}), |report| report["sections"][0] = with(page("One"), json!({"id": "s1"}))).unwrap_or_else(|error| panic!("{what}: {error}"));
-            assert_eq!((&output["slides"]["kept"], &output["slides"]["remade"], lost(&output)), (&json!(["s2", "s3"]), &json!(["s1"]), NOTHING.to_vec()), "{what}");
-            saves(&output["document"]);
-        }
-    }
 }
 
 fn picture(width: u32) -> Value {
@@ -609,6 +546,8 @@ fn a_slide_of_a_file_keeps_its_transition_and_its_animations_when_it_is_made_ane
     let table = |more: Value| with(json!({"title": "Two", "layout": "table", "rows": [["City", "Costs"], ["Osaka", "8"]]}), more);
     let error = answer(&document, json!({}), |report| report["sections"][1] = table(json!({"id": "s2"}))).unwrap_err();
     assert!(error.contains("REPORT_SLIDES_HELD") && error.contains("slide_id s2: native removal") && error.contains("Slides made anew: s2."), "{error}");
+    let error = answer(&document, json!({"design_preset": "minimal"}), |report| report["sections"][1] = table(json!({"id": "s2"}))).unwrap_err();
+    assert!(error.contains("REPORT_SLIDES_HELD: compile the report as a new presentation, without the ids that it has got here and without the links"), "{error}");
     let output = answer(&document, json!({"remove": ["s2"]}), |report| report["sections"][1] = table(json!({}))).unwrap();
     assert_eq!(ids(&saves(&output["document"])), ["s1", "s3"]);
 
@@ -729,10 +668,10 @@ fn something_drawn_stays_and_is_named_where_it_covers_something_new() {
 fn a_moved_card_stays_together() {
     let two = [["osaka", "Osaka", "1280"], ["kobe", "Kobe", "35"]];
     let places = |document: &Value| elements(document).iter().filter(|element| is_of(element, "osaka")).map(|element| element["y"].as_f64().unwrap().round()).collect::<Vec<_>>();
-    let start = made(json!([metrics(&two)]), None);
+    let start = made(json!([metrics(&two)]), Some("trust"));
     for start in [open(&save(&start)), start] {
         let moved = with_elements(&start, elements(&start).iter().map(|element| if is_of(element, "osaka") { with(element.clone(), json!({"y": element["y"].as_f64().unwrap() + 20.0})) } else { element.clone() }).collect());
-        let output = update(&moved, |report| report["sections"][0]["metrics"][0]["value"] = json!("1,280,000,000 yen"));
+        let output = update(&moved, |report| report["sections"][0]["metrics"][0]["value"] = json!("12,800"));
         assert_eq!((places(&output["document"]), lost(&output), kept(&output)), (places(&moved), NOTHING.to_vec(), NOTHING.to_vec()));
         saves(&output["document"]);
         // Three metrics have other places than two.
@@ -740,7 +679,7 @@ fn a_moved_card_stays_together() {
         assert_eq!((places(&output["document"]), lost(&output)), (places(&start), vec![["s1", "look", "1280"]]));
     }
     // A color stays on another word.
-    let start = made(json!([metrics(&two)]), None);
+    let start = made(json!([metrics(&two)]), Some("trust"));
     let (at, element) = place(&start, "s1", "Kobe");
     let colored = transact(&start, json!([{"op": "replace", "path": format!("/deck/slides/{at}/elements/{element}/color"), "value": "B3261E"}]));
     let output = update(&colored, |report| report["sections"][0]["metrics"][1]["label"] = json!("Kobe City"));
@@ -771,14 +710,14 @@ fn a_look_by_hand_stays_or_is_named() {
     let two = metrics(&[["osaka", "Osaka", "1280"], ["kobe", "Kobe", "35"]]);
     let set = |document: &Value, element: usize, field: &str, value: Value| transact(document, json!([{"op": "replace", "path": format!("/deck/slides/0/elements/{element}/{field}"), "value": value}]));
     let ground = |document: &Value| elements(document).iter().position(|element| is_of(element, "osaka") && element["type"] == "shape" && element["text"] == "").unwrap();
-    for design in DESIGNS {
+    for design in [Some("trust"), Some("public")] {
         let start = made(json!([two]), design);
         let output = update(&set(&start, ground(&start), "fill", json!("FDE7E9")), |report| report["sections"][0]["metrics"].as_array_mut().unwrap().push(json!({"label": "Nara", "value": "9"})));
         let element = &elements(&output["document"])[ground(&output["document"])];
         assert_eq!((&element["fill"], lost(&output)), (&json!("FDE7E9"), NOTHING.to_vec()), "{design:?}");
         assert!(element["width"].as_f64().unwrap() < elements(&start)[ground(&start)]["width"].as_f64().unwrap(), "{design:?}");
     }
-    let start = made(json!([metrics(&[["osaka", "Osaka", "1280"], ["kobe", "Kobe", "35"], ["nara", "Nara", "9"], ["kyoto", "Kyoto", "7"]])]), None);
+    let start = made(json!([metrics(&[["osaka", "Osaka", "1280"], ["kobe", "Kobe", "35"], ["nara", "Nara", "9"], ["kyoto", "Kyoto", "7"]])]), Some("trust"));
     let (_, element) = place(&start, "s1", "1280");
     for (field, value) in [("color", json!("B3261E")), ("format/italic", json!(true)), ("format/alignment", json!("right"))] {
         // So many digits have a smaller size beside three others.
@@ -819,6 +758,86 @@ fn something_drawn_stays_whatever_it_is_called() {
     let output = update(&with_elements(&start, elements(&start).iter().cloned().chain(own).collect()), |report| report["sections"][0]["title"] = json!("Our costs"));
     assert!(["s1-line", "s1-caption"].iter().all(|id| elements(&output["document"]).iter().any(|element| element["id"] == *id)), "{}", slides(&output["document"])[0]);
     assert!(lost(&output) == NOTHING && codes(&output).is_empty(), "{}", output["issues"]);
+}
+
+/// The body of a section as an earlier version has set it: in the band below the content, beside the chart, or as a statement in small type. `long` is set there today. A design can break its lines anywhere,
+/// so of a note only the first word is another one.
+fn set_before(section: Value, long: &[&str], body: &[&str], design: &str) -> Value {
+    let start = made(json!([with(section, json!({"body": long}))]), Some(design));
+    let text = long.iter().zip(body).chain([(&"Nota:", &"Note:")]).fold(json!([start["deck"], start["report"], start.get("parts").cloned().unwrap_or(json!([]))]).to_string(), |text, (long, own)| text.replace(long, own));
+    let [deck, report, parts]: [Value; 3] = serde_json::from_str(&text).unwrap();
+    run(json!({"op": "new_document", "id": "report", "deck": deck, "report": report, "parts": parts}))
+}
+
+/// A slide that an earlier version has made has its body elsewhere. It is made anew with everything that it says there once, and with the edits by hand, and nobody is told of an edit that
+/// nobody has made. Another design and another body have the arrangement of today.
+#[test]
+fn a_body_that_an_earlier_version_has_set_elsewhere_is_known() {
+    let (conclusion, note, other) = ("One more desk cuts the wait.", "Note: preliminary figures only.", "Nota: preliminary figures only.");
+    let sentence = "More people used the new desk this quarter, and replies became faster, because two teams share the queue now. At night there are still too few of us.";
+    let wordy = "The second office is the slowest one, because its forms changed in April and people came twice.";
+    let rows = json!([["Branch", "Days"], ["North", "1"], ["South", "4"]]);
+    let two = metrics(&[["osaka", "Osaka", "1280"], ["kobe", "Kobe", "35"]]);
+    let chart = json!({"title": "Waits", "layout": "chart", "chart": {"kind": "column", "categories": ["A", "B"], "series": [{"name": "Days", "values": [1, 2]}]}});
+    let steps = with(columns(&[["rent", "Rent", "It goes up."], ["power", "Power", "It stays."]]), json!({"layout": "process"}));
+    let graph = json!({"title": "Waits", "layout": "diagram", "graph": {"nodes": [{"id": "a", "label": "Slots"}, {"id": "b", "label": "Papers"}], "edges": [{"id": "e", "source": "a", "target": "b"}]}});
+    let table = json!({"title": "Waits", "layout": "table", "rows": rows});
+    let statement = json!({"title": "Waits", "layout": "statement"});
+    // The section, the texts for which it is set so today, those that it has, the place of the body before, and that of the first of them in a slide that is composed today.
+    let cases: [(&Value, &[&str], &[&str], &str, &str); 9] = [
+        (&table, &[other], &[note], "decision", "note"), (&table, &[conclusion, other], &[conclusion, note], "decision", "decision"), (&two, &[other], &[note], "message", "note"), (&two, &[conclusion, other], &[conclusion, note], "message", "message"),
+        (&steps, &[other], &[note], "message", "note"), (&graph, &[other], &[note], "message", "note"), (&chart, &[wordy], &[conclusion], "support", "lead-message"),
+        (&statement, &["Ask them."], &[sentence], "statement", "body"), (&statement, &[conclusion, other], &[conclusion, note], "statement", "statement"),
+    ];
+    for design in ["trust", "public", "pop", "stylish", "minimal", "luxury", "dynamic"] {
+        for (section, long, body, before, today) in &cases {
+            let start = set_before((*section).clone(), long, body, design);
+            // The long statement has the large type of a short one here, with which no file is written.
+            for (how, start) in if design == "trust" && *today != "body" { vec![("new", start.clone()), ("opened", open(&save(&start)))] } else { vec![("new", start)] } {
+                let case = format!("{design} {how} {before} {body:?}");
+                let find = |document: &Value, name: &str| elements(document).iter().find(|element| element["id"] == format!("s1-{name}")).cloned();
+                let flat = |text: &str| text.split_whitespace().collect::<String>();
+                let words = |document: &Value| elements(document).iter().filter_map(|element| element["text"].as_str()).map(flat).collect::<String>();
+                let once = |document: &Value| for text in *body { assert_eq!(words(document).matches(&flat(text)).count(), 1, "{case}: {text}"); };
+                // As the former version had it, in another one than that of today.
+                assert!(find(&start, before).is_some() && find(&start, if *today == *before { "note" } else { today }).is_none(), "{case}");
+                let again = update(&start, |report| report["sections"][0]["title"] = json!("Another title"));
+                assert_eq!((lost(&again), kept(&again)), (NOTHING.to_vec(), NOTHING.to_vec()), "{case}");
+                once(&again["document"]);
+                assert_eq!(find(&again["document"], before), find(&start, before), "{case}");
+                // The color and the words that somebody has given to it. A statement takes its color from its layout.
+                if *before != "statement" {
+                    let (_, at) = place(&start, "s1", &body[0][..8]);
+                    let colored = transact(&start, json!([{"op": "replace", "path": format!("/deck/slides/0/elements/{at}/color"), "value": "B3261E"}]));
+                    let output = update(&colored, |report| report["title"] = json!("Another plan"));
+                    assert_eq!((find(&output["document"], before).unwrap()["color"].clone(), lost(&output)), (json!("B3261E"), NOTHING.to_vec()), "{case}");
+                }
+                let own = body[0].replacen("desk", "counter", 1).replacen("figures", "numbers", 1);
+                let edited = written(&start, "s1", &body[0][..8], &[&[own.as_str()][..], &body[1..]].concat().join("\n"));
+                let output = update(&edited, |report| report["title"] = json!("Another plan"));
+                assert!(words(&output["document"]).contains(&flat(&own)) && lost(&output) == NOTHING && kept(&output).len() == 1, "{case}: {}", output["issues"]);
+                // What is composed anew has the arrangement of today. A single text has the width or the size that the other words had, which counts as an edit.
+                let nothing = |output: &Value| lost(output).iter().all(|[_, what, _]| *what == "look" && ["lead-message", "body"].contains(today));
+                let dressed = answer(&start, json!({"design_preset": if design == "pop" { "trust" } else { "pop" }}), |_| {}).unwrap_or_else(|error| panic!("{case}: {error}"));
+                once(&dressed["document"]);
+                assert!(find(&dressed["document"], today).is_some() && nothing(&dressed), "{case}: {}", dressed["issues"]);
+                let reworded = update(&start, |report| report["sections"][0]["body"][0] = json!(format!("{} Nobody else.", body[0])));
+                assert!(find(&reworded["document"], today).is_some() && nothing(&reworded), "{case}: {}", reworded["issues"]);
+            }
+        }
+    }
+}
+
+/// Small print below a statement is the note of the page that the statement becomes when it grows, and the other way round.
+#[test]
+fn a_note_goes_with_a_statement_that_becomes_a_page() {
+    let [short, long] = ["One more desk cuts the wait.", "More people used the new desk this quarter, and replies became faster, because two teams share the queue now. At night there are still too few of us, so many cases wait until the next day."];
+    for (from, to, name) in [(short, long, "note"), (long, short, "statement-attribution")] {
+        let start = made(json!([{"title": "Waits", "layout": "statement", "body": [from, "Note: preliminary figures only."]}]), Some("trust"));
+        let output = update(&written(&start, "s1", "Note:", "Note: figures of May only."), |report| report["sections"][0]["body"][0] = json!(to));
+        let note = elements(&output["document"]).iter().find(|element| element["id"] == format!("s1-{name}")).unwrap();
+        assert_eq!((&note["text"], lost(&output), kept(&output)), (&json!("Note: figures of May only."), NOTHING.to_vec(), vec![["s1", "text", "Note: figures of May only."]]), "{name}");
+    }
 }
 
 /// The arrow between two steps goes with a step that somebody has taken off, and comes again with that.
@@ -1001,7 +1020,7 @@ fn a_slide_in_the_arrangement_of_another_design_is_not_mixed() {
 /// Words that have no room where the report has them by now give way, and are named.
 #[test]
 fn a_correction_without_room_is_named() {
-    let start = made(json!([{"title": "Costs", "layout": "columns", "body": ["Rent goes up.", "Power stays."]}]), None);
+    let start = made(json!([{"title": "Costs", "layout": "columns", "body": ["Rent goes up.", "Power stays."]}]), Some("trust"));
     let long = "Somebody has written here at length what the rent is for, who has to pay it, and in which month. ".repeat(3);
     for start in [open(&save(&start)), start] {
         let output = update(&written(&start, "s1", "Rent goes up.", long.trim()), |report| report["sections"][0]["body"] = json!(["Rent goes up.", "Power stays.", "Water falls.", "Heat is free."]));

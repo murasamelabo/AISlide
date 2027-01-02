@@ -357,7 +357,7 @@ fn a_version_1_cover_beside_what_is_read_anew_takes_another_preset() {
 #[test]
 fn a_layout_leaves_out_the_shapes_of_its_master_on_screen_and_in_the_file() {
     // Dark text on a master that covers the page in black: only a layout that hides it leaves the text readable.
-    let blank = execute_request(json!({"op":"create_presentation","id":"plain","title":"Plain"})).unwrap()["deck"].clone();
+    let blank = execute_request(json!({"op":"create_presentation","id":"plain","title":"Plain","setup":{"design_preset":"none"}})).unwrap()["deck"].clone();
     let issues = |hidden: Value| -> Vec<String> {
         let mut deck = blank.clone();
         deck["design"]["masters"][0]["elements"] = json!([{"type":"rect","id":"cover","x":0,"y":0,"width":1280,"height":720,"fill":"000000"}]);

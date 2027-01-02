@@ -56,7 +56,7 @@ fn zero_padding_and_combined_native_text_edits_preserve_insets_and_unknown_prope
 
 #[test]
 fn inherited_native_text_and_padding_are_saved_together() {
-    let original = execute_request(json!({"op":"create_presentation","id":"inherited-padding","title":"Synthetic inheritance"})).unwrap();
+    let original = execute_request(json!({"op":"create_presentation","id":"inherited-padding","title":"Synthetic inheritance","setup":{"design_preset":"none"}})).unwrap();
     let layout = original["deck"]["design"]["layouts"].as_array().unwrap().iter().find(|layout| !layout["elements"].as_array().unwrap().is_empty()).unwrap();
     let assigned = execute_request(json!({"op":"assign_layout","deck":original["deck"],"slide_id":"slide-1","layout_id":layout["id"]})).unwrap();
     let document = open(&export_deck(assigned));

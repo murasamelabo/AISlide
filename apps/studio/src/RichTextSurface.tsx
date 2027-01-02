@@ -208,7 +208,9 @@ export function RichTextSurface({ text, format, size, theme, warp, baseStyle }: 
     // A bullet looks like the first run, but is neither underlined nor raised nor highlighted, and it may have a color of its own.
     const first = paragraph.runs.find((run) => run.text)?.style
     const look = { ...first, underline: undefined, baseline: undefined, highlight: undefined, color: paragraph.bullet_color ?? first?.color }
-    return <Fragment key={index}>{index > 0 && '\n'}<div className="document-paragraph" data-level={paragraph.level ?? 0} style={{ fontSize: largest, textAlign: paragraph.alignment ?? format?.alignment, marginLeft: margin, textIndent: indent, lineHeight: lineHeight(paragraph.line_spacing, format), marginTop: index > 0 ? spacing(paragraph.space_before, largest) : undefined, marginBottom: index < paragraphs.length - 1 ? spacing(paragraph.space_after, largest) : undefined }}>
+    // The font of the frame would stand on the same line as another one in all the words, and make the line higher.
+    const font = paragraph.runs[0]?.style.font_family
+    return <Fragment key={index}>{index > 0 && '\n'}<div className="document-paragraph" data-level={paragraph.level ?? 0} style={{ ...(paragraph.runs.every((run) => run.style.font_family === font) && runStyle({ font_family: font }, theme)), fontSize: largest, textAlign: paragraph.alignment ?? format?.alignment, marginLeft: margin, textIndent: indent, lineHeight: lineHeight(paragraph.line_spacing, format), marginTop: index > 0 ? spacing(paragraph.space_before, largest) : undefined, marginBottom: index < paragraphs.length - 1 ? spacing(paragraph.space_after, largest) : undefined }}>
       {marker && <span className="document-list-marker" style={{ ...runStyle(look, theme, drawn), minWidth: Math.max(0, -indent) }}>{marker}</span>}
       {paragraphContent(paragraph, drawn, theme, margin, indent)}
       {paragraph.runs.every((run) => !run.text) && <br />}

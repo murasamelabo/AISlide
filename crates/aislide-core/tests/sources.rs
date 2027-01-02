@@ -69,7 +69,7 @@ fn mapped_data_report_binds_chart_values_to_exact_source_cells() {
     assert_eq!(result["compiled"]["deck"]["slides"].as_array().unwrap().len(), 12);
     let bindings = result["bindings"].as_array().unwrap();
     assert!(bindings.iter().any(|binding| binding["locator"] == "record:4/column:2" && binding["value"] == 12.0 && binding["source_id"] == source["id"]));
-    assert!(bindings.iter().any(|binding| binding["element_id"] == "data-table" && binding["field"] == "/rows/3/1" && binding["locator"] == "record:4/column:2" && binding["value"] == "12"));
+    assert!(bindings.iter().any(|binding| binding["element_id"].as_str().unwrap().ends_with("-primary") && binding["field"] == "/rows/3/1" && binding["locator"] == "record:4/column:2" && binding["value"] == "12"));
     // Each of them names the slide by the ID of its section, and the value stands there.
     let slides = result["compiled"]["deck"]["slides"].as_array().unwrap();
     for binding in bindings {
@@ -121,17 +121,20 @@ fn large(language: &str, rows: usize, numbers: usize, length: usize) -> (Value, 
 fn a_data_report_has_as_many_rows_on_a_page_as_its_design_has_room_for() {
     for (language, length) in [("ja", 16), ("en", 34)] {
         let (source, mapping) = large(language, 32, 6, length);
-        for options in [json!({}), json!({"design_preset":"trust"}), json!({"design_preset":"luxury"})] {
+        for options in [json!({}), json!({"design_preset":"luxury"})] {
             let made = execute_request(json!({"op":"data_report","source":source,"mapping":mapping,"options":options})).unwrap_or_else(|error| panic!("{language} {options}: {error}"));
             let slides = made["compiled"]["deck"]["slides"].as_array().unwrap();
             let find = |slide: &Value, id: &Value| slide["elements"].as_array().unwrap().iter().find(|element| element["id"] == *id).cloned().unwrap();
             let tables: Vec<&Value> = slides.iter().filter(|slide| slide["title"].as_str().unwrap().starts_with("Source rows / ")).collect();
             let counts: Vec<usize> = tables.iter().map(|slide| slide["elements"].as_array().unwrap().iter().find_map(|element| element["rows"].as_array()).unwrap().len() - 1).collect();
-            assert!(counts.iter().sum::<usize>() == 32 && counts.iter().max().unwrap() - counts.iter().min().unwrap() <= 1 && (counts.len() > 3) == options["design_preset"].is_string(), "{language} {options}: {counts:?}");
+            assert!(counts.iter().sum::<usize>() == 32 && counts.iter().max().unwrap() - counts.iter().min().unwrap() <= 1 && counts.len() > 3, "{language} {options}: {counts:?}");
             assert!(tables.iter().all(|slide| slide["notes"].as_str().unwrap().starts_with("Values retain source order")));
             // The slides have the name of the file with its middle left out, and the notes have all of it.
             let name = source["name"].as_str().unwrap();
             assert!(slides[0]["notes"].as_str().unwrap().contains(name) && !slides[0]["elements"].to_string().contains(name) && slides[0]["elements"].to_string().contains(".csv"));
+            // The counts and the charts have their caveat in small print, and the charts and the tables the file at their foot.
+            assert!(slides[2..6].iter().all(|slide| find(slide, &json!(format!("{}-note", slide["id"].as_str().unwrap())))["text"].as_str().unwrap().starts_with("Note: ")));
+            assert!(slides[3..6].iter().chain(tables.iter().copied()).all(|slide| slide["elements"].to_string().contains(".csv")));
             // Three charts and the tables show every cell, each where its link says.
             let bindings = made["bindings"].as_array().unwrap();
             assert_eq!(bindings.len(), 32 * 7 * 4);
@@ -144,12 +147,30 @@ fn a_data_report_has_as_many_rows_on_a_page_as_its_design_has_room_for() {
 }
 
 #[test]
+fn the_foot_of_a_data_report_has_the_name_of_the_file_as_far_as_every_design_has_room() {
+    for (name, foot) in [
+        ("customer-satisfaction-survey-2026-spring.csv".to_owned(), "customer-satisfaction-survey-2026-spring.csv / CSV".to_owned()),
+        (format!("{}.csv", "W".repeat(90)), format!("{}\u{2026}{}.csv / CSV", "W".repeat(44), "W".repeat(11))),
+        (format!("{}.csv", "\u{9867}".repeat(90)), format!("{}\u{2026}{}.csv / CSV", "\u{9867}".repeat(44), "\u{9867}".repeat(11))),
+    ] {
+        let source = ingest("csv", &name, b"Quarter,Revenue,Cost\nQ1,120,90\nQ2,132,94\n").unwrap();
+        for preset in ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"] {
+            let mapping = json!({"title":"Figures","period":"2026","table_index":0,"category_column":0,"value_columns":[1,2],"row_start":0,"row_count":2,"chart_kind":"column"});
+            let output = execute_request(json!({"op":"data_report","source":source,"mapping":mapping,"options":{"design_preset":preset}})).unwrap_or_else(|error| panic!("{preset} {name}: {error}"));
+            let slide = &output["compiled"]["deck"]["slides"][3];
+            let footer = slide["elements"].as_array().unwrap().iter().find(|element| element["id"].as_str().unwrap().ends_with("-footer")).unwrap();
+            assert!(footer["text"].as_str().unwrap().ends_with(&foot), "{preset} {footer}");
+        }
+    }
+}
+
+#[test]
 fn a_data_report_that_is_refused_names_rows_and_columns_of_the_file() {
     let refused = |source: &Value, mapping: &Value| execute_request(json!({"op":"data_report","source":source,"mapping":mapping,"options":{"design_preset":"trust"}})).unwrap_err().to_string();
     // Numbers that are written with this many digits.
     let source = ingest("csv", "wide.csv", format!("Desk,Cases of the desks in a whole year,Days\nTokyo,1,2\nOsaka,{0}3,x\nKyoto,{0}3,x\n", "0".repeat(250)).as_bytes()).unwrap();
     let mut chosen = json!({"title":"Cases","period":"2026","table_index":0,"category_column":0,"value_columns":[1],"row_start":0,"row_count":2,"chart_kind":"column"});
-    for options in [json!({}), json!({"design_preset":"trust"})] {
+    for options in [json!({}), json!({"design_preset":"luxury"})] {
         let error = execute_request(json!({"op":"data_report","source":source,"mapping":chosen,"options":options})).unwrap_err().to_string();
         assert_eq!(error, "Resource limit exceeded: record:3/column:2 (row 2 of column \"Cases of the desks in a whole year\"): text exceeds 200 characters");
     }

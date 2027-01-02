@@ -7,7 +7,7 @@ use crate::{
     fields::has_fields,
     model::{element_list, Deck, Element, Issue, Slide},
     parts::state::PartInstance,
-    report::{designed, designed_name, is_fixed, Arrangement, CompiledReport, ReportInput},
+    report::{designed_name, Arrangement, CompiledReport, ReportInput},
     report_merge::Merged,
     report_names::words,
     report_reviews::{drawn, entitled, made, shown, slide_of, start},
@@ -53,33 +53,10 @@ pub struct Edit {
 /// How many edits an answer lists. The issue counts all of them.
 pub(crate) const MOST: usize = 50;
 
-/// Sets the number that a slide shows: as a field, and in the text that the fixed layouts have for it.
-fn number(slide: &mut Slide, number: usize) {
-    crate::fields::number_slide(&mut slide.elements, number);
-    if let Some(page) = page(slide) { count(page, number); }
-}
-
-/// The number in the fixed layouts, which is an ordinary text. Somebody may have written something else there.
-fn page(slide: &mut Slide) -> Option<&mut Element> {
-    let counted = |text: &str| (2..=3).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit());
-    slide.elements.iter_mut().find(|element| matches!(element, Element::Text { id, text, .. } if id == "page" && counted(text.trim())))
-}
-
-fn count(page: &mut Element, number: usize) {
-    let Element::Text { text, format, .. } = page else { return; };
-    *text = format!("{number:02}");
-    // A text of a file has its look in its first run.
-    format.paragraphs.truncate(1);
-    for paragraph in &mut format.paragraphs {
-        paragraph.runs.truncate(1);
-        for run in &mut paragraph.runs { run.text.clone_from(text); }
-    }
-}
-
 /// A slide without what depends on its place, and without its notes, which are a matter of their own.
 pub(crate) fn placeless(slide: &Slide) -> Slide {
     let mut slide = Slide { notes: String::new(), notes_paragraphs: Vec::new(), ..slide.clone() };
-    number(&mut slide, 0);
+    crate::fields::number_slide(&mut slide.elements, 0);
     slide
 }
 
@@ -91,16 +68,62 @@ fn drawing(compiled: &CompiledReport, id: &str) -> Option<Value> {
 
 fn said(text: &str) -> String { text.split_whitespace().collect() }
 
+/// How many operations a refusal proposes.
+const PROPOSED: usize = 5;
+
+/// What becomes of the slides of a report that was made without a design, for which none is named: they stay, and the report says the same as `before`. Another one is refused, for its slides
+/// could only be made anew in a design.
+pub(crate) fn as_it_is(document: &Document, before: &ReportInput, mut report: ReportInput, remove: &[String], setup: &Setup) -> Result<(SlideChanges, Vec<String>)> {
+    let adopted = crate::ids::recognize(before, &mut report, remove)?;
+    let value = |report: &ReportInput| -> Result<Value> { Ok(serde_json::to_value(crate::report_pictures::by_name(report)?)?) };
+    if setup.says_nothing() && remove.is_empty() && value(before)? == value(&report)? {
+        let (kept, own) = document.deck.slides.iter().map(|slide| slide.id.clone()).partition(|id| before.sections.iter().any(|section| section.id == *id));
+        return Ok((SlideChanges { kept, own, ..Default::default() }, adopted));
+    }
+    let proposed = rewordings(document, before, &report);
+    let words = if proposed.is_empty() { String::new() } else {
+        let more = if proposed.len() > PROPOSED { format!(", and {} more texts in the same way", proposed.len() - PROPOSED) } else { String::new() };
+        format!(" The changed words that stand there as one text: apply_operations with operations {}{more}. Other changes of the report are not among them.", json!(proposed[..proposed.len().min(PROPOSED)]))
+    };
+    Err(crate::Error::Unsupported(format!("REPORT_WITHOUT_DESIGN: nothing was changed, and the slides keep their look. This report was made without a design, and its slides can be made anew only in one. \
+        Edit the slide itself: set_rich_text, update_chart and update_notes in apply_operations change a text, a chart and the notes, edit_table the cells of a table, and edit_slides adds, moves and removes slides.{words} \
+        To make the whole report anew in a design, name design_preset, for example {}. Its slides get the words of the report, so put into the report first what was corrected on them; what was drawn on them stays, and one undo brings all back", crate::setup::DEFAULT)))
+}
+
+/// The operations of a batch that give the slides the words of a changed report, where a title, the body or a line of it, a label or a value stands there as one text.
+fn rewordings(document: &Document, before: &ReportInput, after: &ReportInput) -> Vec<Value> {
+    let mut operations: Vec<Value> = Vec::new();
+    for (was, now) in before.sections.iter().filter_map(|was| Some((was, after.sections.iter().find(|now| now.id == was.id)?))) {
+        let Some(slide) = document.deck.slides.iter().find(|slide| slide.id == was.id) else { continue; };
+        let texts = element_list(&slide.elements);
+        let mut pairs = vec![(was.title.clone(), now.title.clone()), (was.body.join("\n\n"), now.body.join("\n\n")), (was.body.join("\n"), now.body.join("\n"))];
+        if was.body.len() == now.body.len() { pairs.extend(was.body.iter().cloned().zip(now.body.iter().cloned())); }
+        for (was, now) in was.metrics.iter().filter_map(|was| Some((was, now.metrics.iter().find(|now| now.id == was.id)?))) {
+            pairs.extend([(was.label.clone(), now.label.clone()), (was.value.clone(), now.value.clone())]);
+        }
+        for (was, now) in pairs.into_iter().filter(|(was, now)| was != now && !was.trim().is_empty() && !now.trim().is_empty()) {
+            let mut those = texts.iter().filter(|element| matches!(element, Element::Text { text, .. } | Element::Shape { text, .. } if said(text) == said(&was)));
+            let (Some(element), None) = (those.next(), those.next()) else { continue; };
+            let id = element.bounds().0;
+            if operations.iter().any(|known| known["slide_id"] == slide.id && known["id"] == id) { continue; }
+            let paragraphs = match crate::rich_text::replace_text_content((*element).clone(), now.clone()) {
+                Ok(Element::Text { format, .. } | Element::Shape { format, .. }) if !format.paragraphs.is_empty() => json!(format.paragraphs),
+                _ => now.split('\n').map(|line| json!({"runs": [{"text": line}]})).collect(),
+            };
+            operations.push(json!({"op": "set_rich_text", "slide_id": slide.id, "id": id, "paragraphs": paragraphs}));
+        }
+    }
+    operations
+}
+
 /// The slides of the report `before`, which `was` has as this program makes them, and what becomes of them with the report `after`, from which it has made `compiled`. Both reports name their
 /// pictures, and `whole` is the second one with the pictures themselves. If the deck gets something of a `setup` that is new to it, all slides are made anew.
 pub(crate) fn former<'a>(document: &'a Document, [before, after]: [&ReportInput; 2], whole: &ReportInput, was: Option<&CompiledReport>, compiled: &CompiledReport, setup: &Setup) -> Result<Vec<Former<'a>>> {
     let was_drawn = was.filter(|_| setup.says_nothing());
     // The arrangement of the changed report says nothing about its sections, so both reports are compared in one. One text without room in the changed layouts of the design gives all slides the
-    // plain arrangement. A slide at the fixed places is compared there, though a deck that has got a design, or a section that needs one, has the slides that are made anew in that by now.
+    // plain arrangement.
     let cramped = was_drawn.is_some_and(|was| was.cramped != compiled.cramped);
-    let arrangement = if cramped { Arrangement::Plain } else { Arrangement::Designed };
-    let plain = if cramped { made(document, arrangement) } else { None };
-    let again = was_drawn.filter(|was| cramped || !was.deck.slides.iter().chain(&compiled.deck.slides).all(designed)).and_then(|_| drawn(document, whole, arrangement));
+    let (plain, again) = if cramped { (made(document, Arrangement::Plain), drawn(document, whole, Arrangement::Plain)) } else { (None, None) };
     let pair = plain.as_ref().or(was_drawn).map(|was| (was, again.as_ref().unwrap_or(compiled)));
     before.sections.iter().map(|section| -> Result<Former<'a>> {
         let at = document.deck.slides.iter().position(|slide| slide.id == section.id).ok_or_else(|| crate::Error::Invalid(format!("the section {} has no slide", section.id)))?;
@@ -203,7 +226,7 @@ fn replaced(own: &Slide, was: &Slide, now: &Slide) -> Vec<(String, &'static str,
             None if speaks(element) => (!says(&was, element) && !there()).then(|| ("added", begins(element, None))),
             None => {
                 let inside = match element { Element::Group { children, .. } => element_list(children), _ => Vec::new() };
-                let own = designed_name(&own.id, id).is_none() && !is_fixed(id) && find(&now, id).is_none() && inside.iter().all(|child| find(&was, child.bounds().0).is_none());
+                let own = designed_name(&own.id, id).is_none() && find(&now, id).is_none() && inside.iter().all(|child| find(&was, child.bounds().0).is_none());
                 if own { below = inside.len(); }
                 own.then(|| ("added", begins(element, None)))
             }
@@ -230,9 +253,40 @@ pub(crate) fn overwritten(former: &[Former<'_>], made: Option<&CompiledReport>, 
     found
 }
 
+/// The words on a slide that its section, drawn by nobody any more, did not give it, and that the slide `now` in its place does not have: somebody has corrected them by hand. A layout can have joined
+/// several texts of the report, so nothing but signs may be left of a line without them. The points of a chart are not looked at.
+fn unheard(before: &ReportInput, own: &Slide, now: &Slide) -> Vec<String> {
+    fn collect(value: &Value, found: &mut Vec<String>) {
+        match value {
+            Value::String(text) => found.extend(text.lines().map(said)),
+            Value::Number(number) => found.push(number.to_string()),
+            Value::Array(list) => list.iter().for_each(|value| collect(value, found)),
+            Value::Object(map) => map.values().for_each(|value| collect(value, found)),
+            _ => {}
+        }
+    }
+    let mut known = Vec::new();
+    collect(&json!(before), &mut known);
+    known.retain(|text| !text.is_empty());
+    known.sort_by_key(|text| std::cmp::Reverse(text.len()));
+    let of_report = |text: &str| text.lines().map(said).all(|line| {
+        known.contains(&line) || !known.iter().filter(|text| text.chars().count() > 1).fold(line, |line, text| line.replace(text.as_str(), " ")).contains(char::is_alphanumeric)
+    });
+    let now = element_list(&now.elements);
+    let counted = |text: &str| text.trim().len() < 3 && text.trim().bytes().all(|byte| byte.is_ascii_digit());
+    element_list(&own.elements).into_iter().filter(|element| !counts(&own.id, element)).filter_map(|element| match element {
+        Element::Text { text, .. } | Element::Shape { text, .. } => (!counted(text) && !of_report(text) && !says(&now, element)).then(|| start(text)),
+        Element::Table { rows, .. } => {
+            let cells: Vec<&String> = now.iter().filter_map(|element| match element { Element::Table { rows, .. } => Some(rows), _ => None }).flatten().flatten().collect();
+            rows.iter().flatten().find(|cell| !of_report(cell) && !cells.contains(cell)).map(|cell| start(cell))
+        }
+        _ => None,
+    }).collect()
+}
+
 /// Says which edits are gone, which stay although the report says something else, what lies over something new by now, and on which slides nobody can tell because the report does not say any more
 /// what they had.
-pub(crate) fn warn(before: &ReportInput, former: &[Former<'_>], made: Option<&CompiledReport>, overwritten: &[Edit], merged: &Merged, issues: &mut Vec<Issue>) {
+pub(crate) fn warn(before: &ReportInput, former: &[Former<'_>], made: Option<&CompiledReport>, compiled: &CompiledReport, overwritten: &[Edit], merged: &Merged, issues: &mut Vec<Issue>) {
     let mut say = |severity: &str, code: &str, message: String| issues.push(Issue { severity: severity.into(), code: code.into(), message });
     let slides = || before.sections.iter().zip(former).filter(|(_, former)| former.next.is_some());
     // The slides with the first ones of what is said about each.
@@ -246,6 +300,8 @@ pub(crate) fn warn(before: &ReportInput, former: &[Former<'_>], made: Option<&Co
         (!told.is_empty()).then(|| format!("{}{more}", told[..told.len().min(5)].join(", ")))
     };
     let of = |edits: &[Edit]| listed(&|slide| edits.iter().filter(|edit| edit.slide_id == slide).map(|edit| format!("{} \"{}\"", edit.what, edit.was)).collect());
+    let unheard = listed(&|slide| former.iter().filter(|former| former.slide.id == slide && slide_of(made, slide).is_none())
+        .filter_map(|former| Some(unheard(before, former.slide, &compiled.deck.slides[former.next?]))).flatten().map(|words| format!("\"{words}\"")).collect());
     if let Some(told) = of(overwritten) { say("warning", "SLIDE_EDITS_REPLACED", format!("what somebody had changed on these slides is replaced by the changed report: {told}. Undo brings it back")); }
     if let Some(told) = of(&merged.kept) {
         say("info", "SLIDE_EDITS_KEPT", format!("what somebody has changed on these slides stays, for the report says the same there as before, so these slides differ from the report: {told}. Put it into the report as well, or take it back on the slide"));
@@ -256,7 +312,10 @@ pub(crate) fn warn(before: &ReportInput, former: &[Former<'_>], made: Option<&Co
     let unknown: Vec<(usize, &str)> = slides().filter(|(section, _)| slide_of(made, &section.id).is_none()).map(|(section, former)| (former.at, section.title.as_str())).collect();
     if !unknown.is_empty() {
         let named = unknown.iter().enumerate().map(|(count, (at, title))| entitled(*at, title, count)).collect::<Vec<_>>().join(", ");
-        say("warning", "SLIDE_EDITS_UNKNOWN", format!("the report as it was cannot be drawn any more for these slides, so they were made anew, and nobody can tell what somebody had changed on them: {named}. Undo brings them back"));
+        say("warning", "SLIDE_EDITS_UNKNOWN", format!("the report as it was cannot be drawn any more for these slides, so they were made anew with the words of the report, without what somebody had changed on them: {named}. {} What was drawn there stays. Undo brings them back", match &unheard {
+            Some(told) => format!("These words stood there by hand and are gone; put them into the report to have them again: {told}."),
+            None => "No words by hand were found there; charts and the look were not compared.".into(),
+        }));
     }
 }
 
@@ -318,15 +377,13 @@ pub(crate) fn assemble(document: &Document, compiled: &CompiledReport, former: &
         if let Some(former) = former.filter(|former| former.stays) {
             let mut slide = former.slide.clone();
             if !former.noted && slide.notes != made.notes { slide.notes.clone_from(&made.notes); slide.notes_paragraphs.clear(); }
-            // The fields follow the place of their slide by themselves.
-            if former.at != place { if let Some(page) = page(&mut slide) { count(page, place + 1); } }
             slides.push(slide);
             continue;
         }
         let mut slide = made.clone();
-        number(&mut slide, place + 1);
+        crate::fields::number_slide(&mut slide.elements, place + 1);
         if let Some(former) = former.filter(|former| former.slide.notes == slide.notes) { slide.notes_paragraphs.clone_from(&former.slide.notes_paragraphs); }
-        // In a file every slide has a layout, also one with fixed places.
+        // In a file every slide has a layout.
         if document.origin.is_some() && slide.layout_id.is_none() {
             let open = || own.design.as_ref().and_then(|design| design.open_layout()).map(|layout| layout.id.clone());
             slide.layout_id = former.and_then(|former| former.slide.layout_id.clone()).or_else(open);

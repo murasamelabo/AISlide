@@ -11,6 +11,7 @@ const REFERENCE_BOTTOM_GAP: f64 = 112.0;
 pub(crate) const MESSAGE_BAND: f64 = 72.0;
 /// Height of the lead slot under the title: one 24px line with room to breathe.
 pub(crate) const LEAD_BAND: f64 = 56.0;
+const NOTE_BAND: f64 = 24.0;
 const BODY_SIZE: f64 = 18.0;
 const WIDE_ASPECT: f64 = 1.5;
 
@@ -49,6 +50,9 @@ pub struct ResolveOptions {
     pub body_size: Option<f64>,
     pub part: Option<String>,
     pub part_title: bool,
+    /// Adds a `note` slot as the last thing of the body, for a source or a caveat in small print.
+    #[serde(skip)]
+    pub note: bool,
     /// Keeps a column of names as wide as on the usual page, for content beside it that needs the room.
     #[serde(skip)]
     pub narrow_names: bool,
@@ -540,14 +544,15 @@ fn capacity(kind: Kind, frame: [f64; 4], wide: bool, body_size: f64) -> Value {
 }
 
 /// The pattern with the bands that were asked for above and below it.
-fn framed(pattern: &Pattern, message_band: bool, lead: bool) -> Node {
-    let banded = if message_band { col(Gap::Peer, vec![w(1.0, pattern.root.clone()), fx(MESSAGE_BAND, slot("message", Kind::Band))]) } else { pattern.root.clone() };
-    if lead { col(Gap::Peer, vec![fx(LEAD_BAND, slot("lead-message", Kind::Band)), w(1.0, banded)]) } else { banded }
+fn framed(pattern: &Pattern, options: &ResolveOptions) -> Node {
+    let banded = if options.message_band { col(Gap::Peer, vec![w(1.0, pattern.root.clone()), fx(MESSAGE_BAND, slot("message", Kind::Band))]) } else { pattern.root.clone() };
+    let led = if options.lead { col(Gap::Peer, vec![fx(LEAD_BAND, slot("lead-message", Kind::Band)), w(1.0, banded)]) } else { banded };
+    if options.note { col(Gap::Tight, vec![w(1.0, led), fx(NOTE_BAND, slot("note", Kind::Band))]) } else { led }
 }
 
-fn arrange(pattern: &Pattern, body: [f64; 4], context: &Context, message_band: bool, lead: bool) -> Result<Vec<Placed>> {
+fn arrange(pattern: &Pattern, body: [f64; 4], context: &Context, options: &ResolveOptions) -> Result<Vec<Placed>> {
     let mut placed = Vec::new();
-    place(&framed(pattern, message_band, lead), body, context, "", &mut placed)?;
+    place(&framed(pattern, options), body, context, "", &mut placed)?;
     Ok(placed)
 }
 
@@ -562,7 +567,7 @@ pub fn catalog() -> Result<Value> {
     let entries = patterns().iter().map(|pattern| {
         let count = pattern.count.map_or(0, |[_, _, default]| default);
         let (body, gaps) = default_body(canvas, None, pattern.full_page, false)?;
-        let placed = arrange(pattern, body, &Context::new(canvas, gaps, count), false, false)?;
+        let placed = arrange(pattern, body, &Context::new(canvas, gaps, count), &ResolveOptions::default())?;
         let mut entry = summary(pattern);
         entry["slots"] = placed.iter().map(|slot| marked(json!({"id": slot.id, "kind": slot.kind.name()}), slot)).collect();
         Ok(entry)
@@ -625,7 +630,7 @@ fn prepare(pattern_id: &str, canvas: Canvas, design: Option<&crate::design::Desi
     let gaps = gaps.unwrap_or(standard);
     let mut context = Context::new(canvas, gaps, count);
     if options.narrow_names { context.text = 1.0; }
-    let mut placed = arrange(&pattern, body, &context, options.message_band, options.lead)?;
+    let mut placed = arrange(&pattern, body, &context, options)?;
     if options.mirror {
         for slot in &mut placed { slot.frame[0] = body[0] * 2.0 + body[2] - slot.frame[0] - slot.frame[2]; }
     }
@@ -695,7 +700,7 @@ pub fn rank(part: &str, canvas: Option<Canvas>, part_title: bool) -> Result<Valu
     let mut ranked = Vec::new();
     for pattern in patterns().iter().filter(|pattern| !pattern.full_page) {
         let count = pattern.count.map_or(0, |[_, _, default]| default);
-        let Ok(placed) = arrange(pattern, body, &Context::new(canvas, gaps, count), false, false) else { continue };
+        let Ok(placed) = arrange(pattern, body, &Context::new(canvas, gaps, count), &ResolveOptions::default()) else { continue };
         let best = placed.iter().filter(|slot| slot.kind.accepts().contains(&"part") && slot.frame[2] >= slot.kind.min()[0] && slot.frame[3] >= slot.kind.min()[1])
             .map(|slot| (slot, crate::parts::aspect::fit_in(&profile, slot.frame[2], slot.frame[3])))
             .max_by(|(left_slot, left), (right_slot, right)| {

@@ -168,7 +168,11 @@ pub(crate) fn composing_page(deck: &Deck) -> Result<Option<(Deck, bool)>> {
     Ok(Some((usual, true)))
 }
 
-fn style(id: &str) -> Result<&'static Style> { STYLES.iter().find(|style| style.id == id).ok_or_else(|| Error::Invalid(format!("design preset {id} not found; get_design lists the preset IDs"))) }
+fn style(id: &str) -> Result<&'static Style> {
+    STYLES.iter().find(|style| style.id == id).ok_or_else(|| Error::Invalid(if id == crate::setup::PLAIN {
+        format!("design preset {id} is the empty page of create_presentation, and nothing else can have it: name a preset of get_design, or leave design_preset out of a new report, which then has {}", crate::setup::DEFAULT)
+    } else { format!("design preset {id} not found; get_design lists the preset IDs") }))
+}
 
 /// Sizes of the slides that open, divide and close a deck. The caption is the date line of a cover; footers use the caption size of the tokens.
 pub(crate) fn voice(id: &str, margin: f64, heading: f64, body: f64) -> Voice {
@@ -342,7 +346,7 @@ fn build(style: &Style, version: Version) -> Result<Preset> {
             regions.push(Region { layout_id: format!("preset-{target}"), name: if target == "visual-content" { "Visual / chart / part".into() } else { format!("Content {}", index + 1) }, x: horizontal, y: body_top, width: region_width, height: body_height });
         }
     }
-    Ok(Preset { id: style.id.into(), name: style.name.into(), default: crate::setup::DEFAULT == Some(style.id), rules: Rules { margin, gutter: style.gutter, heading_size: style.heading, body_size: style.body, regions }, design })
+    Ok(Preset { id: style.id.into(), name: style.name.into(), default: style.id == crate::setup::DEFAULT, rules: Rules { margin, gutter: style.gutter, heading_size: style.heading, body_size: style.body, regions }, design })
 }
 
 pub fn catalog() -> Result<Vec<Preset>> { STYLES.iter().map(|style| build(style, Version::Second)).collect() }

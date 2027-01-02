@@ -106,7 +106,7 @@ const theme = {
   fonts: { major: 'Yu Gothic', minor: 'Yu Gothic', east_asian: 'Yu Gothic', complex_script: 'Arial' },
 };
 const client = new AislideClient(requestCore);
-const session = await client.createPresentation('rich-interactive-showcase', 'AURORA / 触って読み解くスライド図鑑', { setup: { theme } });
+const session = await client.createPresentation('rich-interactive-showcase', 'AURORA / 触って読み解くスライド図鑑', { setup: { design_preset: 'none', theme } });
 await session.editSlides([{ op: 'rename', slide_id: 'slide-1', title: pages[0].title },
   ...pages.slice(1).map((page, index) => ({ op: 'insert', id: `slide-${index + 2}`, after: `slide-${index + 1}`, title: page.title }))]);
 const records = [];

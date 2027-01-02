@@ -49,10 +49,11 @@ test('preset generation sends the output language and title budgets and returns 
     assert.ok(generated.compiled.deck.design.masters.some((master) => master.id === 'preset-master'));
     assert.deepEqual(generated.compiled.deck.slides.map((slide) => slide.layout_id), ['preset-cover', 'preset-title-only', 'preset-title-only']);
     assert.equal(generated.provenance.verified, false);
-    const legacy = await requestCore({ op: 'generate', input: { prompt: 'Build a test report', slide_count: 3 } });
+    // Without a design the draft has the default one, and the model gets its limits.
+    const usual = await requestCore({ op: 'generate', input: { prompt: 'Build a test report', slide_count: 3 } });
     const plain = await fixture.nextRequest();
-    assert.equal('language' in plain.input || 'layout_budget' in plain.input, false, 'legacy requests are unchanged');
-    assert.equal(legacy.compiled.deck.design, undefined);
+    assert.deepEqual(['language' in plain.input, plain.input.layout_budget.design_preset, Object.keys(plain.input.layout_budget.section_title_max_characters)], [false, 'trust', ['en', 'ja']]);
+    assert.deepEqual(usual.compiled.deck, generated.compiled.deck);
     await assert.rejects(() => requestCore({ op: 'generate', input: { prompt: 'Build a test report', slide_count: 3, language: 'fr' } }));
     await assert.rejects(() => requestCore({ op: 'generate', input: { prompt: 'Build a test report', slide_count: 3, design_preset: 'unknown' } }), /design preset unknown not found/);
     assert.equal(fixture.receivedCount(), 2, 'invalid options fail before network access');

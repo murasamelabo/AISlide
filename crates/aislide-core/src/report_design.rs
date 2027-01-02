@@ -8,23 +8,25 @@ use crate::{
     design::{SlideLayout, Theme},
     design_tokens::DesignTokens,
     graphs::GraphLayoutInput,
-    model::{ChartOptions, Deck, Element, Issue, Slide, validate_deck, validate_rows},
+    model::{element_list, ChartOptions, Deck, Element, Issue, Slide, validate_deck, validate_rows},
     parts::{state::{NativeRegenerationGuard, PartInstance}, AgendaItem, EditorialStep, IconRow, MilestoneEvent, PartData, PartSpec},
     preset_stages::Kind,
-    report::{foot_line, slide, unused, CompiledReport, Layout, ReportGraph, ReportImage, ReportInput, ReportItem, Section},
+    report::{designed_name, foot_line, is_aside, slide, unused, CompiledReport, Layout, ReportGraph, ReportImage, ReportInput, ReportItem, Section},
     report_names::{rename, BODY},
     rich_text::{RichParagraph, Spacing},
     Error, Result,
 };
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Slots = BTreeMap<String, CompositionBlock>;
 
 /// Text of a diagram that is smaller than this many pixels is a reason to set the section in another way, if there is one.
 const READABLE: f64 = 14.0;
-/// The most a sentence below or beside a diagram may say, in full-width characters, to stand in the message band.
+/// The most that a sentence says, in full-width characters. Below or beside a diagram it stands in the message band.
 const SENTENCE: f64 = 60.0;
+/// The least size of the line between the title and the content.
+const LEAD: f64 = 24.0;
 
 /// One way to set a section.
 struct Candidate {
@@ -64,7 +66,7 @@ fn shows<'a>(pattern: &str, slot: &'a str) -> Option<(usize, &'a str)> {
 
 impl Candidate {
     fn new(id: &str, count: Option<usize>, entries: Vec<(String, CompositionBlock)>) -> Self {
-        Self { choice: PatternChoice { id: id.into(), count, mirror: false, message_band: false, lead: false }, slots: entries.into_iter().collect(), plain: false, items: Vec::new() }
+        Self { choice: PatternChoice { id: id.into(), count, mirror: false, message_band: false, lead: false, note: false }, slots: entries.into_iter().collect(), plain: false, items: Vec::new() }
     }
 
     /// With the body in the band below the content.
@@ -72,6 +74,27 @@ impl Candidate {
         if !body.is_empty() {
             self.choice.message_band = true;
             self.slots.insert("message".into(), CompositionBlock::Callout { text: body.join("\n") });
+        }
+        self
+    }
+
+    /// With a line between the title and the content.
+    fn led(mut self, line: CompositionBlock) -> Self {
+        self.choice.lead = true;
+        self.slots.insert("lead-message".into(), line);
+        self
+    }
+
+    /// With small print below everything else, or below the sentence that is alone on its slide.
+    fn noted(mut self, notes: &[String]) -> Self {
+        if notes.is_empty() { return self; }
+        let small = notes.join("\n");
+        if let Some(CompositionBlock::Statement { text }) = self.slots.get("statement") {
+            let sentence = CompositionBlock::Quote { text: text.clone(), attribution: small };
+            self.slots.insert("statement".into(), sentence);
+        } else {
+            self.choice.note = true;
+            self.slots.insert("note".into(), CompositionBlock::Label { text: small });
         }
         self
     }
@@ -105,7 +128,8 @@ impl Candidate {
                 (true, _) if ["label", "detail"].contains(&role) => format!("items[{at}].{role}"),
                 (true, _) => format!("items[{at}]"),
                 (false, true) => format!("metrics[{at}]"),
-                (false, false) => format!("body[{at}]"),
+                // The small print has no slot of its own there.
+                (false, false) => format!("body[{}]", line_ids(&section.body).iter().position(|id| *id == self.items[at]).unwrap_or(at)),
             };
         }
         let entitled = matches!(self.slots.get(slot), Some(CompositionBlock::Statement { text }) if *text == section.title);
@@ -273,6 +297,23 @@ fn rail(items: &[ReportItem]) -> Option<Candidate> {
     Some(Candidate::new("focus/full", None, vec![slot("primary", part("vertical-flow/rail", PartData::RailSteps { steps, accent: None, body_size: None }))]))
 }
 
+/// The strings of a body side by side or in rows, and one alone as text.
+fn columns(body: &[String]) -> Vec<Candidate> {
+    let (ids, body) = (line_ids(body), &on_lines(body));
+    let cards: Vec<CompositionBlock> = body.iter().map(|entry| card(entry)).collect();
+    let mut list = match body.len() {
+        1 => vec![Candidate::new("text/reading", None, vec![slot("body", reading(body))])],
+        2 => vec![
+            Candidate::new("split/1-1", None, vec![slot("left", cards[0].clone()), slot("right", cards[1].clone())]),
+            Candidate::new("text/two-column", None, numbered("column", &body.iter().map(|entry| reading(std::slice::from_ref(entry))).collect::<Vec<_>>())),
+        ],
+        3 => vec![Candidate::new("columns/3", None, numbered("column", &cards))],
+        _ => vec![Candidate::new("grid/2x2", None, grid(2, &cards)), Candidate::new("columns/4", None, numbered("column", &cards))],
+    };
+    if body.len() > 2 { list.extend(label_detail(body.iter().map(|entry| entry.split_once('\n')))); }
+    list.into_iter().map(|candidate| candidate.of(&ids)).collect()
+}
+
 /// Blocks in rows of `columns` cells.
 fn grid(columns: usize, blocks: &[CompositionBlock]) -> Vec<(String, CompositionBlock)> {
     blocks.iter().enumerate().map(|(index, block)| slot(format!("cell-{}-{}", index / columns + 1, index % columns + 1), block.clone())).collect()
@@ -284,6 +325,12 @@ fn numbered(prefix: &str, blocks: &[CompositionBlock]) -> Vec<(String, Compositi
 
 fn with(first: (String, CompositionBlock), rest: Vec<(String, CompositionBlock)>) -> Vec<(String, CompositionBlock)> { std::iter::once(first).chain(rest).collect() }
 
+/// The places at which a slide has its body. `called` gives the names of a report to those of the composer.
+fn places(slide: &Slide, called: impl Fn(&str) -> Option<String>) -> BTreeSet<String> {
+    let own = |element: &Element| { let own = designed_name(&slide.id, element.bounds().0)?; Some(called(own).unwrap_or_else(|| own.to_owned())) };
+    element_list(&slide.elements).into_iter().filter_map(own).filter(|own| BODY.contains(&own.as_str())).collect()
+}
+
 /// Width of a text in full-width characters.
 fn wide(text: &str) -> f64 { text.chars().map(|character| if character < '\u{2e80}' { 0.55 } else { 1.0 }).sum() }
 
@@ -294,6 +341,8 @@ struct Setting<'a> {
     tokens: &'a DesignTokens,
     theme: &'a Theme,
     layouts: &'a [SlideLayout],
+    /// The slides as they are, each of which is to have its body where it has it now.
+    seen: &'a [Slide],
 }
 
 impl Setting<'_> {
@@ -304,14 +353,38 @@ impl Setting<'_> {
         count <= 5.0 && items.iter().all(|item| wide(&item.detail) <= characters * 5.0)
     }
 
+    /// Whether a text stands on one line between the title and the content.
+    fn one_line(&self, text: &str) -> bool { !text.trim().contains('\n') && wide(text.trim()) * self.tokens.type_scale.body.max(LEAD) <= self.tokens.frames.body.width }
+
+    /// The ways to set a section, the best one first. Where its body speaks about the content, a source or a caveat stands below everything in small print, and only where no
+    /// way has room for that, it is said together with the rest. Where the body is the content, or nothing else is there and something is needed, all of it is content.
     fn candidates(&self, section: &Section, index: usize) -> Result<Vec<Candidate>> {
+        let needed = section.layout == Layout::Statement || section.layout == Layout::Metrics && section.metrics.len() == 1;
+        let speaks = match section.layout {
+            Layout::Metrics | Layout::Table | Layout::Chart | Layout::Timeline | Layout::Image | Layout::Diagram | Layout::Agenda | Layout::Statement => true,
+            Layout::Columns | Layout::Process => !section.items.is_empty(),
+            Layout::Cover | Layout::Section | Layout::Quote | Layout::Closing => false,
+        };
+        // Several strings with an asterisk in front are a list.
+        let starred = |entry: &&String| entry.trim_start().starts_with("* ");
+        let listed = section.body.iter().filter(starred).count() > 1;
+        let (notes, said): (Vec<String>, Vec<String>) = section.body.iter().cloned().partition(|entry| speaks && is_aside(entry) && !(listed && starred(&entry)));
+        let together = self.ways(section, index, &section.body)?;
+        if notes.is_empty() || needed && said.is_empty() { return Ok(together); }
+        // Small print that is alone stands below the content. Only an earlier version has put it elsewhere.
+        let together = together.into_iter().filter(|_| !said.is_empty() || !self.seen.is_empty());
+        Ok(self.ways(section, index, &said)?.into_iter().map(|candidate| candidate.noted(&notes)).chain(together).collect())
+    }
+
+    /// The ways to set a section with this body, which is all that its own says but for the small print.
+    fn ways(&self, section: &Section, index: usize, body: &[String]) -> Result<Vec<Candidate>> {
         let path = format!("report.sections[{index}]");
         // Steps that all have a heading are items. The slide numbers them, so "Step 1: measure" has none.
         let steps = match section.layout {
-            Layout::Process if section.items.is_empty() => named(&section.body).filter(|steps| !steps.iter().any(|step| step.label.ends_with(char::is_numeric))).unwrap_or_default(),
+            Layout::Process if section.items.is_empty() => named(body).filter(|steps| !steps.iter().any(|step| step.label.ends_with(char::is_numeric))).unwrap_or_default(),
             _ => Vec::new(),
         };
-        let (body, items) = if steps.is_empty() { (&section.body[..], &section.items[..]) } else { (&[][..], &steps[..]) };
+        let (body, items) = if steps.is_empty() { (body, &section.items[..]) } else { (&[][..], &steps[..]) };
         let spoken = !body.iter().all(|entry| entry.trim().is_empty());
         let cards: Vec<CompositionBlock> = items.iter().map(item_card).collect();
         let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
@@ -332,10 +405,10 @@ impl Setting<'_> {
             }
             Layout::Statement => {
                 if !spoken { return Err(Error::Invalid(format!("{path}.body: a statement requires text"))); }
-                vec![
-                    Candidate::new("focus/statement", None, vec![slot("statement", CompositionBlock::Statement { text: body.join("\n") })]),
-                    Candidate::new("text/reading", None, vec![slot("body", reading(body))]),
-                ]
+                let mut list = vec![Candidate::new("focus/statement", None, vec![slot("statement", CompositionBlock::Statement { text: body.join("\n") })])];
+                if named(body).is_some() { list.extend(columns(body)); }
+                list.push(Candidate::new("text/reading", None, vec![slot("body", reading(body))]));
+                list
             }
             Layout::Quote => {
                 let [text, source] = body else { return Err(Error::Invalid(format!("{path}.body: a quote has two strings, its words and who said them where; actual={}", body.len()))); };
@@ -372,39 +445,27 @@ impl Setting<'_> {
             }
             Layout::Columns => {
                 if body.is_empty() { return Err(Error::Invalid("columns layout requires body blocks".into())); }
-                let (ids, body) = (line_ids(body), &on_lines(body));
-                let cards: Vec<CompositionBlock> = body.iter().map(|entry| card(entry)).collect();
-                let mut list = match body.len() {
-                    1 => vec![Candidate::new("text/reading", None, vec![slot("body", reading(body))])],
-                    2 => vec![
-                        Candidate::new("split/1-1", None, vec![slot("left", cards[0].clone()), slot("right", cards[1].clone())]),
-                        Candidate::new("text/two-column", None, numbered("column", &body.iter().map(|entry| reading(std::slice::from_ref(entry))).collect::<Vec<_>>())),
-                    ],
-                    3 => vec![Candidate::new("columns/3", None, numbered("column", &cards))],
-                    _ => vec![Candidate::new("grid/2x2", None, grid(2, &cards)), Candidate::new("columns/4", None, numbered("column", &cards))],
-                };
-                if body.len() > 2 { list.extend(label_detail(body.iter().map(|entry| entry.split_once('\n')))); }
-                list.into_iter().map(|candidate| candidate.of(&ids)).collect()
+                columns(body)
             }
-            Layout::Metrics => self.metrics(section, &path)?,
+            Layout::Metrics => self.metrics(section, body, &path)?,
             Layout::Table => {
                 validate_rows(&section.rows)?;
                 let table = CompositionBlock::Table { rows: section.rows.clone(), highlight: section.highlight };
                 if body.is_empty() { vec![Candidate::new("focus/full", None, vec![slot("primary", table)])] }
                 else {
-                    let mut noted = Candidate::new("focus/full", None, vec![slot("primary", table.clone()), slot("lead-message", reading(body))]);
-                    noted.choice.lead = true;
+                    let led = Candidate::new("focus/full", None, vec![slot("primary", table.clone())]).led(reading(body));
                     vec![
                         Candidate::new("compare/table-full", None, vec![slot("table", table.clone()), slot("decision", CompositionBlock::Callout { text: body.join("\n") })]),
                         // More than a conclusion is read beside the table.
                         Candidate::new("split/2-1", None, vec![slot("primary", table), slot("support", reading(body))]),
                         // A table that needs the page has the words above it, in small text.
-                        noted,
+                        led,
                     ]
                 }
             }
             Layout::Chart => {
-                let primary = chart(section, self.theme)?;
+                let (primary, polar) = (chart(section, self.theme)?, section.chart.as_ref().is_some_and(|chart| chart.kind.is_polar()));
+                let high = polar || section.chart.as_ref().is_some_and(|chart| chart.kind.is_horizontal() && chart.categories.len() > 8);
                 let beside = |text: CompositionBlock| ["split/2-1", "split/3-2"].map(|id| Candidate::new(id, None, vec![slot("primary", primary.clone()), slot("support", text.clone())]));
                 let below = |cards: &[CompositionBlock]| Candidate::new("stack/2-1", Some(cards.len()), with(slot("primary", primary.clone()), numbered("insight", cards)));
                 match (items.len(), body.is_empty()) {
@@ -412,6 +473,9 @@ impl Setting<'_> {
                     (0, false) => {
                         let [narrow, broad] = beside(reading(body));
                         let mut list = vec![narrow];
+                        // One line above it leaves a chart the width of the page. A pie is as large as its frame is high, and there many bars have room for more of their names, so these have
+                        // their words beside them.
+                        if let [line] = body { if !high && self.one_line(line) { list.insert(0, Candidate::new("focus/full", None, vec![slot("primary", primary.clone())]).led(reading(body))); } }
                         if (2..=4).contains(&body.len()) { list.push(below(&on_lines(body).iter().map(|entry| card(entry)).collect::<Vec<_>>()).of(&line_ids(body))); }
                         list.push(broad);
                         list
@@ -420,12 +484,11 @@ impl Setting<'_> {
                         let row = (count > 1).then(|| below(&cards));
                         let column = (2..=3).contains(&count).then(|| Candidate::new("compound/main-stack", Some(count), with(slot("primary", primary.clone()), numbered("insight", &cards))));
                         let [narrow, broad] = beside(headed_text(items)).map(|candidate| Some(candidate.plain()));
-                        // A pie is as large as its frame is high. Many categories of another chart need the width of the page.
-                        let list = match &section.chart {
-                            Some(chart) if chart.kind.is_polar() && items.iter().all(|item| item.icon.is_none()) => [column, narrow, broad, row],
-                            Some(chart) if chart.categories.len() > 8 && !chart.kind.is_polar() => [row, column, narrow, broad],
-                            _ => [column, row, narrow, broad],
-                        };
+                        // Many categories of a chart that is no pie need the width of the page. Small print and a row of cards together would leave the chart too low.
+                        let (many, noted) = (!polar && section.chart.as_ref().is_some_and(|chart| chart.categories.len() > 8), body.len() < section.body.len());
+                        let list = if many { [row, column, narrow, broad] }
+                            else if (polar || noted) && items.iter().all(|item| item.icon.is_none()) { [column, narrow, broad, row] }
+                            else { [column, row, narrow, broad] };
                         list.into_iter().flatten().map(|candidate| candidate.of(&ids).banded(body)).collect()
                     }
                 }
@@ -450,7 +513,7 @@ impl Setting<'_> {
                 let line = part("flow/milestones", PartData::Milestones { events, spacing: Default::default() });
                 vec![Candidate::new("focus/full", None, vec![slot("primary", line)]).banded(body)]
             }
-            Layout::Image => match &section.image { Some(image) => pictured(section, image, &cards, &ids)?, None => Vec::new() },
+            Layout::Image => match &section.image { Some(image) => pictured(section, body, image, &cards, &ids)?, None => Vec::new() },
             Layout::Diagram => {
                 let block = match (&section.part, &section.graph) {
                     (Some(chosen), _) => {
@@ -480,8 +543,7 @@ impl Setting<'_> {
                 if !spoken { return Ok(vec![titled]); }
                 // The title stays the sentence of the slide, and the body leads from it to the next steps. A body that is too long for that
                 // takes the place of the sentence.
-                titled.choice.lead = true;
-                titled.slots.insert("lead-message".into(), CompositionBlock::Callout { text: body.join("\n") });
+                titled = titled.led(CompositionBlock::Callout { text: body.join("\n") });
                 vec![titled, said(body.join("\n"))]
             }
         })
@@ -495,9 +557,8 @@ impl Setting<'_> {
         Ok(titles.into_iter().map(|(id, label)| AgendaItem { label, detail: String::new(), meta: String::new(), id: id.clone() }).collect())
     }
 
-    fn metrics(&self, section: &Section, path: &str) -> Result<Vec<Candidate>> {
+    fn metrics(&self, section: &Section, body: &[String], path: &str) -> Result<Vec<Candidate>> {
         if section.metrics.is_empty() { return Err(Error::Invalid("metrics layout requires metrics".into())); }
-        let body = &section.body;
         let ids: Vec<String> = section.metrics.iter().map(|metric| metric.id.clone()).collect();
         let metrics: Vec<CompositionBlock> = section.metrics.iter().map(|metric| CompositionBlock::Metric { value: metric.value.clone(), label: metric.label.clone(), detail: metric.detail.trim().into(), icon: metric.icon.clone() }).collect();
         if section.chart.is_some() {
@@ -549,6 +610,7 @@ impl Setting<'_> {
         }
         // The first way whose text is large enough, or else the one that has the largest.
         let mut best: Option<Placed<'_>> = None;
+        let seen = self.seen.iter().find(|slide| slide.id == *id).map(|slide| places(slide, |_| None));
         // A table is set densely only where none of them has room for it as usual. After that its note stands above it, and there it gets all that a slide can give it, as it does
         // where it has none.
         let table = section.layout == Layout::Table;
@@ -562,7 +624,9 @@ impl Setting<'_> {
                 .and_then(|built| place(deck, parts, index, built, self.tokens.layout_id.clone(), self.tokens, self.theme, &mut NativeRegenerationGuard::unbound()));
             match placed {
                 Ok(()) => {
-                    let size = smallest(&deck.slides[index].elements, 1.0, false);
+                    let slide = &deck.slides[index];
+                    let elsewhere = seen.as_ref().is_some_and(|seen| *seen != places(slide, |own| candidate.called(own)));
+                    let size = if elsewhere { -1.0 } else { self.legible(&slide.elements) };
                     if best.as_ref().is_none_or(|best| size > best.size) { best = Some(Placed { slide: deck.slides[index].clone(), parts: parts[kept..].to_vec(), candidate, size }); }
                     if size >= READABLE { break; }
                 }
@@ -593,6 +657,14 @@ impl Setting<'_> {
         rename(&mut deck.slides[index], &|name| Some(format!("{id}-{}", best.candidate.called(name.strip_prefix(id.as_str())?.strip_prefix('-')?)?)));
         let icons = best.candidate.plain && section.items.iter().any(|item| item.icon.is_some());
         Ok(icons.then(|| Issue { severity: "warning".into(), code: "SECTION_ICONS_LEFT_OUT".into(), message: format!("report.sections[{index}].items: with icons the texts do not fit in the {} design, so the slide shows the items without them; shorten the details to keep the icons", self.preset) }).into_iter().collect())
+    }
+
+    /// The size of the text on a slide that is hardest to read. More than a sentence that is no larger than the title of other slides is no statement, so any other way is better.
+    fn legible(&self, elements: &[Element]) -> f64 {
+        let title = self.tokens.type_scale.title;
+        let lost = self.tokens.setting != crate::design_tokens::Setting::First && elements.iter().any(|element| matches!(element, Element::Text { id, text, .. } if id.ends_with("-statement")
+            && { let size = smallest(std::slice::from_ref(element), 1.0, true); size < title || size == title && wide(text) > SENTENCE }));
+        if lost { 0.0 } else { smallest(elements, 1.0, false) }
     }
 
     /// What the section says too much of for this way to set it, one message for each kind of place. `names` are the elements without room, and the error may be about something else.
@@ -772,11 +844,11 @@ fn chart(section: &Section, theme: &Theme) -> Result<CompositionBlock> {
 }
 
 /// A picture with what there is to say about it. Its form decides where the words stand.
-fn pictured(section: &Section, image: &ReportImage, cards: &[CompositionBlock], ids: &[String]) -> Result<Vec<Candidate>> {
+fn pictured(section: &Section, body: &[String], image: &ReportImage, cards: &[CompositionBlock], ids: &[String]) -> Result<Vec<Candidate>> {
     let info = crate::media::inspect_raster(&image.base64, &image.mime_type)?;
     let ratio = f64::from(info.width) / f64::from(info.height);
     let picture = CompositionBlock::Image { base64: image.base64.clone(), mime_type: image.mime_type.clone(), alt: image.alt.trim().into(), fit: ImageFit::Auto, caption: image.caption.trim().into() };
-    let (body, items) = (&section.body, &section.items);
+    let items = &section.items;
     let beside = |id: &str, text: &CompositionBlock| {
         let [first, second] = if id == "split/1-1" { ["left", "right"] } else { ["primary", "support"] };
         Candidate::new(id, None, vec![slot(first, picture.clone()), slot(second, text.clone())])
@@ -816,22 +888,23 @@ fn connected(graph: &ReportGraph) -> GraphLayoutInput {
     }
 }
 
-/// Compiles onto the pages of a deck without slides that has a design, for example that of a preset with the colors of a company. `plain` as in `report::Arrangement`.
-pub(crate) fn compile_in(report: &ReportInput, deck: Deck, plain: bool) -> Result<CompiledReport> {
+/// Compiles onto the pages of a deck without slides that has a design, for example that of a preset with the colors of a company. `plain` as in `report::Arrangement`, and
+/// `seen` has the slides that are to keep their body where it is.
+pub(crate) fn compile_in(report: &ReportInput, deck: Deck, plain: bool, seen: &[Slide]) -> Result<CompiledReport> {
     crate::report::validate_header(report)?;
     let tokens = crate::design_tokens::resolve(&deck)?;
-    let Some(fallback) = tokens.fallback(&deck) else { return arrange(report, deck, &tokens, None).map_err(together); };
-    if plain { return arrange(report, deck, &fallback, None).map_err(together); }
+    let Some(fallback) = tokens.fallback(&deck) else { return arrange(report, deck, &tokens, None, seen).map_err(together); };
+    if plain { return arrange(report, deck, &fallback, None, seen).map_err(together); }
     // A report that is wrong is wrong there too, and only that has to be changed.
-    arrange(report, deck.clone(), &tokens, None).or_else(|errors| arrange(report, deck, &fallback, Some(&errors.iter().map(reason).collect::<Vec<_>>().join("; ")))).map_err(together)
+    arrange(report, deck.clone(), &tokens, None, seen).or_else(|errors| arrange(report, deck, &fallback, Some(&errors.iter().map(reason).collect::<Vec<_>>().join("; ")), seen)).map_err(together)
 }
 
 /// Sets every section of the report with these tokens, or says everything that keeps it from that. `reason` says why the arrangement of the design could not be had.
-fn arrange(report: &ReportInput, mut deck: Deck, tokens: &DesignTokens, reason: Option<&str>) -> std::result::Result<CompiledReport, Vec<Error>> {
+fn arrange(report: &ReportInput, mut deck: Deck, tokens: &DesignTokens, reason: Option<&str>, seen: &[Slide]) -> std::result::Result<CompiledReport, Vec<Error>> {
     deck.title = report.title.clone();
     let design = deck.design.clone().ok_or_else(|| vec![Error::Invalid("the presentation has no design".into())])?;
     let theme = crate::design::layout_theme(&design, tokens.layout_id.as_deref());
-    let setting = Setting { report, preset: tokens.source.strip_prefix("preset:").unwrap_or("present"), tokens, theme, layouts: &design.layouts };
+    let setting = Setting { report, preset: tokens.source.strip_prefix("preset:").unwrap_or("present"), tokens, theme, layouts: &design.layouts, seen };
     let (mut parts, mut issues) = (Vec::new(), vec![crate::report::font_parity_issue()]);
     if tokens.setting == crate::design_tokens::Setting::Foreign {
         let message = match reason {
@@ -903,6 +976,9 @@ mod tests {
             ("compare/table-full", bare(Layout::Table), &[], "table", "rows"), ("focus/full", bare(Layout::Table), &[], "lead-message", "body"), ("split/2-1", listed(Layout::Chart), &[], "support", "items"),
             ("split/2-1", bare(Layout::Image), &[], "primary-caption", "image.caption"), ("focus/full", bare(Layout::Diagram), &[], "primary-n-one-text", "graph"), ("focus/full", listed(Layout::Timeline), &[], "primary.a.text", "items"),
         ] { assert_eq!(Candidate::new(pattern, None, Vec::new()).of(ids).field(&section, own), expected, "{pattern} {own}"); }
+        // The small print of a body is not among its cards, but it counts.
+        let body = ["Note: one", "Two", "Three"].map(String::from).to_vec();
+        assert_eq!(Candidate::new("stack/2-1", None, Vec::new()).of(&line_ids(&body[1..])).field(&Section { body, ..bare(Layout::Chart) }, "insight-1"), "body[1]");
         // The message of a closing slide is its title, or the body in its place.
         let closing = |text: &str| Candidate::new("structure/closing", None, vec![slot("message", CompositionBlock::Statement { text: text.into() })]).field(&listed(Layout::Closing), "message");
         assert_eq!([closing("The end"), closing("What we decided")], ["title", "body"]);

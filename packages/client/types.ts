@@ -185,7 +185,7 @@ export type MasterSourceInspection = { kind: MasterSourceInput['kind']; source_s
 export type MasterImportInput = MasterSourceInput & { source_sha256: string; mode: 'masters' | 'slides'; ids: string[]; prefix: string; name: string }
 export type MasterImportPreview = { base_revision: number; base_hash: string; source_sha256: string; candidate_hash: string; design: Design; master_ids: string[]; layout_ids: string[]; preview_slides: Slide[]; warnings: string[]; office_visual_parity: false }
 export type DesignRegion = { layout_id: string; name: string; x: number; y: number; width: number; height: number }
-export type DesignPreset = { id: string; name: string; /** On the one that a new presentation gets for which none is named, if there is one. */ default?: true; design: Design; rules: { margin: number; gutter: number; heading_size: number; body_size: number; regions: DesignRegion[] } }
+export type DesignPreset = { id: string; name: string; /** On the one that a new presentation gets for which none is named. */ default?: true; design: Design; rules: { margin: number; gutter: number; heading_size: number; body_size: number; regions: DesignRegion[] } }
 export type ObjectKind = 'text' | 'shape' | 'table' | 'chart' | 'line' | 'arrow'
 export type ObjectCatalog = { shapes: { id: string; name: string; adjustments?: Partial<Record<ShapeAdjustment['name'], number>> }[]; charts: ChartKind[]; chart_capabilities: ChartCapability[]; table: { max_rows: number; max_columns: number } }
 export type TableDimensions = { unit: 'relative' | 'absolute'; values: number[] }
@@ -287,16 +287,13 @@ export type ReportImage = {
   /** The point that stays in view where the picture is cut to its frame, as parts of its width and height. */
   focus?: [number, number] | null
 }
-/** The layouts that a report has without a design preset. */
-export type FixedLayout = 'cover' | 'metrics' | 'table' | 'columns' | 'statement' | 'chart' | 'process'
-/**
- * One slide of a report; `layout` says which of the other fields it shows. The layouts beyond `FixedLayout`, `items`, `highlight`, `part`, `graph`,
- * `image` and the detail and icon of a metric need a design preset.
- */
+/** The layouts that an outline for a model can have. */
+export type OutlineLayout = 'cover' | 'metrics' | 'table' | 'columns' | 'statement' | 'chart' | 'process'
+/** One slide of a report; `layout` says which of the other fields it shows. */
 export type Section = {
   /** `s<n>`, or a name of its own, by which a changed report has the section again; without one it is new. */
   id?: string
-  title: string; layout: FixedLayout | 'section' | 'agenda' | 'quote' | 'timeline' | 'image' | 'diagram' | 'closing'
+  title: string; layout: OutlineLayout | 'section' | 'agenda' | 'quote' | 'timeline' | 'image' | 'diagram' | 'closing'
   body?: string[]; metrics?: ReportMetric[]; rows?: string[][]; chart?: ChartData
   /** Cards, steps, dated events, chapters, findings or next steps; `body` is then the message below them. */
   items?: ReportItem[]
@@ -315,7 +312,7 @@ export type Issue = { code: string; severity: string; message: string }
 export type Compiled = { deck: Deck; issues: Issue[]; /** The definitions of the diagrams, for `createDocument`. */ parts?: PartInstance[]; /** What `compile` answers with: the report with the IDs of its sections, items, metrics and entries of parts, for `createDocument`. */ report?: Report }
 export type Exported = { base64: string; filename: string; /** What there is to say about the file, such as `REPORT_IN_FILE`: it has the report that its slides were made from. */ warnings?: string[] }
 export type ProviderStatus = { configured: boolean; endpoint: string | null; model: string | null; remote: boolean; timeout_seconds: number; message: string }
-export type GenerationInput = Setup & { prompt: string; source_text?: string; slide_count: number; allow_remote?: boolean; max_repairs?: 0 | 1; outline?: { title: string; layout: FixedLayout }[]; /** Without it the text is in the language of the brief. */ language?: 'ja' | 'en' }
+export type GenerationInput = Setup & { prompt: string; source_text?: string; slide_count: number; allow_remote?: boolean; max_repairs?: 0 | 1; outline?: { title: string; layout: OutlineLayout }[]; /** Without it the text is in the language of the brief. */ language?: 'ja' | 'en' }
 export type GenerationProvenance = { mode: 'model'; model: string; remote: boolean; source_sha256: string; elapsed_ms: number; verified: false; attempts: number }
 export type Inspection = { slides: { part: string; texts: { shape_id: string; run_index: number; text: string }[] }[]; warnings: string[] }
 export type SourceFormat = 'csv' | 'json' | 'xlsx' | 'markdown' | 'text' | 'pdf' | 'png' | 'jpeg'
@@ -326,7 +323,6 @@ export type SourceTable = { name: string; columns: string[]; rows: Scalar[][]; l
 export type SourceDocument = { version: 1; id: string; name: string; format: SourceFormat; sha256: string; byte_length: number; content_sha256: string; tables: SourceTable[]; text: string; warnings: string[]; pages: { page: number; locator: string; text: string; method: string; regions: { text: string; x: number; y: number; width: number; height: number }[] }[]; raster?: { width: number; height: number; mime_type: string; sha256: string; byte_length: number }; attribution?: Attribution }
 export type SourceBinding = { slide_id: string; element_id: string; field: string; source_id: string; source_sha256: string; locator: string; value: Scalar; raw_value: Scalar; transform: 'strict_numeric' | 'display_scalar'; stale: boolean }
 export type DataMapping = { title: string; period: string; table_index: number; category_column: number; value_columns: number[]; row_start: number; row_count: number; chart_kind: ChartData['kind'] }
-export type DataReport = { report: Report; compiled: Compiled; bindings: SourceBinding[] }
 export type AislideDocument = { version: 1; id: string; revision: number; hash: string; /** The IDs of removed slides, sections, items, metrics and entries of parts, which no other one gets: `s1` to `s<last>`, `i1` to `i<last>` and those in `retired`. */ ids?: { last: number; retired?: string[] }; deck: Deck; sources: SourceDocument[]; bindings: SourceBinding[]; references?: ReferenceState; parts?: PartInstance[]; report?: Report | null; guided_record?: GuidedRecord | null; /** `reading` tells how the original file was read. `2`: texts, shapes and backgrounds have what they take from the theme and the master. It is absent for a document of an earlier version, and for a file that both ways read the same. */ origin?: { base64: string; sha256: string; native: true; reading?: number } }
 export type LayoutReport = { engine: string; office_parity_verified: false; measurements: { slide_id: string; element_id: string; measured_height: number; height: number; overflow: boolean; missing_glyphs: number; fonts: string[] }[]; fonts: string[]; issues: Issue[] }
 export type PresentationExport = Exported & { layout: LayoutReport | null }

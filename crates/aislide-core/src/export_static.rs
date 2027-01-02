@@ -1791,7 +1791,7 @@ mod draw_tests {
     /// polygon, and text alone.
     fn drawn_document() -> crate::document::Document {
         let request = |value: Value| crate::protocol::execute_request(value).unwrap();
-        let mut deck = serde_json::to_value(crate::editing::create("drawn".into(), "Drawn pages".into()).unwrap().deck).unwrap();
+        let mut deck = serde_json::to_value(crate::editing::create_plain("drawn".into(), "Drawn pages".into()).unwrap().deck).unwrap();
         let mut state = 7u32;
         let noise = image::RgbaImage::from_fn(96, 64, |_, _| {
             let mut channel = || { state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (state >> 24) as u8 };

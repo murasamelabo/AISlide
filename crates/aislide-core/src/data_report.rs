@@ -84,16 +84,18 @@ pub fn data_report(source: &SourceDocument, mapping: &DataMapping, setup: &Setup
     let series = mapping.value_columns.iter().map(|column| Ok(ChartSeries { name: table.columns[*column].clone(), values: selected.iter().enumerate().map(|(at, row)| number(&row[*column]).and_then(|value| valid_text(&display(&row[*column]), CELL).map(|()| value)).map_err(|error| cell(at, *column, error))).collect::<Result<Vec<_>>>()?, ..Default::default() })).collect::<Result<Vec<_>>>()?;
     // The notes of each slide have the whole name, in the source of the report.
     let file = short(&source.name, 80);
+    // So much of it has room at the foot in every design, whatever letters it has.
+    let foot = format!("{} / {}", short(&source.name, 60), short(&table.name, 30));
     let mut sections = vec![
         section(&mapping.title, Layout::Cover, vec!["SOURCE-BOUND DATA REPORT".into()]),
-        section("Source and selection", Layout::Statement, vec![format!("File: {file}"), format!("Table: {}", table.name), format!("Rows {}-{}, selected explicitly. Source data is not independently verified.", mapping.row_start + 1, end)]),
-        section("Selected data scope", Layout::Metrics, vec!["Counts describe the selected input rectangle, not business outcomes.".into()]),
+        section("Source and selection", Layout::Columns, vec![format!("File\n{file}"), format!("Table\n{}", table.name), format!("Rows {}-{}\nSelected explicitly. The source data is not independently verified.", mapping.row_start + 1, end)]),
+        section("Selected data scope", Layout::Metrics, vec!["Note: counts describe the selected input rectangle, not business outcomes.".into()]),
     ];
     sections[2].metrics = [Metric { label: "Rows selected".into(), value: mapping.row_count.to_string(), ..Default::default() }, Metric { label: "Numeric series".into(), value: series.len().to_string(), ..Default::default() }, Metric { label: "Provided values".into(), value: (mapping.row_count * series.len()).to_string(), ..Default::default() }].into();
     // The links of each section. Its slide and the chart or the table there have their IDs as soon as the report is compiled.
     let mut linked: Vec<(usize, SourceBinding)> = Vec::new();
     for (position, (title, kind)) in [("Provided values by category", mapping.chart_kind), ("Ordered values", ChartKind::Line), ("Category comparison", ChartKind::Bar)].into_iter().enumerate() {
-        let mut slide = section(title, Layout::Chart, vec![format!("{file} / {}. Same source values; no causal inference.", table.name)]);
+        let mut slide = Section { source: foot.clone(), ..section(title, Layout::Chart, vec!["Note: same source values on each chart; no causal inference.".into()]) };
         slide.chart = Some(ReportChart { kind, categories: categories.clone(), series: series.clone(), options: Default::default() });
         for (row_index, row) in selected.iter().enumerate() {
             for (series_index, column) in mapping.value_columns.iter().enumerate() {
@@ -106,7 +108,8 @@ pub fn data_report(source: &SourceDocument, mapping: &DataMapping, setup: &Setup
     let selected_columns: Vec<usize> = std::iter::once(mapping.category_column).chain(mapping.value_columns.iter().copied()).collect();
     let mut report = ReportInput { title: mapping.title.clone(), subtitle: file.clone(), period: mapping.period.clone(), source: format!("{} / SHA-256 {} / input data not independently verified", source.name, source.sha256), sections: Vec::new() };
     let tables = |pages: &[Range<usize>]| -> Vec<Section> { pages.iter().enumerate().map(|(page, rows)| {
-        let mut slide = section(&format!("Source rows / {}", page + 1), Layout::Table, Vec::new());
+        let mut slide = Section { source: foot.clone(), ..section(&format!("Source rows / {}", page + 1), Layout::Table, Vec::new()) };
+        // A line below the table would take the room of two rows from it.
         slide.notes = "Values retain source order; spreadsheet formulas are not recalculated.".into();
         slide.rows.push(selected_columns.iter().map(|column| table.columns[*column].clone()).collect());
         slide.rows.extend(selected[rows.clone()].iter().map(|row| selected_columns.iter().map(|column| display(&row[*column])).collect()));
@@ -131,11 +134,11 @@ pub fn data_report(source: &SourceDocument, mapping: &DataMapping, setup: &Setup
     }
     sections.extend(tables(&split));
     for title in ["Reading the evidence", "Validation boundaries"].iter().skip(split.len() - 1) {
-        sections.push(section(title, Layout::Statement, vec!["Source values and exact cell locations are retained. Missing values are not replaced with zero.".into(), "Data parsing establishes structure, not factual correctness or statistical significance.".into()]));
+        sections.push(section(title, Layout::Columns, vec!["Retained\nThe source values and their exact cell locations.".into(), "Not filled in\nMissing values are not replaced with zero.".into(), "Not established\nParsing shows the structure of the data, not factual correctness or statistical significance.".into()]));
     }
     sections.push(section("From source to presentation", Layout::Process, vec!["Read source".into(), "Map fields".into(), "Validate values".into(), "Export a copy".into()]));
-    sections.push(section("Interpretation limits", Layout::Statement, vec!["These slides show provided input values. Patterns, causes and recommendations require domain review.".into(), "A connecting line follows source row order; it does not establish a time series.".into()]));
-    sections.push(section("Source identity", Layout::Statement, vec![file, format!("SHA-256:\n{}", source.sha256), "Source-byte and extracted-content hashes support integrity checks, not authentication or fact verification.".into()]));
+    sections.push(section("Interpretation limits", Layout::Columns, vec!["Provided values only\nPatterns, causes and recommendations require domain review.".into(), "Connecting lines\nThey follow the order of the source rows and do not establish a time series.".into()]));
+    sections.push(section("Source identity", Layout::Columns, vec![format!("File\n{file}"), format!("SHA-256\n{}", source.sha256), "What it shows\nHashes of the bytes and of the extracted content support integrity checks, not authentication or fact verification.".into()]));
     report.sections = sections;
     let report = crate::ids::filled(&report)?.into_owned();
     let names = selected_columns.iter().map(|column| format!("\"{}\"", short(&table.columns[*column], 30))).collect::<Vec<_>>().join(", ");

@@ -293,7 +293,7 @@ test('layout_graph keeps the names, and add_graph draws them for its slide', asy
     assert.equal(server.coreCalls, 1);
     assert.deepEqual(laidOut.nodes[0].icon, icon);
     const spec = { ...laidOut, nodes: [laidOut.nodes[0], { ...laidOut.nodes[1], icon: { name: 'radar' } }] };
-    const { deck_id } = await call('create_presentation', { title: 'Synthetic icons' });
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic icons', setup: { design_preset: 'none' } });
     await edit(call, 'add_graph', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'graph', spec });
     assert.deepEqual(await inks((await call('get_document', { deck_id })).deck.slides[0].elements), [defaultThemeColors.accent2, defaultThemeColors.accent1]);
   });
@@ -340,7 +340,7 @@ test('an icon on the page itself stands out from the page that its slide shows a
     const pattern = { op: 'compose_slide', id: 'c', spec: { title: 'Synthetic', pattern: { id: 'focus/full' }, slots: { primary: content } } };
     const blocks = { op: 'compose_slide', id: 'c', spec: { title: 'Synthetic', blocks: [content] } };
     const paint = (color) => ({ op: 'set_slide_background', color });
-    for (const [design_preset, section] of [['public', 'preset-section'], [undefined, 'section']]) {
+    for (const [design_preset, section] of [['public', 'preset-section'], ['none', 'section']]) {
       const slides = [['a pattern on a painted page', undefined, paint('@dk1'), pattern], ['a pattern on the page of a section', undefined, paint('@accent1'), pattern], ['blocks on a painted page', undefined, paint('@dk1'), blocks],
         ['a pattern, then the page', undefined, pattern, paint('@dk1')], ['a graph, then the page', undefined, { op: 'add_graph', id: 'g', spec: graph({ x: 200, y: 260 }, { x: 700, y: 260 }) }, paint('@dk1')],
         ['a pattern on an emptied section slide', section, pattern], ['blocks on an emptied section slide', section, blocks]].map(([what, layout_id, ...operations], index) => ({ what, id: `s${index}`, layout_id, operations }));
@@ -351,7 +351,7 @@ test('an icon on the page itself stands out from the page that its slide shows a
       await call('apply_operations', { deck_id, expected_revision, expected_hash, operations: slides.flatMap(({ id, operations }) =>
         [...(placeholders(id).length ? [{ op: 'remove_elements', ids: placeholders(id) }] : []), ...operations].map((operation) => ({ ...operation, slide_id: id }))) });
       const { deck } = await call('get_document', { deck_id });
-      for (const { what, id } of slides) await standOut(deck, id, 2, `${what} (${design_preset ?? 'no preset'})`);
+      for (const { what, id } of slides) await standOut(deck, id, 2, `${what} (${design_preset})`);
     }
   });
 });

@@ -11,7 +11,7 @@ async function masterImportSource(page: Page, kind: 'pptx' | 'potx', width = 128
     const apiUrl = '/src/api.ts'
     const { core } = await import(apiUrl)
     const client = new AislideClient(core)
-    const source = await client.createPresentation(`master-import-${crypto.randomUUID()}`, 'Synthetic import source')
+    const source = await client.createPresentation(`master-import-${crypto.randomUUID()}`, 'Synthetic import source', { setup: { design_preset: 'none' } })
     const design: Design = await client.request({ op: 'design_defaults' })
     design.masters[0].name = 'Synthetic source master'
     design.masters[0].elements = [{ type: 'text', id: 'source-footer', x: 64, y: 640, width: 600, height: 48, text: 'Synthetic source footer', font_size: 24, color: '@dk1', bold: false }]
@@ -356,12 +356,16 @@ test('master text propagates and a layout preserves the slide title', async ({ p
   await page.getByRole('button', { name: 'Add common text', exact: true }).click()
   await page.getByLabel('Design element text', { exact: true }).fill('Company master footer')
   await page.getByRole('button', { name: 'Save design', exact: true }).click()
-  await expect(page.locator('.canvas-workspace .master-graphics').getByText('Company master footer', { exact: true })).toBeVisible()
-  await page.getByLabel('Slide layout', { exact: true }).selectOption('title-content')
+  // A cover shows nothing of its master until it has the layout of an ordinary slide.
+  const footer = page.locator('.canvas-workspace .master-graphics').getByText('Company master footer', { exact: true })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(footer).toHaveCount(0)
+  await page.getByLabel('Slide layout', { exact: true }).selectOption('preset-title-content')
+  await expect(footer).toBeVisible()
   await expect(page.locator('.canvas-workspace .slide-text').filter({ hasText: 'Quarterly performance' })).toBeVisible()
   await expect(page.locator('.canvas-workspace .element-hitbox[aria-label="Edit body"]')).toHaveCount(1)
   await page.getByRole('button', { name: 'Slide 2:', exact: false }).click()
-  await expect(page.locator('.canvas-workspace .master-graphics').getByText('Company master footer', { exact: true })).toBeVisible()
+  await expect(footer).toBeVisible()
 })
 
 for (const width of [1440, 390]) {

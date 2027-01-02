@@ -9,7 +9,7 @@ const KINDS: [(&str, &str, &str); 5] = [("list/icon-rows", "icon_rows", "rows"),
 
 fn run(request: Value) -> Result<Value, String> { execute_request(request).map_err(|error| error.to_string()) }
 
-fn deck() -> Value { run(json!({"op":"create_presentation","id":"entries","title":"Synthetic"})).unwrap() }
+fn deck() -> Value { run(json!({"op":"create_presentation","id":"entries","title":"Synthetic","setup":{"design_preset":"none"}})).unwrap() }
 
 fn edit(document: &Value, operations: Value) -> Result<Value, String> {
     run(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations}))

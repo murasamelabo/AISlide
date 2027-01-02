@@ -99,7 +99,8 @@ pub(crate) fn plain_deck(title: String) -> Deck {
     Deck { version: 1, title, width: 1280, height: 720, slides: vec![blank("slide-1".into(), "Slide 1".into(), layout)], design: Some(design), embedded_fonts: Vec::new(), auxiliary_design: None }
 }
 
-pub fn create(id: String, title: String) -> Result<Document> { create_with_setup(id, title, &Setup::default()) }
+/// A presentation with an empty white page (`setup::PLAIN`).
+pub fn create_plain(id: String, title: String) -> Result<Document> { create_with_setup(id, title, &Setup { design_preset: Some(crate::setup::PLAIN.into()), ..Default::default() }) }
 
 pub fn create_with_setup(id: String, title: String, setup: &Setup) -> Result<Document> {
     valid_text(&title, 200)?;
