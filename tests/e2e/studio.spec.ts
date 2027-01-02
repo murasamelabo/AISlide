@@ -89,7 +89,7 @@ test('a report from before the designs keeps its slides until a design is chosen
   await design.selectOption('minimal');
   await dialog.screenshot({ path: '.artifacts/report-without-design.png' });
   await compile.click();
-  await expect(dialog.getByRole('status', { name: 'Report notes', exact: true })).toContainText('nobody can tell what somebody had changed on them');
+  await expect(dialog.getByRole('status', { name: 'Report notes', exact: true })).toContainText('No words by hand were found there');
   await expect(design).toHaveCount(0);
   await page.getByRole('button', { name: 'Close dialog', exact: true }).click();
   await expect(stage.getByText('Changed in the report', { exact: true })).toBeVisible();
@@ -153,4 +153,4 @@ test('a standard PPTX restores its own title', async ({ page }) => {
   const { base64 } = await exported.json();
   await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles({ name: 'saved.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: Buffer.from(base64, 'base64') });
   await expect(page.locator('.document-name strong')).toHaveText('Restored native presentation');
-});
+});
