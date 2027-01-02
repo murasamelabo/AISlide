@@ -330,7 +330,7 @@ test('compile_report refuses by the path of the field, says what to do, and make
     const attempt = (section, more = { design_preset: 'trust' }) => refused('compile_report', { report: { ...head, sections: [section] }, ...more });
     const two = [item('First'), item('Second')];
     assert.match(await attempt({ title: 'Icons', layout: 'columns', items: [item('First', icon('secure-shield')), item('Second')] }), /\/report\/sections\/0\/items\/0\/icon\/name: icon "secure-shield" is not in the installed Lucide library; near names: ShieldCheck/);
-    assert.match(await attempt({ title: 'Items', layout: 'columns', items: two }, {}), /report\.sections\[0\]\.items: a list of items needs a design; set design_preset, for example public, minimal or trust/);
+    assert.match(await attempt({ title: 'Items', layout: 'columns', items: two }, { design_preset: 'none' }), /design_preset "none" is the empty page of create_presentation, .* leave design_preset out/);
     assert.match(await attempt({ title: 'Dates', layout: 'timeline', items: two }), /report\.sections\[0\]\.items\[0\]\.date: an event of a timeline requires its date/);
     assert.match(await attempt({ title: 'Diagram', layout: 'diagram' }), /report\.sections\[0\]: a diagram section requires part .* or graph/);
     assert.match(await attempt({ title: 'Highlight', layout: 'table', rows: [['', 'A'], ['x', '1']], highlight: 4 }), /report\.sections\[0\]\.highlight: 4 is not one of the 2 columns, which are counted from 0/);
@@ -405,6 +405,73 @@ test('a preset photo goes in by its name, takes no place for assets, and is exch
   });
 });
 
+test('a new deck has the default design where none is named, and the theme and the font that are named with it', { timeout: 120000 }, async () => {
+  await realServer(async ({ call, refused, tools }) => {
+    const { presets } = await call('get_design');
+    const [{ id: usual }, ...more] = presets.filter((preset) => preset.default);
+    assert.deepEqual(more, []);
+    // The texts that name the default name this one.
+    const listed = await tools();
+    const text = (name) => { const { description, inputSchema } = listed.find((tool) => tool.name === name); return description + JSON.stringify(inputSchema); };
+    const read = (path) => readFile(path, 'utf8');
+    for (const [where, written, pattern] of [
+      ['create_presentation', text('create_presentation'), /in the (\w+) design for freeform pages/], ['compile_report', text('compile_report'), /(\w+) \(the default\)/],
+      ['compile_data_report', text('compile_data_report'), /(\w+) when left out/], ['generate_report', text('generate_report'), /(\w+) when left out/],
+      ['docs/api.md', await read('docs/api.md'), /Without a preset the presentation has the design `(\w+)`/],
+      ['docs/authoring/report-sections.md', await read('docs/authoring/report-sections.md'), /When no preset is named, a new deck has `(\w+)`/],
+      ['docs/authoring/README.md', await read('docs/authoring/README.md'), /`design_preset` \(`(\w+)` when none is named\)/], ['README.md', await read('README.md'), /without it the deck has `(\w+)`/],
+    ]) assert.equal(pattern.exec(written)?.[1], usual, where);
+
+    const look = async ({ deck_id }) => { const document = await call('get_document', { deck_id }); await call('close_deck', { deck_id }); return document; };
+    const { source_id } = await call('ingest_source', { name: 'cities.csv', format: 'csv', base64: Buffer.from('City,Sales\nTokyo,12\nOsaka,8\n').toString('base64') });
+    const mapping = { title: 'Cities', period: '2026', table_index: 0, category_column: 0, value_columns: [1], row_start: 0, row_count: 2, chart_kind: 'column' };
+    const report = { ...head, sections: [{ title: 'Two steps', layout: 'process', body: ['Ask', 'Answer'] }] };
+    const theme = { ...presets.find(({ id }) => id === 'pop').design.theme, name: 'Synthetic company' };
+    for (const make of [(setup) => call('compile_report', { report, ...setup }), (setup) => call('compile_data_report', { source_id, mapping, ...setup }), (setup) => call('create_presentation', { title: 'Empty', setup })]) {
+      const { deck: made, parts } = await look(await make({}));
+      const named = await look(await make({ design_preset: usual }));
+      assert.deepEqual([made, parts], [named.deck, named.parts]);
+      const { theme: own, masters } = (await look(await make({ theme, font_family: 'Yu Gothic' }))).deck.design;
+      assert.deepEqual([own.name, own.colors, own.fonts.major, masters[0].name], [theme.name, theme.colors, 'Yu Gothic', made.design.masters[0].name]);
+    }
+    const { deck: empty } = await look(await call('create_presentation', { title: 'Empty', setup: { design_preset: 'none' } }));
+    assert.deepEqual([empty.slides[0].elements, empty.design.masters[0].elements], [[], []]);
+    for (const [tool, input] of [['compile_report', { report }], ['compile_data_report', { source_id, mapping }], ['generate_report', { prompt: 'Synthetic', slide_count: 1 }]]) {
+      const [, named] = /design_preset "none" is the empty page of create_presentation.*name a preset, or leave design_preset out of a new report, which is (\w+) then/.exec(await refused(tool, { ...input, design_preset: 'none' })) ?? [];
+      assert.equal(named, usual, tool);
+    }
+    // A changed report takes another theme and another font with the design that the deck has.
+    const { deck_id } = await call('compile_report', { report, design_preset: 'minimal' });
+    const { report: made } = await call('get_document', { deck_id });
+    await call('compile_report', { deck_id, expected_revision: 0, report: made, theme, font_family: 'Yu Gothic' });
+    const { deck: changed } = await look({ deck_id });
+    assert.deepEqual([changed.design.theme.colors, changed.design.theme.fonts.minor, changed.design.masters[0].name], [theme.colors, 'Yu Gothic', presets.find(({ id }) => id === 'minimal').design.masters[0].name]);
+  });
+});
+
+test('a deck whose report was made without a design keeps its slides until one is named, and the refusal says how to change the words', { timeout: 120000 }, async () => {
+  await realServer(async ({ call, refused }) => {
+    const { deck_id } = await openFile(call, (await readFile('crates/aislide-core/tests/fixtures/report-without-design.pptx')).toString('base64'));
+    const before = await call('get_document', { deck_id, binary: 'omit' });
+    const report = structuredClone(before.report);
+    assert.equal((await call('compile_report', { deck_id, expected_revision: 0, report })).revision, 0);
+    report.sections[3].title = 'What the day costs';
+    const error = await refused('compile_report', { deck_id, expected_revision: 0, report });
+    assert.match(error, /REPORT_WITHOUT_DESIGN: nothing was changed, and the slides keep their look.*name design_preset, for example trust/);
+    assert.equal((await call('get_deck_summary', { deck_id })).hash, before.hash);
+    const operations = JSON.parse(/apply_operations with operations (\[.*\])\. Other changes/.exec(error)[1]);
+    assert.deepEqual(operations.map(({ slide_id, id }) => [slide_id, id]), [['s4', 'title']]);
+    const { revision } = await call('apply_operations', { deck_id, expected_revision: 0, expected_hash: before.hash, operations });
+    const { deck: { slides } } = await call('get_document', { deck_id, binary: 'omit' });
+    assert.deepEqual(slides.slice(0, 3), before.deck.slides.slice(0, 3));
+    assert.equal(slides[3].elements.find(({ id }) => id === 'title').text, 'What the day costs');
+    const made = await call('compile_report', { deck_id, expected_revision: revision, report, design_preset: 'trust' });
+    assert.deepEqual([made.changes.remade, made.issues.map(({ code }) => code)], [['s1', 's2', 's3', 's4'], ['FONT_PARITY_UNVERIFIED', 'SLIDE_EDITS_UNKNOWN']]);
+    await call('undo', { deck_id });
+    assert.deepEqual((await call('get_document', { deck_id, binary: 'omit' })).deck.slides, slides);
+  });
+});
+
 test('a new deck without any picture where one could stand says so once', { timeout: 120000 }, async () => {
   await realServer(async ({ call }) => {
     const cover = { title: 'Synthetic plan', layout: 'cover' };
@@ -416,7 +483,7 @@ test('a new deck without any picture where one could stand says so once', { time
     const { report } = await call('get_document', { deck_id: made.deck_id });
     assert.equal((await call('compile_report', { deck_id: made.deck_id, expected_revision: 0, report: { ...report, title: 'Synthetic plan, second' } })).hint, undefined);
     assert.equal((await make([steps])).hint, undefined, 'no slide for a photo');
-    assert.equal((await make([cover, steps], {})).hint, undefined, 'without a design there is no place for one');
+    assert.equal((await make([cover, steps], {})).hint, made.hint);
     const { asset_id } = await register(call, { path: 'screen.png' });
     assert.equal((await make([cover, { title: 'The point', layout: 'statement', body: ['One place.'], image: { asset_id, alt: 'A screen' } }])).hint, undefined, 'an own picture is one');
   });

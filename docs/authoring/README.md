@@ -179,7 +179,7 @@ What the mode does not do: it does not choose the content, check that a relation
 | Common charts, processes and described architecture nodes | Parts with typed `data`; native graphs with node `detail` | Inspect catalog capabilities and fit; descriptions remain editable text |
 | Reusable parts and graphs across existing slides | One mixed `apply_operations` with `add_part` / `add_graph` | Retains editable objects and managed metadata; supply final layouts before insertion |
 | Exact freeform layout or polygons | `create_presentation`, then complete `add_elements` / `apply_operations` at final frames | Supported native objects, not arbitrary PPTX replication; batch before selected-page preview/preflight |
-| A whole deck from an outline | `compile_report` with a `design_preset` | One slide per section in fourteen [layouts](report-sections.md): cover, agenda, dividers, cards, steps, timeline, numbers, table, chart, picture, diagram, quotation, statement and closing. Deterministic. Without a preset seven fixed layouts. Not a general PPTX replication engine |
+| A whole deck from an outline | `compile_report` with a `design_preset` (`trust` when none is named) | One slide per section in fourteen [layouts](report-sections.md): cover, agenda, dividers, cards, steps, timeline, numbers, table, chart, picture, diagram, quotation, statement and closing. Deterministic. Not a general PPTX replication engine |
 | Reuse authored slides | `import_slides` with an existing authored source handle | Same canvas, current metadata and licensed fonts; native cross-package slide copying is unsupported |
 
 Design presets are optional styles, not a prerequisite for these paths.
@@ -305,7 +305,7 @@ The SDK equivalents are `client.bestPracticeProfiles()`, `client.bestPracticeGui
 }
 ```
 
-`setup` は任意で、`design_preset` は `minimal`、`public` 等の公開された列挙値、`theme` は明示的なテーマ、`font_family` はファミリー名です。プリセット、明示テーマ、フォントの順に初期状態へ適用され、空の 1 枚を revision 0 で作成します。フォントのインストール、モデル推論、ファイル出力はしません。これは直接作成の契約であり、guided 作成の revision に一般化しません。後続バッチに必要な hash やスライド ID は `get_deck_summary` から取得します。
+`setup` は任意で、`design_preset` は `minimal`、`public` 等の公開された列挙値（省くと `trust`、`none` は何もない白い 1 枚）、`theme` は明示的なテーマ、`font_family` はファミリー名です。プリセット、明示テーマ、フォントの順に初期状態へ適用され、空の 1 枚を revision 0 で作成します。フォントのインストール、モデル推論、ファイル出力はしません。これは直接作成の契約であり、guided 作成の revision に一般化しません。後続バッチに必要な hash やスライド ID は `get_deck_summary` から取得します。
 
 タイトル位置、マスター、ヘッダー、フッター、出典欄、本文領域と余白を先に決め、対応するマスター・レイアウト操作で再利用します。新規資料の代表ページで日本語の改行・図表を確認してから展開します。完成後の全面的なフォント変更を既定手順にしません。作成時のテーマ設定は自由配置済みの要素の自動再配置ではなく、フォントの埋め込みや他環境での同一表示も保証しません。
 

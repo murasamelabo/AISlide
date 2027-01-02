@@ -211,6 +211,13 @@ test('an icon on the page itself takes a color for the page that its slide shows
   const report = { deck_id: 'open', report: { sections: [{ title: 'T', layout: 'diagram', graph: { nodes: node.nodes } }] } };
   for (const [layout_id, expected] of [['on-blue', onLight], ['on-dark', '111111']]) assert.deepEqual(await fixture({ designTokens: async () => ({ ...template, layout_id }) }).shown('compile_report', report), [`shield-check ${expected} 1.8`], layout_id);
 
+  // A new report has the colors of the default design where none is named, and those of a theme that is named with it, also in a deck.
+  const presetColors = async (id) => ({ ...defaultThemeColors, accent1: id ? '0B5E4F' : '1D5093' });
+  for (const [input, expected] of [[{}, '1D5093'], [{ design_preset: 'pop' }, '0B5E4F'], [{ theme: theme('7A1FA2', '222222') }, '7A1FA2'], [{ deck_id: 'open', theme: theme('7A1FA2', '222222') }, '7A1FA2']]) {
+    const sections = [{ title: 'T', layout: 'columns', items: [{ label: 'A', icon }, { label: 'B' }] }];
+    assert.deepEqual(await fixture({ presetColors }).shown('compile_report', { report: { sections }, ...input }), [`shield-check ${expected} 1.8`], JSON.stringify(input));
+  }
+
   // Content on a slide in the color of a section slide gets the paper back.
   const accent = [{ id: 'section', background: '@accent1' }];
   const layouts = ['blank', 'title-content', 'two-columns', 'section'].map((id) => ({ id, master_id: 'master-1', background: null }));

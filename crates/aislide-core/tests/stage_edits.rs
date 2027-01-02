@@ -202,7 +202,7 @@ fn words_on_a_brand_color_can_be_read() {
 #[test]
 fn another_theme_gives_words_on_the_accent_another_ink() {
     let specs: Vec<_> = short().into_iter().filter(|(name, _)| *name != "columns").collect();
-    for setup in [preset("trust"), preset("dynamic"), json!({})] {
+    for setup in [preset("trust"), preset("dynamic"), json!({"design_preset":"none"})] {
         let document = deck(setup.clone(), &specs);
         let theme = document["deck"]["design"]["masters"][0]["theme"].clone();
         let theme = if theme.is_null() { document["deck"]["design"]["theme"].clone() } else { theme };
@@ -599,7 +599,7 @@ fn a_copy_has_the_settings_of_its_original() {
 
 #[test]
 fn a_duplicate_of_a_title_is_an_ordinary_text_with_its_look() {
-    for setup in [preset("trust"), json!({})] {
+    for setup in [preset("trust"), json!({"design_preset":"none"})] {
         let document = deck(setup.clone(), &short());
         for (page, name) in [("cover", "c-title"), ("columns", "c-title"), ("columns", "c-footer"), ("columns", "c-page")] {
             let copied = request(json!({"op":"edit_elements","document":document,"expected_revision":document["revision"],"slide_id":page,"operations":[{"op":"duplicate","id":name,"new_id":"copy"}]}))["document"].clone();
@@ -624,7 +624,7 @@ fn a_slot_takes_as_many_characters_as_its_capacity_says() {
         ("text/quote", "quote", |words| quote(["利用者の声", words, "営業部門", ""])),
         ("structure/closing", "message", |words| closing(["まとめ", words, ""])),
     ];
-    for setup in PRESETS.map(preset).into_iter().chain([json!({})]) {
+    for setup in PRESETS.map(preset).into_iter().chain([json!({"design_preset":"none"})]) {
         let design = request(json!({"op":"create_presentation","id":"empty","title":"Empty","setup":setup}))["deck"]["design"].clone();
         for (pattern, slot, spec) in slots {
             // Without a design the answer holds in all of them.
@@ -661,7 +661,7 @@ fn a_reference_marker_finds_a_place_on_every_slide_of_a_preset() {
 #[test]
 fn without_a_preset_these_slides_bring_the_color_of_their_page() {
     let specs = short();
-    for (setup, expected) in [(json!({}), ["@lt1", "@accent1", "@lt2", "@lt2", "FFF4E0", "FFF4E0"]), (preset("trust"), [""; 6])] {
+    for (setup, expected) in [(json!({"design_preset":"none"}), ["@lt1", "@accent1", "@lt2", "@lt2", "FFF4E0", "FFF4E0"]), (preset("trust"), [""; 6])] {
         let colored: Vec<Value> = specs.iter().map(|(name, _)| json!({"op":"set_slide_background","slide_id":name,"color":"FFF4E0"})).collect();
         let document = composed(&applied(&empty(&setup, &specs), json!(colored)).unwrap(), &specs);
         for ((name, _), color) in specs.iter().zip(expected) {

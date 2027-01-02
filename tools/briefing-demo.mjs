@@ -59,7 +59,7 @@ async function editorialSlides(icon) {
     { value: '12', unit: '日', label: '確認に要した期間', detail: '独立して与えた所要期間。', qualifier: '架空の期間。他の数値と量で比較しません。' },
   ];
   pair('数字と条件を先に読ませる', 'FileText', { preset: 'list-horizontal/icon-cards', spec: { kind: 'icon_cards', cards: facts.map(item => ({ label: `${item.value} ${item.unit}：${item.label}`, detail: item.detail, caption: item.qualifier })) } }, { preset: 'list-horizontal/fact-columns', spec: { kind: 'fact_columns', items: facts, accent: '@accent2' } });
-  const { deck_id: sourceId } = await call('create_presentation', { title: 'Synthetic source figures', setup: { theme } });
+  const { deck_id: sourceId } = await call('create_presentation', { title: 'Synthetic source figures', setup: { design_preset: 'none', theme } });
   let source = await call('get_deck_summary', { deck_id: sourceId });
   await call('edit_slides', { deck_id: sourceId, expected_revision: source.revision, operations: [{ op: 'insert', id: 'slide-2', after: 'slide-1', title: 'Evidence B' }, { op: 'insert', id: 'slide-3', after: 'slide-2', title: 'Evidence C' }] });
   await call('get_tool_schema', { name: 'apply_operations' });
@@ -96,7 +96,7 @@ async function editorialSlides(icon) {
 
 try {
   await client.connect(transport);
-  const { deck_id } = await call('create_presentation', { title: 'Technical briefing example', setup: { theme } });
+  const { deck_id } = await call('create_presentation', { title: 'Technical briefing example', setup: { design_preset: 'none', theme } });
   const usedIcons = new Set();
   const icon = (name, color) => { usedIcons.add(`${name} ${color}`); return { name, color }; };
   const slides = values.editorial ? await editorialSlides(icon) : [

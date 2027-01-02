@@ -1519,7 +1519,7 @@ fn issue17_nonempty_units_remain_visible_without_a_title_band() {
 fn pr21_titleless_waterfall_units_do_not_overlap_value_labels() {
     for variant in ["balanced", "focus", "labeled"] {
         for (titleless, unit) in [(true, "Units"), (true, ""), (false, "Units")] {
-            let document = execute_request(json!({"op":"create_presentation","id":"waterfall-overlap","title":"Synthetic"})).unwrap();
+            let document = execute_request(json!({"op":"create_presentation","id":"waterfall-overlap","title":"Synthetic","setup":{"design_preset":"none"}})).unwrap();
             let spec = json!({"version":1,"preset":format!("water-fall/{variant}"),"title":"Synthetic",
                 "layout":{"x":64,"y":144,"width":1152,"height":if titleless {424} else {512},"show_title":!titleless},
                 "data":{"kind":"waterfall","unit":unit,"steps":[

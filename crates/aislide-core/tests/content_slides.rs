@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 const DESIGNS: [Option<&str>; 8] = [None, Some("public"), Some("minimal"), Some("stylish"), Some("pop"), Some("dynamic"), Some("trust"), Some("luxury")];
 
 fn document(preset: Option<&str>) -> Value {
-    let setup = Setup { design_preset: preset.map(String::from), ..Default::default() };
+    let setup = Setup { design_preset: Some(preset.unwrap_or("none").into()), ..Default::default() };
     serde_json::to_value(create_with_setup("content".into(), "Synthetic content".into(), &setup).unwrap()).unwrap()
 }
 

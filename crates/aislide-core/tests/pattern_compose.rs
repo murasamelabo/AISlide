@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 
 fn document(preset: Option<&str>) -> Value {
-    let setup = Setup { design_preset: preset.map(String::from), ..Default::default() };
+    let setup = Setup { design_preset: Some(preset.unwrap_or("none").into()), ..Default::default() };
     serde_json::to_value(create_with_setup("pattern".into(), "Synthetic patterns".into(), &setup).unwrap()).unwrap()
 }
 

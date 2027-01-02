@@ -2,10 +2,8 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{json, Value};
 
-fn sample() -> Value {
-    let report = execute_request(json!({"op":"sample"})).unwrap();
-    execute_request(json!({"op":"compile","report":report})).unwrap()["deck"].clone()
-}
+/// The deck of the sample report as versions made it in which a report could be without a design.
+fn sample() -> Value { serde_json::from_str(include_str!("fixtures/deck-without-design.json")).unwrap() }
 
 #[test]
 fn presentation_setup_applies_design_and_fonts_before_first_revision() {
@@ -145,7 +143,7 @@ fn design_presets_reject_capacity_before_appending_templates() {
 fn a_preset_replaces_the_starter_master_only_when_nobody_uses_it() {
     let apply = |deck: &Value| execute_request(json!({"op":"apply_design_preset","deck":deck,"preset_id":"minimal"})).unwrap();
     let ids = |deck: &Value| deck["design"]["masters"].as_array().unwrap().iter().map(|master| master["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    let new = execute_request(json!({"op":"create_presentation","id":"starter","title":"Starter"})).unwrap()["deck"].clone();
+    let new = execute_request(json!({"op":"create_presentation","id":"starter","title":"Starter","setup":{"design_preset":"none"}})).unwrap()["deck"].clone();
     assert_eq!(ids(&apply(&new)), ["preset-master"]);
     let mut edited = new.clone();
     edited["design"]["masters"][0]["background"] = json!("@lt2");

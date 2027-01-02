@@ -27,7 +27,8 @@ try {
       ['Quality review', 'statement'], ['Next steps', 'statement'], ['Source register', 'statement'],
     ].map(([title, layout]) => ({ title, layout })),
   };
-  let generated;
+  const client = new AislideClient(requestCore);
+  let session, provenance;
   if (process.argv.includes('--mcp')) {
     mcp = new Client({ name: 'real-model-poc', version: '1.0.0' });
     await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--output-dir', resolve(directory)], env: { ...process.env }, stderr: 'pipe' }));
@@ -38,21 +39,21 @@ try {
     };
     const result = await call('generate_report', input);
     const document = await call('get_document', { deck_id: result.deck_id });
-    await call('update_text', { deck_id: result.deck_id, slide_id: document.deck.slides[0].id, element_id: 'title', expected_revision: 0, text: 'Temporary MCP edit' });
+    await call('update_text', { deck_id: result.deck_id, slide_id: document.deck.slides[0].id, element_id: `${document.deck.slides[0].id}-title`, expected_revision: 0, text: 'Temporary MCP edit' });
     await call('undo', { deck_id: result.deck_id });
     await call('export_file', { deck_id: result.deck_id, filename: 'mcp-report.pptx' });
-    generated = { report: document.report, compiled: { deck: document.deck, issues: result.issues }, provenance: result.provenance };
-  } else generated = await requestCore({ op: 'generate', input });
-  const client = new AislideClient(requestCore);
-  const session = await client.createDocument({ id: 'real-local-model-proof', deck: generated.compiled.deck, report: generated.report });
-  const layout = await requestCore({ op: 'measure_layout', deck: generated.compiled.deck });
+    session = await client.recoverPresentation(document);
+    provenance = result.provenance;
+  } else ({ session, provenance } = await client.generateReport('real-local-model-proof', input));
+  const { deck, report } = session.document;
+  const layout = await requestCore({ op: 'measure_layout', deck });
   const exported = await session.exportPresentation();
-  await writeFile(join(directory, 'model-result.json'), JSON.stringify(generated, null, 2), { flag: 'wx' });
+  await writeFile(join(directory, 'model-result.json'), JSON.stringify({ report, deck, provenance }, null, 2), { flag: 'wx' });
   await writeFile(join(directory, 'report.pptx'), Buffer.from(exported.base64, 'base64'), { flag: 'wx' });
   await writeFile(join(directory, 'layout.json'), JSON.stringify(layout, null, 2), { flag: 'wx' });
-  const charts = generated.compiled.deck.slides.flatMap((slide) => slide.elements).filter((element) => element.type === 'chart');
+  const charts = deck.slides.flatMap((slide) => slide.elements).filter((element) => element.type === 'chart');
   const chartValuesMatch = charts.length === 1 && JSON.stringify(charts[0].categories) === JSON.stringify(['Q1', 'Q2', 'Q3', 'Q4']) && charts[0].series.length === 1 && JSON.stringify(charts[0].series[0].values) === JSON.stringify([10, 12, 11, 14]);
-  const summary = { directory, actual_model: 'Qwen2.5-1.5B-Instruct Q4_K_M', runtime: 'llama.cpp b10809', remote: false, fixture_response: false, via_mcp: Boolean(mcp), input_facts: 'explicitly synthetic with a supplied outline', slides: generated.compiled.deck.slides.length, chart_values_match: chartValuesMatch, provenance: generated.provenance, layout_errors: layout.issues.filter((issue) => issue.severity === 'error'), factual_review_complete: false, office_parity_verified: false };
+  const summary = { directory, actual_model: 'Qwen2.5-1.5B-Instruct Q4_K_M', runtime: 'llama.cpp b10809', remote: false, fixture_response: false, via_mcp: Boolean(mcp), input_facts: 'explicitly synthetic with a supplied outline', slides: deck.slides.length, chart_values_match: chartValuesMatch, provenance, layout_errors: layout.issues.filter((issue) => issue.severity === 'error'), factual_review_complete: false, office_parity_verified: false };
   await writeFile(join(directory, 'qualification.json'), JSON.stringify(summary, null, 2), { flag: 'wx' });
   console.log(JSON.stringify(summary, null, 2));
   if (summary.layout_errors.length || !chartValuesMatch) process.exitCode = 1;

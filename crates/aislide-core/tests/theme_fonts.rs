@@ -7,7 +7,7 @@ const CONTOSO: &str = "Contoso Display Semilight";
 const EMPTY_SCRIPTS: &str = "<a:latin typeface=\"Contoso Display Semilight\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/>";
 
 fn source(elements: Value) -> Document {
-    let mut deck = editing::create("fonts".into(), "Fonts".into()).unwrap().deck;
+    let mut deck = editing::create_plain("fonts".into(), "Fonts".into()).unwrap().deck;
     deck.design = Some(Design::default());
     deck.slides[0].elements = serde_json::from_value(elements).unwrap();
     document::create("fonts".into(), deck, vec![], vec![], None).unwrap()

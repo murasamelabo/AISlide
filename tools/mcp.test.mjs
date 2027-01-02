@@ -1818,16 +1818,15 @@ test('semantic authoring MCP forwards pattern compositions, design tokens and pr
     assert.equal(generate.safeParse({ prompt: 'Synthetic', slide_count: 3, design_preset: 'trust', language: 'ja' }).success, true);
     for (const invalid of [{ design_preset: 'unknown' }, { language: 'fr' }]) assert.equal(generate.safeParse({ prompt: 'Synthetic', slide_count: 3, ...invalid }).success, false, JSON.stringify(invalid));
     fixture.onRequest = request => {
-      if (request.op === 'compile') return { deck: { version: 1, title: 'Synthetic', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Synthetic', background: 'FFFFFF', elements: [], notes: '' }] }, issues: [], report: { ...request.report, sections: request.report.sections.map(section => ({ id: 's1', ...section })) } };
-      if (request.op === 'new_document') return { version: 1, id: request.id, revision: 0, hash: 'c'.repeat(64), sources: [], bindings: [], parts: [], deck: request.deck };
+      if (request.op === 'compile') return { document: { version: 1, id: request.id, revision: 0, hash: 'c'.repeat(64), sources: [], bindings: [], parts: [], deck: { version: 1, title: 'Synthetic', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Synthetic', background: 'FFFFFF', elements: [], notes: '' }] }, report: { ...request.report, sections: request.report.sections.map(section => ({ id: 's1', ...section })) } }, issues: [] };
       return { ready: true, op: request.op };
     };
     const report = { title: 'Synthetic', subtitle: '', period: '', source: 'Synthetic fixture', sections: [{ title: 'Statement', layout: 'statement', body: ['Synthetic'] }] };
     assert.deepEqual((await call('compile_report', { report, design_preset: 'minimal' })).sections, [{ id: 's1' }]);
-    assert.equal(calls.filter(entry => entry.request.op === 'new_document').at(-1).request.report.sections[0].id, 's1', 'the document gets the report that the core answers with');
+    assert.equal(calls.some(entry => entry.request.op === 'new_document'), false, 'the core makes the document');
     assert.deepEqual(calls.filter(entry => entry.request.op === 'compile').at(-1).request.options, { design_preset: 'minimal' });
     await call('compile_report', { report });
-    assert.equal('options' in calls.filter(entry => entry.request.op === 'compile').at(-1).request, false, 'the fixed layout sends no options');
+    assert.deepEqual(calls.filter(entry => entry.request.op === 'compile').at(-1).request.options, {}, 'the core alone knows the default');
     assert.equal(registrations.get('compile_report').config.inputSchema.safeParse({ report, design_preset: 'unknown' }).success, false);
   });
 });
@@ -3066,7 +3065,7 @@ function assertFeedbackWorkflow(prompt, resource) {
     /Consulting issues are required only for the consulting-decision profile/, /PartSpec\.layout.*show_title=false.*body box/,
     /GraphSpec\.show_title=false.*node\.detail, text_align and heading_bold/, /12px text floor.*reject/,
     /import_slides.*source_deck_id.*reusing matching masters/, /same canvas/,
-    /does not support arbitrary native cross-package/, /compile_report.*fixed structured-layout shortcut.*not the best path for exact recreation/,
+    /does not support arbitrary native cross-package/, /compile_report is not the path for an exact recreation: create_presentation with design_preset "none" is/,
     /prefer apply_operations with add_part\/add_graph and explicit layouts/, /create_part\/create_graph plus add_elements ONLY as an explicit unmanaged choice/,
     /never automatically fall back.*timeout/, /128 metadata entries.*capacity limits/, /Reduce chunk size for progress and cancellation/,
     /update_graph has no layout field and preserves the existing PartLayout/, /corner_label.*48 Unicode scalars.*default empty/,
@@ -3284,7 +3283,7 @@ test('feedback MCP stub discovery shares reasoned authoring choices without core
     assertFeedbackWorkflow(await prompts.get('author_presentation').callback(), await resources.get('aislide://authoring/workflow').callback());
     assert.match(registrations.get('create_guided_presentation').config.description, /32 slides.*headline_style="keyword".*32\.\.128.*Evidence and numeric checks/);
     assert.match(registrations.get('create_guided_presentation').config.description, /ledger_notes.*full.*summary.*none.*Custom XML/);
-    assert.match(registrations.get('compile_report').config.description, /fixed structured layouts.*exact recreation/);
+    assert.match(registrations.get('compile_report').config.description, /For exact recreation use create_presentation/);
     assert.equal(calls.length, 0);
   });
 });
@@ -4599,7 +4598,7 @@ test('MCP layout patterns are always there and resolve frames for the deck canva
     const standard = await enabled.call('layout_patterns', { pattern_id: 'columns/4', canvas: { width: 960, height: 720 } });
     assert.equal(standard.fits, false);
     assert.equal(standard.fallback, 'grid/2x2');
-    const { deck_id } = await enabled.call('create_presentation', { title: 'Synthetic layout pattern canvas' });
+    const { deck_id } = await enabled.call('create_presentation', { title: 'Synthetic layout pattern canvas', setup: { design_preset: 'none' } });
     const resolved = await enabled.call('layout_patterns', { pattern_id: 'split/2-1', deck_id, message_band: true });
     assert.deepEqual(resolved.slots.map(slot => [slot.id, slot.frame]), [
       ['primary', { x: 48, y: 120, width: 768, height: 444 }],
@@ -4607,8 +4606,8 @@ test('MCP layout patterns are always there and resolve frames for the deck canva
       ['message', { x: 48, y: 588, width: 1184, height: 72 }],
     ]);
     // The titles of a design preset, and those of a very large page, reach further down than the plain ones. The slots begin below them.
-    for (const [design_preset, width, height] of [['public', 1280, 720], ['minimal', 1280, 720], [undefined, 3840, 2160]]) {
-      const created = await enabled.call('create_presentation', { title: 'Synthetic slots below a title', ...(design_preset ? { setup: { design_preset } } : {}) });
+    for (const [design_preset, width, height] of [['public', 1280, 720], ['minimal', 1280, 720], ['none', 3840, 2160]]) {
+      const created = await enabled.call('create_presentation', { title: 'Synthetic slots below a title', setup: { design_preset } });
       const own = { deck_id: created.deck_id };
       if (width !== 1280) await enabled.call('resize_canvas', { ...own, expected_revision: 0, width, height, mode: 'scale' });
       const { frames, gaps } = await enabled.call('get_design', own);
@@ -4674,7 +4673,8 @@ test('get_design answers what a deck looks like, and update_design takes its des
       const { base64 } = await requestCore({ op, ...input, document: await call('get_document', { deck_id }) });
       await unchanged((await open(base64)).deck_id);
     }
-    const plain = await call('compile_report', { report: { title: 'Synthetic', subtitle: '', period: '', source: '', sections: [{ title: 'Statement', layout: 'statement', body: ['Synthetic'] }] } });
+    const bare = await requestCore({ op: 'new_document', id: 'bare', deck: { version: 1, title: 'Synthetic', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Synthetic', background: 'FFFFFF', notes: '', elements: [] }] } });
+    const plain = await call('recover_presentation', { document_json: JSON.stringify(bare) });
     assert.equal((await call('get_design', { deck_id: plain.deck_id, detail: 'full' })).design, null);
     assert.match(await refused('get_design', { deck_id, preset_id: 'trust' }), /not both/);
     for (const more of [{ detail: 'full' }, { component_profile: 'technical_briefing' }]) assert.match(await refused('get_design', more), /belong to deck_id/);
@@ -5236,7 +5236,7 @@ test('a new chart gets its look through MCP and the answer says what was filled 
   const call = async (name, args = {}) => { const result = await client.callTool({ name, arguments: args }); assert.ok(!result.isError, JSON.stringify(result.content)); return JSON.parse(result.content[0].text); };
   try {
     await client.connect(transport);
-    const { deck_id } = await call('create_presentation', { title: 'Synthetic chart look' });
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic chart look', setup: { design_preset: 'none' } });
     const guard = async () => { const { revision, hash } = await call('get_document', { deck_id }); return { deck_id, expected_revision: revision, expected_hash: hash }; };
     const apply = async (...operations) => call('apply_operations', { ...await guard(), operations });
     const refused = async (pattern, operation) => {
@@ -5319,9 +5319,7 @@ test('G23 G25 MCP master fields and themes use strict typed revisioned tools', a
   const call = async (name, args = {}) => { const result = await client.callTool({ name, arguments: args }); assert.ok(!result.isError, JSON.stringify(result.content)); return JSON.parse(result.content[0].text); };
   try {
     await client.connect(transport);
-    const created = await call('create_presentation', { title: 'Synthetic master fields' });
-    const design = await requestCore({ op: 'design_defaults' });
-    await call('update_design', { deck_id: created.deck_id, expected_revision: 0, design });
+    const created = await call('create_presentation', { title: 'Synthetic master fields', setup: { design_preset: 'none' } });
     const before = await call('get_document', { deck_id: created.deck_id });
     const field = { master_id: 'master-1', kind: 'slide_number', reference_date: '2026-09-18' };
     assert.equal((await client.callTool({ name: 'set_design_field', arguments: { deck_id: created.deck_id, expected_revision: before.revision, field: { ...field, unknown: true } } })).isError, true);
@@ -5464,9 +5462,9 @@ test('MCP generates, edits and saves with the GUI closed', async () => {
     const report = await requestCore({ op: 'sample' });
     const result = await call('compile_report', { report });
     assert.equal(result.slides, 12);
-    await call('update_text', { deck_id: result.deck_id, slide_id: 's1', element_id: 'title', text: 'MCP edited title' });
+    await call('update_text', { deck_id: result.deck_id, slide_id: 's1', element_id: 's1-title', text: 'MCP edited title' });
     const deck = (await call('get_document', { deck_id: result.deck_id })).deck;
-    assert.equal(deck.slides[0].elements.find((element) => element.id === 'title').text, 'MCP edited title');
+    assert.equal(deck.slides[0].elements.find((element) => element.id === 's1-title').text, 'MCP edited title');
     await call('export_file', { deck_id: result.deck_id, filename: 'test-report.pptx' });
     const bytes = await readFile(join(directory, 'test-report.pptx'));
     assert.equal(bytes.subarray(0, 2).toString(), 'PK');

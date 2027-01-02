@@ -17,7 +17,7 @@ use serde_json::{json, to_value, Value};
 use std::collections::BTreeSet;
 
 fn authored(id: &str, count: usize) -> Document {
-    let mut deck = editing::create(id.into(), "Import fixture".into()).unwrap().deck;
+    let mut deck = editing::create_plain(id.into(), "Import fixture".into()).unwrap().deck;
     let template = deck.slides[0].clone();
     deck.slides = (0..count).map(|index| {
         let mut slide = template.clone();

@@ -56,7 +56,7 @@ fn reject_atomic(before: &Value, operation: Value, message: &str) {
     assert_eq!(valid["document"]["revision"].as_u64(), Some(document.revision + 1));
 }
 
-fn original() -> Value { serde_json::to_value(editing::create("batch".into(), "Synthetic batch".into()).unwrap()).unwrap() }
+fn original() -> Value { serde_json::to_value(editing::create_plain("batch".into(), "Synthetic batch".into()).unwrap()).unwrap() }
 
 fn request(document: &Value, operations: Value) -> Value {
     json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations})
@@ -889,7 +889,7 @@ fn typed_batch_frame_leaves_a_group_alone_that_keeps_its_size() {
 
 #[test]
 fn typed_batch_frame_and_link_detach_inheritance_only_on_change() {
-    let deck = aislide_core::design::assign_layout(editing::create("seed".into(), "Frame".into()).unwrap().deck, "slide-1", "title-content").unwrap();
+    let deck = aislide_core::design::assign_layout(editing::create_plain("seed".into(), "Frame".into()).unwrap().deck, "slide-1", "title-content").unwrap();
     let before = execute_request(json!({"op":"new_document","id":"inherited-frame","deck":deck})).unwrap();
     let same = execute_request(request(&before, json!([{"op":"set_frame","slide_id":"slide-1","id":"title","frame":{"x":64,"y":80,"width":1152,"height":120}}]))).unwrap();
     assert_eq!(same["document"], before);

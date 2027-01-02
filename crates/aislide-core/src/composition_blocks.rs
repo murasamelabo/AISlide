@@ -212,6 +212,8 @@ pub(crate) fn text(id: String, frame: [f64; 4], paragraphs: Vec<RichParagraph>, 
 
 /// The most characters of a message.
 pub(crate) const MESSAGE_TEXT: usize = 400;
+/// The most characters of the small print of a report: all four strings of a body.
+const NOTE_TEXT: usize = 1000;
 
 /// What the author wrote into a slot has to be there, short enough and complete, whatever size it gets.
 pub(crate) fn check(slot: &PlacedSlot, block: &CompositionBlock, blocks: &Blocks, attributed: bool) -> Result<()> {
@@ -238,7 +240,7 @@ pub(crate) fn check(slot: &PlacedSlot, block: &CompositionBlock, blocks: &Blocks
             required(value, 40, "metric value")?; required(label, 120, "metric label")?; valid_text(detail, 240)?;
             if let Some(icon) = icon { check_icon(&slot.id, icon)?; }
         }
-        CompositionBlock::Label { text } => required(text, 200, "a label")?,
+        CompositionBlock::Label { text } => required(text, if slot.id == "note" { NOTE_TEXT } else { 200 }, "a label")?,
         CompositionBlock::Image { alt, caption, .. } => { required(alt, 500, "image alt text")?; valid_text(caption, 200)?; }
         CompositionBlock::Picture { .. } => return Err(crate::stage_picture::misplaced(&slot.id)),
         CompositionBlock::Table { rows, highlight } => {
@@ -418,7 +420,7 @@ impl<'a> Page<'a> {
     pub(crate) fn row(&self, slot: &PlacedSlot) -> bool { slot.kind == "text" && matches!(role(&slot.id), "step" | "takeaway" | "detail") }
 
     fn label_asked(&self, slot: &PlacedSlot, value: &str, width: f64) -> Result<Asked> {
-        if slot.kind == "band" { return self.text_asked(slot, lines(value), width, Place::default()); }
+        if slot.kind == "band" && slot.id != "note" { return self.text_asked(slot, lines(value), width, Place::default()); }
         let (paragraphs, look) = self.label_look(slot, value)?;
         let inset = self.label_inset(slot);
         let measured = measure(&paragraphs, width - inset * 2.0, look, self.theme)?;
@@ -701,7 +703,7 @@ impl<'a> Page<'a> {
             }
             CompositionBlock::Metric { .. } => elements.extend(self.metric(slot, &id, frame, block, shared.metrics[&slot.id])?),
             CompositionBlock::Label { text: value } => match slot.kind {
-                "band" => elements.extend(self.words(slot, id, frame, lines(value), place, shared)?),
+                "band" if slot.id != "note" => elements.extend(self.words(slot, id, frame, lines(value), place, shared)?),
                 _ => {
                     let (paragraphs, look) = self.label_look(slot, value)?;
                     let tone = if self.heads() { Tone::Name } else { Tone::Card };

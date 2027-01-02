@@ -157,7 +157,7 @@ fn infer_count(choice: &PatternChoice, traits: &Traits, slots: &BTreeMap<String,
     if choice.count.is_some() { return choice.count; }
     let provided: BTreeSet<&str> = slots.keys().map(String::as_str).collect();
     for count in minimum..=maximum {
-        let options = ResolveOptions { mirror: choice.mirror, message_band: choice.message_band, lead: choice.lead, count: Some(count), ..Default::default() };
+        let options = ResolveOptions { mirror: choice.mirror, message_band: choice.message_band, lead: choice.lead, note: choice.note, count: Some(count), ..Default::default() };
         let Ok(placed) = crate::layout_patterns::placement(&choice.id, tokens.canvas, Some(body), Some(tokens.gaps), &options) else { continue };
         let content: BTreeSet<&str> = placed.iter().filter(|slot| slot.kind != "marker" && (!slot.optional || provided.contains(slot.id.as_str()))).map(|slot| slot.id.as_str()).collect();
         if content == provided { return Some(count); }
@@ -333,7 +333,7 @@ fn build_once(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_
     };
     let slots = &*slots;
     let body = if traits.full_page { tokens.frames.full_page } else { tokens.frames.body };
-    let options = ResolveOptions { mirror: choice.mirror, message_band: choice.message_band, lead: choice.lead, count: infer_count(choice, &traits, slots, body, tokens), narrow_names: give.narrow_names, ..Default::default() };
+    let options = ResolveOptions { mirror: choice.mirror, message_band: choice.message_band, lead: choice.lead, note: choice.note, count: infer_count(choice, &traits, slots, body, tokens), narrow_names: give.narrow_names, ..Default::default() };
     let placed = crate::layout_patterns::placement(&choice.id, tokens.canvas, Some(body), Some(tokens.gaps), &options)?;
     let mut blocks = slots.clone();
     if traits.full_page && placed.iter().any(|slot| slot.id == "title") && !blocks.contains_key("title") {

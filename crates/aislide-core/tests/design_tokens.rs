@@ -61,7 +61,7 @@ fn every_preset_resolves_its_own_frames_spacing_and_type_scale() {
 
 #[test]
 fn other_designs_use_neutral_defaults_and_an_edited_preset_stays_one_while_its_layouts_have_room() {
-    let plain = aislide_core::editing::create("plain".into(), "Synthetic".into()).unwrap().deck;
+    let plain = aislide_core::editing::create_plain("plain".into(), "Synthetic".into()).unwrap().deck;
     let tokens = design_tokens::resolve(&plain).unwrap();
     assert_eq!((tokens.source.as_str(), tokens.template_version), ("default", None));
     assert_eq!(tokens.layout_id.as_deref(), Some("blank"));

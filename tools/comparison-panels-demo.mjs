@@ -55,7 +55,7 @@ try {
     }
     panels.push({ label: panel.label, items });
   }
-  const { deck_id } = await call('create_presentation', { title: input.title, ...(values['font-family'] ? { setup: { font_family: values['font-family'] } } : {}) });
+  const { deck_id } = await call('create_presentation', { title: input.title, setup: { design_preset: 'none', ...(values['font-family'] ? { font_family: values['font-family'] } : {}) } });
   const base = await call('get_deck_summary', { deck_id });
   const spec = { version: 1, preset: 'contrast/panels', title: '', subtitle: '', data: { kind: 'comparison_panels', panels, transition: input.transition ?? false }, layout: { x: 32, y: 120, width: 1216, height: 528, show_title: false } };
   await call('get_tool_schema', { name: 'apply_operations' });

@@ -3,7 +3,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 
 fn document() -> Value {
-    execute_request(json!({"op":"create_presentation","id":"static-test","title":"Output test"})).unwrap()
+    execute_request(json!({"op":"create_presentation","id":"static-test","title":"Output test","setup":{"design_preset":"none"}})).unwrap()
 }
 
 #[test]

@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 fn run(request: Value) -> Result<Value, String> { execute_request(request).map_err(|error| error.to_string()) }
 
-fn deck(id: &str) -> Value { run(json!({"op":"create_presentation","id":id,"title":"Synthetic"})).unwrap() }
+fn deck(id: &str) -> Value { run(json!({"op":"create_presentation","id":id,"title":"Synthetic","setup":{"design_preset":"none"}})).unwrap() }
 
 fn edit(document: &Value, operations: Value) -> Result<Value, String> {
     run(json!({"op":"edit_slides","document":document,"expected_revision":document["revision"],"operations":operations}))
@@ -225,7 +225,7 @@ fn changed(document: &Value, change: impl FnOnce(&mut Vec<Value>)) -> Result<Val
 
 #[test]
 fn a_slide_of_a_report_keeps_its_id_and_its_comment_behind_a_new_one() {
-    for design in [None, Some("trust")] {
+    for design in [Some("trust"), Some("luxury")] {
         let made = reported(json!([page("Costs"), page("Team")]), design);
         assert_eq!(ids(&made), ["s1", "s2"], "{design:?}");
         let comment = json!({"id":"one","author":"Reviewer","initials":"R","timestamp":"2026-12-01T09:00:00Z","text":"Please check","x":10,"y":10});
@@ -308,7 +308,7 @@ fn has_it(answer: &Value) { assert!(matches!(&told(answer)[..], [note] if note.s
 
 #[test]
 fn a_saved_presentation_has_the_report_that_it_was_made_from() {
-    for design in [None, Some("trust")] {
+    for design in [Some("trust"), Some("luxury")] {
         let made = four_pages(design);
         let saved = saving(&made);
         has_it(&saved);
@@ -368,7 +368,7 @@ fn a_report_follows_the_slides_that_powerpoint_has_moved_and_deleted() {
     assert!(now.text("ppt/slides/slide3.xml").unwrap().contains("creationId"));
 
     // Where no slide of the report is left, neither is the report.
-    let answer = opening(&by_powerpoint(&save(&four_pages(None)), &[(256, 260)]));
+    let answer = opening(&by_powerpoint(&save(&four_pages(Some("trust"))), &[(256, 260)]));
     assert!(answer["document"].get("report").is_none() && answer["warnings"].to_string().contains("No section is left"), "{}", answer["warnings"]);
 }
 
@@ -407,9 +407,17 @@ fn a_report_that_cannot_be_read_does_not_keep_the_file_from_opening() {
 
 #[test]
 fn an_undo_brings_back_a_report_whose_sections_stand_in_another_order_than_the_slides() {
-    let made = four_pages(None);
+    let made = four_pages(Some("trust"));
     let mut turned = made["deck"].clone();
     turned["slides"].as_array_mut().unwrap().reverse();
+    // Each slide shows its number.
+    for (at, slide) in turned["slides"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let number = json!(format!("{}", at + 1));
+        for element in slide["elements"].as_array_mut().unwrap().iter_mut().filter(|element| element["id"].as_str().unwrap().ends_with("-page")) {
+            element["text"] = number.clone();
+            for run in element["format"]["paragraphs"].as_array_mut().into_iter().flatten().flat_map(|paragraph| paragraph["runs"].as_array_mut().unwrap()) { run["text"] = number.clone(); }
+        }
+    }
     let document = run(json!({"op":"new_document","id":"turned","deck":turned,"report":made["report"]})).unwrap();
     let moved = edit(&document, json!([{"op":"move","slide_id":"s4","index":3}, {"op":"move","slide_id":"s3","index":2}, {"op":"move","slide_id":"s2","index":1}])).unwrap();
     assert_eq!((ids(&moved["document"]), section_ids(&moved["document"])), (vec!["s1", "s2", "s3", "s4"], vec!["s1", "s2", "s3", "s4"]));
@@ -489,7 +497,7 @@ fn a_copy_without_the_report_has_no_title_of_it_that_no_slide_shows() {
         assert_eq!(titles(&copy("comments")["document"]), titles(document));
     }
     // What the slides show stays as it is.
-    let clean = run(json!({"op":"export_clean_copy","document":four_pages(None),"options":{"new_document_id":"copy","confirmed":true}})).unwrap();
+    let clean = run(json!({"op":"export_clean_copy","document":four_pages(Some("trust")),"options":{"new_document_id":"copy","confirmed":true}})).unwrap();
     assert_eq!(titles(&clean["document"])[..4], ["One", "Two", "Three", "Four"]);
     assert!(!clean["warnings"].to_string().contains("names of these slides"), "{}", clean["warnings"]);
 }

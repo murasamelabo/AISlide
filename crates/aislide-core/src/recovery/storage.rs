@@ -437,7 +437,7 @@ mod tests {
         fs::write(&original, b"untouched original").unwrap();
         let root = directory.path().join("recovery-v2");
         let token = CancellationToken::new();
-        let document = crate::execute_request(json!({"op":"create_presentation","id":"durable","title":"Synthetic"})).unwrap();
+        let document = crate::execute_request(json!({"op":"create_presentation","id":"durable","title":"Synthetic","setup":{"design_preset":"none"}})).unwrap();
         let change = |document: &serde_json::Value, title: &str| crate::execute_request(json!({"op":"transaction","document":document,"transaction":{
             "expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck/title","value":title}]
         }})).unwrap();

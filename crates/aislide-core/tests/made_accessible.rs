@@ -2,11 +2,11 @@
 use aislide_core::execute_request;
 use serde_json::{json, Value};
 
-const DESIGNS: [Option<&str>; 3] = [None, Some("trust"), Some("dynamic")];
+const DESIGNS: [&str; 2] = ["trust", "dynamic"];
 
 fn run(request: Value) -> Value { execute_request(request).unwrap_or_else(|error| panic!("{error}")) }
 
-fn made(sections: &Value, design: Option<&str>) -> Value {
+fn made(sections: &Value, design: &str) -> Value {
     let report = json!({"title": "Synthetic shop", "subtitle": "", "period": "2026", "source": "Synthetic data", "sections": sections});
     let compiled = run(json!({"op": "compile", "report": report, "options": {"design_preset": design}}));
     run(json!({"op": "new_document", "id": "shop", "deck": compiled["deck"], "report": compiled["report"], "parts": compiled.get("parts").cloned().unwrap_or(json!([]))}))
@@ -50,24 +50,20 @@ fn findings(document: &Value) -> Vec<String> {
 /// The chart of the sales with this number for the second month.
 fn sales(second: f64) -> Value { json!({"title": "Sales go up", "layout": "chart", "chart": {"kind": "column", "categories": ["May", "June"], "series": [{"name": "Shops", "values": [4.5, second]}]}}) }
 
-/// A chart, a table, and the steps of a process, which are one group without a design. With one a graph comes behind them.
-fn sections(design: Option<&str>) -> Value {
-    let mut sections = json!([sales(7.0), {"title": "Hours", "layout": "table", "rows": [["Team", "Hours"], ["Sales", "12"]]}, {"title": "How it goes", "layout": "process", "body": ["Ask", "Decide"]}]);
-    if design.is_some() {
-        sections.as_array_mut().unwrap().push(json!({"title": "The way", "layout": "diagram", "graph": {"nodes": [{"id": "a", "label": "Reader"}, {"id": "b", "label": "Index"}], "edges": [{"id": "e", "source": "a", "target": "b", "label": "asks"}]}}));
-    }
-    sections
+/// A chart, a table, the steps of a process and a graph.
+fn sections() -> Value {
+    json!([sales(7.0), {"title": "Hours", "layout": "table", "rows": [["Team", "Hours"], ["Sales", "12"]]}, {"title": "How it goes", "layout": "process", "body": ["Ask", "Decide"]},
+        {"title": "The way", "layout": "diagram", "graph": {"nodes": [{"id": "a", "label": "Reader"}, {"id": "b", "label": "Index"}], "edges": [{"id": "e", "source": "a", "target": "b", "label": "asks"}]}}])
 }
 
 #[test]
 fn a_new_report_describes_its_charts_and_diagrams_and_names_the_headers_of_its_tables() {
     for design in DESIGNS {
-        let new = made(&sections(design), design);
+        let new = made(&sections(), design);
         for document in [&new, &reopened(&new)] {
             assert_eq!(findings(document), Vec::<String>::new(), "{design:?}");
             assert_eq!(said(document, 0, "chart"), core("Sales go up", "Sales go up. Shops: May = 4.5; June = 7"), "{design:?}");
             assert_eq!(document["deck"]["slides"][1]["review"]["table_headers"], json!({element(document, 1, "table")["id"].as_str().unwrap(): "first_row"}), "{design:?}");
-            if design.is_none() { assert_eq!(said(document, 2, "group"), core("How it goes", "How it goes. Labels: Ask; Decide")); continue; }
             let way = said(document, 3, "group");
             let words = way["description"].as_str().unwrap();
             assert!(way["generated"] == true && way["title"] == "The way" && words.starts_with("The way. Labels: Reader; Index") && words.ends_with(". Connections: Reader -> Index (asks)"), "{design:?}: {way}");
@@ -80,7 +76,7 @@ fn a_new_report_describes_its_charts_and_diagrams_and_names_the_headers_of_its_t
 #[test]
 fn a_description_is_in_the_language_of_its_slide() {
     let japanese = json!({"title": "売り上げの\n移り変わり", "layout": "chart", "chart": {"kind": "column", "categories": ["5月", "6月"], "series": [{"name": "店舗", "values": [4.5, 7.0]}]}});
-    for design in [None, Some("trust")] {
+    for design in ["trust", "minimal"] {
         let new = made(&json!([japanese, sales(7.0)]), design);
         for document in [&new, &reopened(&new)] {
             assert_eq!(said(document, 0, "chart"), core("売り上げの 移り変わり", "売り上げの 移り変わり。店舗：5月 = 4.5、6月 = 7。"), "{design:?}");
@@ -93,7 +89,7 @@ fn a_description_is_in_the_language_of_its_slide() {
 #[test]
 fn a_description_of_the_core_follows_what_it_is_about() {
     for design in DESIGNS {
-        let new = made(&sections(design), design);
+        let new = made(&sections(), design);
         for document in [&new, &reopened(&new)] {
             let output = update(document, |report| report["sections"][0]["chart"]["series"][0]["values"][1] = json!(8.0));
             assert_eq!(output["slides"]["remade"], json!(["s1"]), "{design:?}");
@@ -126,7 +122,7 @@ fn a_description_of_the_core_follows_what_it_is_about() {
 #[test]
 fn a_detached_diagram_keeps_what_its_definition_said() {
     for design in ["trust", "dynamic"] {
-        let new = made(&sections(Some(design)), Some(design));
+        let new = made(&sections(), design);
         let way = said(&new, 3, "group");
         assert!(way["description"].as_str().unwrap().ends_with(". Connections: Reader -> Index (asks)"), "{design}: {way}");
         let detached = run(json!({"op": "detach_part", "document": new, "expected_revision": 0, "slide_id": "s4", "id": element(&new, 3, "group")["id"]}))["document"].clone();
@@ -142,7 +138,7 @@ fn a_detached_diagram_keeps_what_its_definition_said() {
 #[test]
 fn a_label_written_into_a_diagram_is_in_its_connections_too() {
     let graph = json!({"nodes": [{"id": "a", "label": "Reader"}, {"id": "b", "label": "Index", "detail": "Finds a book"}], "edges": [{"id": "e", "source": "a", "target": "b", "label": "asks"}]});
-    let new = made(&json!([{"title": "The way", "layout": "diagram", "graph": graph}]), Some("trust"));
+    let new = made(&json!([{"title": "The way", "layout": "diagram", "graph": graph}]), "trust");
     let part = element(&new, 0, "group");
     let node = part["children"].as_array().unwrap().iter().find(|child| child["text"].as_str().is_some_and(|text| text.starts_with("Index"))).unwrap();
     let mut paragraphs = node["format"]["paragraphs"].clone();
@@ -168,7 +164,7 @@ fn an_empty_corner_of_a_table_is_no_finding() {
 /// What a call composes and changes at once is described as it is in the end.
 #[test]
 fn a_slide_that_is_composed_and_changed_in_one_call_is_described_as_it_ends_up() {
-    let document = run(json!({"op": "create_presentation", "id": "composed", "title": "Synthetic"}));
+    let document = run(json!({"op": "create_presentation", "id": "composed", "title": "Synthetic", "setup": {"design_preset": "none"}}));
     let chart = json!({"kind": "chart", "chart": sales(7.0)["chart"]});
     let compose = json!({"op": "compose_slide", "slide_id": "slide-1", "id": "c", "spec": {"title": "Sales go up", "pattern": {"id": "split/1-1"}, "slots": {"left": chart, "right": {"kind": "table", "rows": [["Team", "Hours"], ["Sales", "12"]]}}}});
     let composed = step(&document, compose.clone());
@@ -187,7 +183,7 @@ fn a_slide_that_is_composed_and_changed_in_one_call_is_described_as_it_ends_up()
 
 #[test]
 fn a_composed_slide_describes_its_diagrams_as_well() {
-    let document = run(json!({"op": "create_presentation", "id": "composed", "title": "Synthetic"}));
+    let document = run(json!({"op": "create_presentation", "id": "composed", "title": "Synthetic", "setup": {"design_preset": "none"}}));
     let graph = json!({"kind": "graph", "input": {"version": 1, "title": "", "show_title": false, "nodes": [{"id": "a", "label": "Reader"}, {"id": "b", "label": "Index"}], "edges": [{"id": "e", "source": "a", "target": "b", "label": "asks"}]}});
     let table = json!({"kind": "table", "rows": [["Team", "Hours"], ["Sales", "12"]]});
     for (spec, headers) in [
@@ -224,32 +220,18 @@ fn a_report_without_a_design_names_the_texts_without_room() {
         {"title": "Yes", "layout": "statement", "body": ["We start in May."]}
     ]);
     let report = |sections: &Value| json!({"title": "Synthetic shop", "subtitle": "", "period": "2026", "source": "Synthetic data", "sections": sections});
-    let output = run(json!({"op": "compile", "report": report(&sections)}));
+    // Only versions in which a report could be without a design made such slides.
+    let output = serde_json::to_value(aislide_core::report::compile_new_fixed(serde_json::from_value(report(&sections)).unwrap(), &Default::default()).unwrap()).unwrap();
     let told = cramped(&output);
     let fields: Vec<&str> = told.iter().map(|message| message.split(" has no room").next().unwrap()).collect();
     assert_eq!(fields, ["report.sections[0].title", "report.sections[0].body[1]", "report.sections[1].rows[1][1]"], "{told:?}");
     assert!(output["issues"].as_array().unwrap().iter().all(|issue| (issue["code"] == "TEXT_OVERFLOW") == (issue["severity"] == "error")), "{}", output["issues"]);
 
-    // It is there all the same, and a change of another slide says nothing about it.
+    // It is there all the same. When the slides get a design, that has no room for these texts either and says so.
     let document = run(json!({"op": "new_document", "id": "shop", "deck": output["deck"], "report": output["report"]}));
     assert!(execute_request(json!({"op": "export_presentation", "document": document})).unwrap_err().to_string().contains("TEXT_OVERFLOW"));
-    let other = update(&document, |report| report["sections"][2]["body"][0] = json!("We start in June."));
-    assert_eq!((other["slides"]["remade"].clone(), cramped(&other)), (json!(["s3"]), Vec::new()));
-    let still = update(&document, |report| report["sections"][0]["title"] = json!("What to do"));
-    assert!(matches!(&cramped(&still)[..], [one] if one.starts_with("report.sections[0].body[1] has no room")), "{:?}", cramped(&still));
-    let better = update(&still["document"], |report| report["sections"][0]["body"][1] = json!("What a team does"));
-    assert_eq!(cramped(&better), Vec::<&str>::new());
+    let request = json!({"op": "update_report", "document": document, "expected_revision": 0, "report": document["report"], "design_preset": "trust"});
+    let error = execute_request(request).unwrap_err().to_string();
+    assert!(error.contains("report.sections[0].title is too long for the trust design"), "{error}");
 }
 
-/// A text without room that somebody has written on the slide is none of the report.
-#[test]
-fn a_text_by_hand_without_room_is_not_said_of_the_report() {
-    let long = "what a team has to do before it can open a new shop ".repeat(4);
-    let new = made(&json!([{"title": "What to do", "layout": "columns", "body": ["Short", "Two", "Three", "Four"]}]), None);
-    let cards = new["deck"]["slides"][0]["elements"].as_array().unwrap();
-    let card = &cards.iter().find(|element| element["text"] == "Two").unwrap()["id"];
-    let edited = step(&new, json!({"op": "set_rich_text", "slide_id": "s1", "id": card, "paragraphs": [{"runs": [{"text": long.trim()}]}]}));
-    let output = update(&edited, |report| report["sections"][0]["title"] = json!("What a team does"));
-    let told = cramped(&output);
-    assert!(matches!(&told[..], [one] if one.starts_with(&format!("{} on the slide s1 has no room", card.as_str().unwrap())) && one.contains("somebody has changed it on the slide") && !one.contains("report.sections")), "{told:?}");
-}

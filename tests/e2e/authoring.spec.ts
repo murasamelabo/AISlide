@@ -256,7 +256,7 @@ test('another pending edit cancels an unfinished drag without leaving a locked g
 test('text edits directly on the slide, supports multiline input and undo', async ({ page }) => {
   await openSample(page);
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(12);
-  await page.getByRole('button', { name: 'Edit title', exact: true }).dblclick();
+  await page.getByRole('button', { name: 'Edit s1-title', exact: true }).dblclick();
   const editor = page.getByRole('textbox', { name: 'Slide text editor', exact: true });
   await expect(editor).toBeVisible();
   await editor.fill('Direct slide editing\n\u65e5\u672c\u8a9e\u5165\u529b');
@@ -270,7 +270,7 @@ test('text edits directly on the slide, supports multiline input and undo', asyn
 test('escape cancels a direct edit and IME composition does not submit it', async ({ page }) => {
   await openSample(page);
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(12);
-  await page.getByRole('button', { name: 'Edit title', exact: true }).dblclick();
+  await page.getByRole('button', { name: 'Edit s1-title', exact: true }).dblclick();
   const editor = page.getByRole('textbox', { name: 'Slide text editor', exact: true });
   await editor.fill('Discard this draft');
   await editor.dispatchEvent('compositionstart');
@@ -284,7 +284,7 @@ test('escape cancels a direct edit and IME composition does not submit it', asyn
 
 test('escape cannot dismiss an on-slide commit that is already in flight', async ({ page }) => {
   await openSample(page);
-  await page.getByRole('button', { name: 'Edit title', exact: true }).dblclick();
+  await page.getByRole('button', { name: 'Edit s1-title', exact: true }).dblclick();
   const editor = page.getByRole('textbox', { name: 'Slide text editor', exact: true });
   await editor.fill('Pending commit is not a cancellation');
   let release = () => {};
@@ -310,7 +310,7 @@ test('table cells edit on the slide without a JSON editor', async ({ page }) => 
   await openSample(page);
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(12);
   await page.getByRole('button', { name: /^Slide 4:/ }).click();
-  await page.getByRole('button', { name: 'Edit data-table', exact: true }).dblclick();
+  await page.getByRole('button', { name: 'Edit s7-primary', exact: true }).dblclick();
   const cell = page.getByRole('textbox', { name: 'Table row 2 column 1', exact: true });
   await expect(cell).toBeVisible();
   await cell.fill('North America');
@@ -320,10 +320,10 @@ test('table cells edit on the slide without a JSON editor', async ({ page }) => 
 
 test('selected objects resize on the canvas and group labels edit in place', async ({ page }) => {
   await openSample(page);
-  await page.getByRole('button', { name: 'Edit title', exact: true }).click();
-  const title = page.locator('.canvas-workspace [data-element-id="title"]');
+  await page.getByRole('button', { name: 'Edit s1-title', exact: true }).click();
+  const title = page.locator('.canvas-workspace [data-element-id="s1-title"]');
   const before = await title.evaluate((node) => parseFloat((node as HTMLElement).style.width));
-  await page.getByRole('button', { name: 'Resize title', exact: true }).focus();
+  await page.getByRole('button', { name: 'Resize s1-title', exact: true }).focus();
   await page.keyboard.press('ArrowLeft');
   await expect.poll(() => title.evaluate((node) => parseFloat((node as HTMLElement).style.width))).toBe(before - 1);
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
@@ -338,7 +338,7 @@ test('selected objects resize on the canvas and group labels edit in place', asy
 test('table rows and columns can be added from the canvas editor', async ({ page }) => {
   await openSample(page);
   await page.getByRole('button', { name: /^Slide 4:/ }).click();
-  await page.getByRole('button', { name: 'Edit data-table', exact: true }).dblclick();
+  await page.getByRole('button', { name: 'Edit s7-primary', exact: true }).dblclick();
   const rows = await page.locator('.inline-table tr').count();
   const columns = await page.locator('.inline-table tr').first().locator('td').count();
   await page.getByRole('button', { name: 'Add table row', exact: true }).click();

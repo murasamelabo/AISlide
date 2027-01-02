@@ -8,7 +8,11 @@ const PAGES: [[u32; 2]; 5] = [[960, 540], [960, 720], [1058, 595], [1920, 1080],
 
 fn request(value: Value) -> Value { execute_request(value).unwrap_or_else(|error| panic!("{error}")) }
 
-fn created(setup: Value) -> Value { request(json!({"op":"create_presentation","id":"pages","title":"Pages","setup":setup})) }
+/// A new presentation, in the plain design unless `setup` names one.
+fn created(mut setup: Value) -> Value {
+    setup.as_object_mut().unwrap().entry("design_preset").or_insert(json!("none"));
+    request(json!({"op":"create_presentation","id":"pages","title":"Pages","setup":setup}))
+}
 
 fn resized(document: &Value, [width, height]: [u32; 2]) -> Value {
     request(json!({"op":"resize_canvas","document":document,"expected_revision":document["revision"],"width":width,"height":height,"mode":"scale"}))["document"].clone()
@@ -1078,8 +1082,8 @@ fn what_has_made_room_in_a_file_does_so_when_the_next_one_is_switched_on() {
 /// A deck without a design, such as a report from before the presets, gets one as soon as it needs it. Its layouts have the size of the page then, whatever that is.
 #[test]
 fn a_deck_without_a_design_gets_one_that_fits_its_page() {
-    let report = json!({"title":"The harbor","subtitle":"Summer","period":"2026","source":"Synthetic","sections":[{"title":"The way","layout":"process","body":["One","Two","Three"]}]});
-    let usual = request(json!({"op":"new_document","id":"plain","deck":request(json!({"op":"compile","report":report,"options":{}}))["deck"]}));
+    let deck: Value = serde_json::from_str(include_str!("fixtures/deck-without-design.json")).unwrap();
+    let usual = request(json!({"op":"new_document","id":"plain","deck":deck}));
     assert!(usual["deck"].get("design").is_none_or(Value::is_null));
     let theme = request(json!({"op":"design_defaults"}))["theme"].clone();
     let title = |deck: &Value| frame(deck["design"]["layouts"].as_array().unwrap().iter().find(|layout| layout["id"] == "title-content").unwrap()["elements"].as_array().unwrap().iter().find(|element| element["id"] == "title").unwrap());

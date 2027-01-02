@@ -46,7 +46,7 @@ fn deck(element: &Value) -> Value { json!({"version":1,"title":"Figures","width"
 
 /// A document with `spec` as a managed part on its first slide.
 fn managed(spec: &Value) -> Value {
-    let document = execute_request(json!({"op":"create_presentation","id":"figures","title":"Figures"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"figures","title":"Figures","setup":{"design_preset":"none"}})).unwrap();
     execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"figure","spec":spec})).unwrap_or_else(|error| panic!("{}: {error}", spec["preset"]))["document"].clone()
 }
 

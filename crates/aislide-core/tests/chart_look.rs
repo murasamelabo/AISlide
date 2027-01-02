@@ -12,7 +12,7 @@ const KINDS: [&str; 18] = ["column", "bar", "line", "pie", "doughnut", "area", "
 const EXTENDED: [&str; 6] = ["funnel", "waterfall", "histogram", "box_whisker", "treemap", "sunburst"];
 
 fn new_deck(preset: Option<&str>) -> Value {
-    let setup = Setup { design_preset: preset.map(String::from), ..Default::default() };
+    let setup = Setup { design_preset: Some(preset.unwrap_or("none").into()), ..Default::default() };
     serde_json::to_value(create_with_setup("look".into(), "Synthetic charts".into(), &setup).unwrap()).unwrap()
 }
 

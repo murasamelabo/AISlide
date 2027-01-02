@@ -81,7 +81,7 @@ const onPage = ({ op, presentation, group }) => op === 'add_picture' || presenta
 const operationsOf = (tool, input) => input.operations ?? (tool === 'compile_report' || tool.endsWith('_recipe') ? [{ op: 'compose_slide', slide_id: input.slide_id, spec: { pattern: {} } }] : []);
 const composesPattern = ({ op, spec }) => op === 'compose_slide' && Boolean(spec.pattern);
 
-// Whether a deck has the design that every new one starts with, not a preset or somebody's template. is_plain in design_presets.rs looks at the
+// Whether a deck has the plain design, not a preset or somebody's template. is_plain in design_presets.rs looks at the
 // placeholders of the layouts as well.
 const isPlain = (design) => !design || design.masters.length === 1 && design.masters[0].id === 'master-1' && design.masters[0].background === '@lt1'
   && ['blank', 'title-content', 'two-columns', 'section'].every((id) => design.layouts.some((layout) => layout.id === id));
@@ -211,8 +211,8 @@ const ONE_PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgA
 // library: loads the installed Lucide library, as for find_icons. draw: create_graph_icon of the core. cloudIcons: the catalog of the cloud icons, and
 // cloudPictures: those of some ids. vector: the asset of a handle if it is an SVG. together and concurrency: how a call sends requests side by side, and
 // how many. document: the document of an open deck by its handle. guidedInput: the input that a guided tool
-// was given or that it names by input_id. presetColors: the theme colors of a design preset, or none for a deck that has this design and keeps
-// its own colors. designTokens: the design tokens of a deck.
+// was given or that it names by input_id. presetColors: the theme colors of a design preset, or of the default one, or none for a deck that has this
+// design and keeps its own colors. designTokens: the design tokens of a deck.
 export function createIconNames({ library, draw, cloudIcons, cloudPictures, vector, together, concurrency, document, guidedInput, presetColors, designTokens }) {
   // The icons drawn last, by name, color and stroke width, or by the hash of an SVG, so that a preview and the call that applies it draw an icon once.
   const drawn = new Map();
@@ -281,7 +281,7 @@ export function createIconNames({ library, draw, cloudIcons, cloudPictures, vect
   // The colors that an icon meets: those of the slide it goes to, as the call leaves it, of a guided deck, whose brand color the call may
   // change, of the design of a report, or of the theme in the input.
   function surroundings(tool, input, around, { deck, preset, operations, tokens }) {
-    if (deck && !preset) {
+    if (deck && !preset && !input.theme) {
       const { slide_id } = around.findLast((object) => object.slide_id) ?? {};
       const slide = deck.slides.find(({ id }) => id === slide_id) ?? { inherit_background: true };
       return { ...slideColors(deck.design, slideAfter(slide, operations, deck.design, tokens)), ...(tool === 'apply_graph' ? { groups: groupsAfter(input) } : {}) };
@@ -312,7 +312,8 @@ export function createIconNames({ library, draw, cloudIcons, cloudPictures, vect
       // It answers with a graph that the client sends on, and an icon by name stays a name in it (keepNames).
       if (tool === 'layout_graph') return input;
       const deck = input.deck_id && document(input.deck_id).deck;
-      const preset = input.design_preset && await presetColors(input.design_preset, { signal }, deck);
+      // A new report gets the default design where nobody names one.
+      const preset = (input.design_preset || tool === 'compile_report' && !deck) && await presetColors(input.design_preset, { signal }, deck);
       const operations = operationsOf(tool, input);
       const tokens = deck && !preset && await tokensFor(deck, operations, named, { signal });
       const { icons, ...renderer } = names.every(isCloud) ? {} : await library();

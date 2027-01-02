@@ -2,9 +2,8 @@
 use serde_json::{Value, json};
 
 fn text_deck(slides: usize) -> Value {
-    let report = execute_request(json!({"op":"sample"})).unwrap();
-    let compiled = execute_request(json!({"op":"compile","report":report})).unwrap();
-    let mut deck = compiled["deck"].clone();
+    // The deck of the sample report as versions made it in which a report could be without a design.
+    let mut deck: Value = serde_json::from_str(include_str!("fixtures/deck-without-design.json")).unwrap();
     let slide = deck["slides"][0].clone();
     deck["slides"] = Value::Array((0..slides).map(|index| {
         let mut copy = slide.clone();
@@ -467,7 +466,7 @@ fn zip64_remains_rejected_before_archive_expansion() {
 
 #[test]
 fn recovery_session_validates_both_receipt_chains_and_immutable_origin() {
-    let document = execute_request(json!({"op":"create_presentation","id":"recovery-chain","title":"Start"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"recovery-chain","title":"Start","setup":{"design_preset":"none"}})).unwrap();
     let edit = |document: &Value, title: &str| execute_request(json!({"op":"transaction","document":document,"transaction":{
         "expected_revision":document["revision"],"expected_hash":document["hash"],
         "operations":[{"op":"replace","path":"/deck/title","value":title}]
@@ -566,7 +565,7 @@ fn recovery_policy_requires_v2_consent_and_rejects_stale_generations() {
     let prepare = |state: &Value, generation: u64, action: Value, now: u64| execute_request(json!({
         "op":"prepare_recovery","state":state,"expected_generation":generation,"action":action,"now_ms":now
     }));
-    let document = execute_request(json!({"op":"create_presentation","id":"stored","title":"Stored"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"stored","title":"Stored","setup":{"design_preset":"none"}})).unwrap();
     let envelope = json!({"format":"aislide.session","version":4,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null});
     let save = json!({"op":"save","envelope":envelope,"filename":"Stored.pptx"});
     assert!(prepare(&initial, 0, save.clone(), 1000).is_err());
@@ -613,7 +612,7 @@ fn recovery_entry(document: &Value, payload: &str) -> Value {
 /// A copy of unsaved work may be of any shape in another version. The answer has to come before anything reads it.
 #[test]
 fn a_session_copy_of_another_version_is_refused_with_the_way_out() {
-    let document = execute_request(json!({"op":"create_presentation","id":"stored","title":"Stored"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"stored","title":"Stored","setup":{"design_preset":"none"}})).unwrap();
     let envelope = json!({"format":"aislide.session","version":4,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null});
     let answers = |envelope: &Value| {
         let payload = envelope.to_string();
@@ -656,7 +655,7 @@ fn a_changed_recovery_payload_is_refused_although_its_integrity_was_made_anew() 
         let payload = json!({"format":"aislide.session","version":4,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null}).to_string();
         execute_request(json!({"op":"verify_recovery_record","entry":entry(&payload),"payload":payload})).map_err(|error| error.to_string())
     }
-    let document = execute_request(json!({"op":"create_presentation","id":"forged","title":"Stored"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"forged","title":"Stored","setup":{"design_preset":"none"}})).unwrap();
     assert!(verify(&document, |payload| recovery_entry(&document, payload)).is_ok());
     let mut changed = document.clone();
     changed["deck"]["title"] = json!("Changed in the store");

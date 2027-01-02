@@ -51,7 +51,7 @@ fn javascript_lab_export_accepts_only_explicit_trusted_kinds_and_preserves_sourc
     spec["data"]["spec"]["appearance"]=json!("showcase");
     spec["title"]=json!("JavaScript実験 </script>");
     spec["layout"]=json!({"x":0,"y":0,"width":1280,"height":720,"show_title":true});
-    let document=execute_request(json!({"op":"create_presentation","id":"js-lab","title":"Synthetic JavaScript lab"})).unwrap();
+    let document=execute_request(json!({"op":"create_presentation","id":"js-lab","title":"Synthetic JavaScript lab","setup":{"design_preset":"none"}})).unwrap();
     let inserted=execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"lab","spec":spec})).unwrap();
     let document=&inserted["document"];
     let before=execute_request(json!({"op":"export_presentation","document":document})).unwrap();
@@ -104,7 +104,7 @@ fn hidden_title_minimum_frame_exports_typed_content_but_javascript_labs_keep_the
     for (height,lab_fits) in [(400,false),(479,false),(480,true)] {
         let mut spec=example.clone();
         spec["layout"]=json!({"x":0,"y":0,"width":960,"height":height,"show_title":false});
-        let document=execute_request(json!({"op":"create_presentation","id":"short-frame","title":"Synthetic short interactive"})).unwrap();
+        let document=execute_request(json!({"op":"create_presentation","id":"short-frame","title":"Synthetic short interactive","setup":{"design_preset":"none"}})).unwrap();
         let inserted=execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"short","spec":spec})).unwrap();
         let document=&inserted["document"];
         // The typed export recompiles the part from its native frame and keeps show_title, so the 960x400 minimum holds there.
@@ -141,7 +141,7 @@ fn lab_frame_finding_only_concerns_interactive_parts_below_the_lab_minimum() {
     titled["layout"]=json!({"x":0,"y":0,"width":1280,"height":720,"show_title":true});
     let mut small_static=entry("list/icon-rows");
     small_static["layout"]=json!({"x":48,"y":120,"width":400,"height":300,"show_title":false});
-    let mut document=execute_request(json!({"op":"create_presentation","id":"lab-frame","title":"Synthetic frames"})).unwrap();
+    let mut document=execute_request(json!({"op":"create_presentation","id":"lab-frame","title":"Synthetic frames","setup":{"design_preset":"none"}})).unwrap();
     for (id,spec) in [("titled",titled),("small",small_static)] {
         let revision=document["revision"].clone();
         document=execute_request(json!({"op":"insert_part","document":document,"expected_revision":revision,"slide_id":"slide-1","id":id,"spec":spec})).unwrap()["document"].clone();
@@ -191,7 +191,7 @@ fn copilot_export_matches_observed_reference_and_json_string_without_changing_so
     let catalog=execute_request(json!({"op":"part_catalog"})).unwrap();
     let mut spec=catalog["presets"].as_array().unwrap().iter().find(|entry|entry["id"]=="interactive/dashboard").unwrap()["example"].clone();
     spec["data"]["spec"]["source"]=json!("</script><img src=x onerror=globalThis.injected=true>");
-    let original=execute_request(json!({"op":"create_presentation","id":"copilot-export","title":"Synthetic Copilot format experiment"})).unwrap();
+    let original=execute_request(json!({"op":"create_presentation","id":"copilot-export","title":"Synthetic Copilot format experiment","setup":{"design_preset":"none"}})).unwrap();
     let inserted=execute_request(json!({"op":"insert_part","document":original,"expected_revision":0,"slide_id":"slide-1","id":"experiment","spec":spec})).unwrap();
     let document=&inserted["document"];
     let before=execute_request(json!({"op":"export_presentation","document":document})).unwrap();
@@ -261,7 +261,7 @@ fn content_manifest_has_its_own_identity_and_rejects_unsafe_runtime_urls() {
 fn content_addin_export_is_explicit_readonly_and_preserves_both_fallback_layers() {
         let catalog=execute_request(json!({"op":"part_catalog"})).unwrap();
         let spec=&catalog["presets"].as_array().unwrap().iter().find(|entry|entry["id"]=="interactive/dashboard").unwrap()["example"];
-        let original=execute_request(json!({"op":"create_presentation","id":"office-export","title":"Synthetic example"})).unwrap();
+        let original=execute_request(json!({"op":"create_presentation","id":"office-export","title":"Synthetic example","setup":{"design_preset":"none"}})).unwrap();
         let inserted=execute_request(json!({"op":"insert_part","document":original,"expected_revision":0,"slide_id":"slide-1","id":"interactive","spec":spec})).unwrap();
         let document=&inserted["document"];
         let before=execute_request(json!({"op":"export_presentation","document":document})).unwrap();
@@ -304,7 +304,7 @@ fn an_interactive_part_on_another_page_names_the_way_back() {
     let catalog=execute_request(json!({"op":"part_catalog"})).unwrap();
     let mut spec=catalog["presets"].as_array().unwrap().iter().find(|entry|entry["id"]=="interactive/summary").unwrap()["example"].clone();
     spec["layout"]=json!({"x":0,"y":0,"width":1280,"height":720,"show_title":true});
-    let document=execute_request(json!({"op":"create_presentation","id":"page","title":"Synthetic page"})).unwrap();
+    let document=execute_request(json!({"op":"create_presentation","id":"page","title":"Synthetic page","setup":{"design_preset":"none"}})).unwrap();
     let made=execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"part","spec":spec})).unwrap()["document"].clone();
     for (width,height,advice) in [(1920,1080,"Bring the page back to 1280 x 720 with resize_canvas"),(1280,960,"came from a page of other proportions. Undo the change of the page")] {
         let there=execute_request(json!({"op":"resize_canvas","document":made,"expected_revision":1,"width":width,"height":height,"mode":"scale"})).unwrap()["document"].clone();

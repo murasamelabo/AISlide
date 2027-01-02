@@ -297,7 +297,7 @@ fn graph_labels_are_embedded_in_their_shapes_and_preflight_reads_the_text_frames
     assert_eq!(left["children"].as_array().unwrap().iter().map(|child| child["type"].as_str().unwrap()).collect::<Vec<_>>(), ["shape", "picture"]);
     assert_eq!(nested_child(&rendered, "-g-left")["text"], "Left");
     assert_eq!(graph_child(&rendered, "-g-right")["text"], "Right");
-    let document = execute_request(json!({"op":"create_presentation","id":"embedded-preflight","title":"Embedded labels"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"embedded-preflight","title":"Embedded labels","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"flow","spec":spec})).unwrap();
     let preflight = execute_request(json!({"op":"preflight_presentation","document":inserted["document"]})).unwrap();
     let frame_findings: Vec<_> = preflight["findings"].as_array().unwrap().iter().filter(|finding| ["TEXT_OVERLAP", "CONNECTOR_LABEL_INTERFERENCE"].contains(&finding["code"].as_str().unwrap())
@@ -343,7 +343,7 @@ fn feedback_creation_diagnostics_report_badges_wrapping_and_shrink_limits() {
 #[test]
 fn feedback_graph_mutations_return_final_diagnostics_outside_document_and_history() {
     let spec = boundary_feedback_graph();
-    let document = execute_request(json!({"op":"create_presentation","id":"diagnostic-session","title":"Diagnostics"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"diagnostic-session","title":"Diagnostics","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"flow","spec":spec})).unwrap();
     assert!(inserted["document"].get("diagnostics").is_none());
     assert!(inserted["receipt"].get("diagnostics").is_none());
@@ -372,7 +372,7 @@ fn feedback_preflight_suppresses_only_verified_own_graph_badge_pairs() {
         "nodes":[{"id":"source","label":"Source","x":64,"y":160,"width":160,"height":80},{"id":"target","label":"Target","x":560,"y":160,"width":160,"height":80}],
         "edges":[{"id":"flow","source":"source","target":"target","source_port":"right","target_port":"left","badge":{"number":5}}]
     });
-    let document = execute_request(json!({"op":"create_presentation","id":"badge-provenance","title":"Known badges"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"badge-provenance","title":"Known badges","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"known","spec":spec})).unwrap();
     let report = execute_request(json!({"op":"preflight_presentation","document":inserted["document"]})).unwrap();
     assert!(!report["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "CONNECTOR_BADGE_OVERLAP"));
@@ -473,7 +473,7 @@ fn feedback_strict_labels_accept_clear_frames_and_report_headers_and_prior_label
     spec["edges"][0]["label_placement"] = json!({"position":0.5,"side":"above","offset":8,"on_overlap":"error"});
     let strict = execute_request(json!({"op":"create_graph","id":"clear-strict","spec":spec})).unwrap();
     assert_eq!(graph_rect(graph_child(&strict, "-et-request")), [377.5,172.0,53.0,28.0]);
-    let document = execute_request(json!({"op":"create_presentation","id":"strict-history","title":"Strict labels"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"strict-history","title":"Strict labels","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"flow","spec":spec})).unwrap();
     let saved = execute_request(json!({"op":"export_presentation","document":inserted["document"]})).unwrap();
     let opened = execute_request(json!({"op":"open_presentation","id":"strict-open","base64":saved["base64"]})).unwrap();
@@ -511,7 +511,7 @@ fn review_strict_collision_checks_later_warn_labels_in_both_orders_atomically() 
     let mut spec = graph();
     spec["nodes"][1]["y"] = json!(160); spec["nodes"][1]["height"] = json!(96);
     spec["edges"][0]["label_placement"] = json!({"position":0.5,"side":"above","offset":8,"on_overlap":"error"});
-    let document = execute_request(json!({"op":"create_presentation","id":"review-strict","title":"Strict labels"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"review-strict","title":"Strict labels","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"flow","spec":spec})).unwrap();
     let before = inserted["document"].clone();
     let mut second = spec["edges"][0].clone(); second["id"] = json!("second");
@@ -534,7 +534,7 @@ fn review_strict_collision_checks_later_warn_labels_in_both_orders_atomically() 
 #[test]
 fn feedback_native_roundtrip_undo_and_strict_failure_are_atomic() {
     let spec = feedback_graph();
-    let document = execute_request(json!({"op":"create_presentation","id":"feedback-history","title":"Feedback history"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"feedback-history","title":"Feedback history","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"flow","spec":spec})).unwrap();
     let before = inserted["document"].clone();
     let preflight = execute_request(json!({"op":"preflight_presentation","document":before})).unwrap();
@@ -590,7 +590,7 @@ fn review_strict_collision_checks_automatic_fallback_in_both_orders() {
     let automatic = graph_rect(graph_child(&warning, "-et-automatic"));
     assert!(["-et-above", "-et-below"].iter().any(|suffix| rects_overlap(automatic, graph_rect(graph_child(&warning, suffix)))));
     for index in [0, 1] { spec["edges"][index]["label_placement"]["on_overlap"] = json!("error"); }
-    let document = execute_request(json!({"op":"create_presentation","id":"review-fallback-document","title":"Strict fallback"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"review-fallback-document","title":"Strict fallback","setup":{"design_preset":"none"}})).unwrap();
     for reverse in [false, true] {
         let mut candidate = spec.clone();
         if reverse { candidate["edges"].as_array_mut().unwrap().reverse(); }
@@ -729,7 +729,7 @@ fn review_bounded_layout_refits_cjk_soft_widow_after_final_geometry() {
     let layout = json!({"x":24,"y":36,"width":1080,"height":512,"show_title":false});
     let part = json!({"version":1,"preset":"diagram/custom","title":spec["title"],"data":{"kind":"diagram","graph":spec},"layout":layout});
     let bounded = execute_request(json!({"op":"create_part","id":"review-widow","spec":part})).unwrap();
-    let document = execute_request(json!({"op":"create_presentation","id":"review-widow-document","title":"Final detail fitting"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"review-widow-document","title":"Final detail fitting","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":0,"expected_hash":document["hash"],"operations":[{
         "op":"add_graph","slide_id":"slide-1","id":"review-widow","spec":spec,"layout":layout
     }]})).unwrap();
@@ -784,7 +784,7 @@ fn review_bounded_layout_preserves_hard_lines_font_floor_and_unaffected_details(
     ] {
         let spec = json!({"version":1,"title":"Bounded paragraph controls",
             "nodes":[{"id":"detail","label":"A","detail":detail,"detail_font_size":size,"x":80,"y":100,"width":width,"height":160}]});
-        let document = execute_request(json!({"op":"create_presentation","id":"review-bounded-controls","title":"Bounded paragraph controls"})).unwrap();
+        let document = execute_request(json!({"op":"create_presentation","id":"review-bounded-controls","title":"Bounded paragraph controls","setup":{"design_preset":"none"}})).unwrap();
         let inserted = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":0,"expected_hash":document["hash"],"operations":[{
             "op":"add_graph","slide_id":"slide-1","id":"flow","spec":spec,"layout":{"x":24,"y":36,"width":layout_width,"height":424,"show_title":false}
         }]})).unwrap();
@@ -866,7 +866,7 @@ fn graph_bounded_annotations_honor_declared_font_minimum_and_reopen() {
         spec["edges"][0]["badge"] = json!({"number":2,"position":0.75,"size":24,"font_size":size});
         spec["groups"] = json!([{"id":"boundary","label":"Boundary","x":0,"y":88,"width":1000,"height":400,"padding":8,"header_height":32,"header_font_size":size}]);
         for node in spec["nodes"].as_array_mut().unwrap() { node["group"] = json!("boundary"); }
-        let document = execute_request(json!({"op":"create_presentation","id":"bounded-annotations","title":"Annotation size"})).unwrap();
+        let document = execute_request(json!({"op":"create_presentation","id":"bounded-annotations","title":"Annotation size","setup":{"design_preset":"none"}})).unwrap();
         let inserted = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":0,"expected_hash":document["hash"],"operations":[{
             "op":"add_graph","slide_id":"slide-1","id":"architecture","spec":spec,"layout":{"x":64,"y":144,"width":1152,"height":512,"show_title":true}
         }]})).unwrap();
@@ -965,7 +965,7 @@ fn graph_manual_routes_offsets_preserve_nodes_native_metadata_and_undo() {
     spec["edges"][0]["start_arrow"] = json!(true); spec["edges"][0]["dashed"] = json!(true);
     spec["edges"].as_array_mut().unwrap().push(graph()["edges"][0].clone());
     spec["edges"][1]["id"] = json!("parallel");
-    let document = execute_request(json!({"op":"create_presentation","id":"manual-graph","title":"Manual graph"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"manual-graph","title":"Manual graph","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"architecture","spec":spec})).unwrap();
     let original = &inserted["document"]["deck"]["slides"][0]["elements"][0];
     let children = original["children"].as_array().unwrap();
@@ -1123,7 +1123,7 @@ fn node_icon(color: &str) -> Value {
 
 #[test]
 fn graph_noop_update_preserves_other_parts_order_and_receipt() {
-    let mut document = execute_request(json!({"op":"create_presentation","id":"graph-order","title":"Synthetic graph order"})).unwrap();
+    let mut document = execute_request(json!({"op":"create_presentation","id":"graph-order","title":"Synthetic graph order","setup":{"design_preset":"none"}})).unwrap();
     for id in ["first", "second"] {
         let added = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":id,"spec":graph()})).unwrap();
         document = added["document"].clone();
@@ -1145,7 +1145,7 @@ fn graph_updates_preserve_inserted_part_layout_and_noop_hash() {
     let spec = graph();
     let layout = json!({"x":24,"y":36,"width":1152,"height":424,"show_title":false});
     let part = json!({"version":1,"preset":"diagram/custom","title":spec["title"],"subtitle":spec["subtitle"],"data":{"kind":"diagram","graph":spec},"layout":layout});
-    let document = execute_request(json!({"op":"create_presentation","id":"graph-part-layout","title":"Layout"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"graph-part-layout","title":"Layout","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"architecture","spec":part})).unwrap();
     let before = &inserted["document"];
     let original = &before["deck"]["slides"][0]["elements"][0];
@@ -1341,7 +1341,7 @@ fn bounded_graph_part_font_hierarchy(presentation: &str) {
     assert_hierarchy(&bounded);
     assert_eq!(text_frame(&find(&bounded, "-n-client"))[3], text_frame(&find(&original, "-n-client"))[3] / 2.0);
     assert_eq!(find(&bounded, "-n-client")["stroke_width"], find(&original, "-n-client")["stroke_width"]);
-    let document = execute_request(json!({"op":"create_presentation","id":"bounded-hierarchy","title":"Hierarchy"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"bounded-hierarchy","title":"Hierarchy","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"hierarchy","spec":part})).unwrap();
     let saved = execute_request(json!({"op":"export_presentation","document":inserted["document"]})).unwrap();
     let opened = execute_request(json!({"op":"open_presentation","id":"hierarchy-open","base64":saved["base64"]})).unwrap();
@@ -1432,7 +1432,7 @@ fn graph_node_detail_validation_and_schema_are_bounded() {
 fn graph_node_details_and_hidden_title_roundtrip_update_and_undo() {
     for presentation in ["card","icon"] {
         let spec=detailed_graph(presentation);
-        let document=execute_request(json!({"op":"create_presentation","id":"detail-history","title":"Details"})).unwrap();
+        let document=execute_request(json!({"op":"create_presentation","id":"detail-history","title":"Details","setup":{"design_preset":"none"}})).unwrap();
         let inserted=execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"architecture","spec":spec})).unwrap();
         let saved=execute_request(json!({"op":"export_presentation","document":inserted["document"]})).unwrap();
         let opened=execute_request(json!({"op":"open_presentation","id":"detail-open","base64":saved["base64"]})).unwrap();
@@ -1729,7 +1729,7 @@ fn cloud_graph_icon_images_preserve_source_aspect_and_all_kind_ports() {
 #[test]
 fn cloud_graph_native_roundtrip_child_update_ungroup_and_exact_undo() {
     let spec = cloud_graph();
-    let document = execute_request(json!({"op":"create_presentation","id":"cloud-history","title":"Synthetic cloud"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"cloud-history","title":"Synthetic cloud","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"architecture","spec":spec})).unwrap();
     let saved = execute_request(json!({"op":"export_presentation","document":inserted["document"]})).unwrap();
     let opened = execute_request(json!({"op":"open_presentation","id":"cloud-open","base64":saved["base64"]})).unwrap();
@@ -1885,7 +1885,7 @@ fn graph_icons_follow_nodes_for_all_shapes_without_changing_connection_sites() {
 #[test]
 fn graph_icon_metadata_reopens_replaces_removes_and_undoes_with_stale_image_protection() {
     let mut spec = graph(); spec["nodes"][0]["icon"] = node_icon("#0017c1");
-    let document = execute_request(json!({"op":"create_presentation","id":"graph-icons","title":"Icon history"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"graph-icons","title":"Icon history","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"architecture","spec":spec})).unwrap();
     let saved = execute_request(json!({"op":"export_presentation","document":inserted["document"]})).unwrap();
     let opened = execute_request(json!({"op":"open_presentation","id":"icons-open","base64":saved["base64"]})).unwrap();
@@ -2056,7 +2056,7 @@ fn graph_ports_match_native_shape_connection_sites() {
 
 #[test]
 fn element_commands_duplicate_managed_graphs_and_remove_attached_edges_atomically() {
-    let document = execute_request(json!({"op":"create_presentation","id":"element-commands","title":"Objects"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"element-commands","title":"Objects","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"architecture","spec":graph()})).unwrap();
     let duplicated = execute_request(json!({"op":"edit_elements","document":inserted["document"],"expected_revision":1,"slide_id":"slide-1","operations":[{"op":"duplicate","id":"architecture","new_id":"copy"}]})).unwrap();
     assert_eq!(duplicated["document"]["parts"].as_array().unwrap().len(), 2);
@@ -2070,7 +2070,7 @@ fn element_commands_duplicate_managed_graphs_and_remove_attached_edges_atomicall
 /// The copy of a diagram has names of its own, as if it had been drawn under its ID, so an update of either finds what somebody has set in it.
 #[test]
 fn a_copied_diagram_keeps_what_is_set_in_it_when_it_changes() {
-    let document = execute_request(json!({"op":"create_presentation","id":"copied-graph","title":"Objects"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"copied-graph","title":"Objects","setup":{"design_preset":"none"}})).unwrap();
     let document = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"flow","spec":graph()})).unwrap()["document"].clone();
     let select = |operation: Value, clipboard: &Value| execute_request(json!({"op":"edit_selection","document":document,"expected_revision":1,"slide_id":"slide-1","operation":operation,"clipboard":clipboard})).unwrap();
     let mut clipboard = select(json!({"op":"copy","ids":["flow"],"format":"keep_source_formatting"}), &Value::Null)["clipboard"].clone();
@@ -2123,7 +2123,7 @@ fn the_longest_ids_of_a_part_and_of_its_nodes_fit_in_the_names() {
 fn an_update_that_gives_the_entries_other_ids_says_so() {
     let spec = |nodes: &[(&str, &str)]| json!({"version":1,"title":"Search","show_title":false,"edges":[],
         "nodes":nodes.iter().enumerate().map(|(index, (id, label))| json!({"id":id,"label":label,"x":40 + 260 * index,"y":120,"width":200,"height":80})).collect::<Vec<_>>()});
-    let document = execute_request(json!({"op":"create_presentation","id":"renumbered","title":"Search"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"renumbered","title":"Search","setup":{"design_preset":"none"}})).unwrap();
     let document = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"flow","spec":spec(&[("n1", "Documents"), ("n2", "Index")])})).unwrap()["document"].clone();
     let update = |document: &Value, spec: Value| {
         let updated = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"update_graph","slide_id":"slide-1","id":"flow","spec":spec}]})).unwrap();
@@ -2156,7 +2156,7 @@ fn an_update_that_gives_the_entries_other_ids_says_so() {
 /// What a diagram has left on the slide keeps its names, so another diagram there needs an ID of its own.
 #[test]
 fn a_diagram_that_was_taken_apart_leaves_its_names_in_use() {
-    let document = execute_request(json!({"op":"create_presentation","id":"apart","title":"Objects"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"apart","title":"Objects","setup":{"design_preset":"none"}})).unwrap();
     let document = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"flow","spec":graph()})).unwrap()["document"].clone();
     let document = execute_request(json!({"op":"detach_part","document":document,"expected_revision":1,"slide_id":"slide-1","id":"flow"})).unwrap()["document"].clone();
     let document = execute_request(json!({"op":"edit_selection","document":document,"expected_revision":2,"slide_id":"slide-1","operation":{"op":"ungroup","ids":["flow"]}})).unwrap()["transaction"]["document"].clone();
@@ -2242,7 +2242,7 @@ fn lane_part(graph: Value) -> Value {
 }
 
 fn lane_result(graph: Value) -> Value {
-    let document = execute_request(json!({"op":"create_presentation","id":"lanes-document","title":"Lanes"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"lanes-document","title":"Lanes","setup":{"design_preset":"none"}})).unwrap();
     execute_request(json!({"op":"apply_operations","document":document,"expected_revision":0,"expected_hash":document["hash"],"operations":[
         {"op":"add_part","slide_id":"slide-1","id":"lanes","spec":lane_part(graph)}
     ]})).unwrap()
@@ -2459,7 +2459,7 @@ fn issue97_detail_nodes_wrap_headings_by_default_report_shrink_diagnostics_and_n
         let no_detail = json!({"id":"no_detail","label":"追加の処理・必要なとき","font_size":15,"x":260,"y":40,"width":170,"height":165});
         json!({"version":1,"title":"Wrap vs shrink","show_title":false,"nodes":[with_detail, no_detail],"edges":[],"groups":[]})
     };
-    let document = execute_request(json!({"op":"create_presentation","id":"issue97","title":"Issue 97"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"issue97","title":"Issue 97","setup":{"design_preset":"none"}})).unwrap();
     for fit in [None, Some("wrap")] {
         let part = json!({"version":1,"preset":"diagram/custom","title":"Wrap vs shrink","data":{"kind":"diagram","graph":base_spec(fit)},"layout":{"x":64,"y":144,"width":1152,"height":512,"show_title":false}});
         let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"diag","spec":part})).unwrap();
@@ -2645,7 +2645,7 @@ fn issue141_a_label_without_a_one_line_position_still_wraps_and_the_wrap_is_repo
     let message = finding["message"].as_str().unwrap();
     assert!(message.contains("2 lines") && message.contains("label_placement"), "{message}");
     // The result of a transaction that draws the diagram carries the same finding.
-    let document = execute_request(json!({"op":"create_presentation","id":"issue141-document","title":"Synthetic"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"issue141-document","title":"Synthetic","setup":{"design_preset":"none"}})).unwrap();
     let part = json!({"version":1,"preset":"diagram/custom","title":"Gap","data":{"kind":"diagram","graph":spec}});
     let added = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":0,"expected_hash":document["hash"],"operations":[{"op":"add_part","slide_id":"slide-1","id":"p1","spec":part}]})).unwrap();
     let reported: Vec<_> = added["diagnostics"]["findings"].as_array().unwrap().iter().map(|finding| (finding["code"].as_str().unwrap(), finding["entity_id"].as_str().unwrap(), finding["slide_id"].as_str().unwrap())).collect();
@@ -2823,7 +2823,7 @@ fn issue159_edits_and_preflight_name_the_node_whose_label_is_drawn_smaller() {
 #[test]
 fn issue159_a_layout_that_reduces_a_detail_is_reported() {
     let graph = json!({"version":1,"title":"構成","show_title":false,"nodes":[{"id":"n","label":"見出し","detail":"説明の文が二行に渡る長さになっている場合の例です","font_size":28,"detail_font_size":16,"x":40,"y":40,"width":240,"height":120}],"edges":[]});
-    let part = |height: u32| execute_request(json!({"op":"create_presentation","id":"issue159","title":"Layout"})).and_then(|document| execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"part",
+    let part = |height: u32| execute_request(json!({"op":"create_presentation","id":"issue159","title":"Layout","setup":{"design_preset":"none"}})).and_then(|document| execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"part",
         "spec":{"version":1,"preset":"diagram/custom","title":"構成","data":{"kind":"diagram","graph":graph},"layout":{"x":64,"y":100,"width":1152,"height":height,"show_title":false}}}))).unwrap();
     let detail = |result: &Value| embedded_label(&result["document"]["deck"]["slides"][0]["elements"][0], "-nd-n")["font_size"].as_f64().unwrap();
     let reported = |result: &Value| result["diagnostics"]["findings"].as_array().unwrap().iter().filter(|finding| finding["code"] == "GRAPH_NODE_DETAIL_SHRUNK").cloned().collect::<Vec<_>>();
@@ -2848,7 +2848,7 @@ fn issue159_a_layout_that_reduces_a_detail_is_reported() {
 #[test]
 fn a_revision_keeps_the_diagnostics_of_the_diagram_that_it_leaves() {
     let mut spec = boundary_feedback_graph();
-    let document = execute_request(json!({"op":"create_presentation","id":"revised-graph","title":"Diagnostics"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"revised-graph","title":"Diagnostics","setup":{"design_preset":"none"}})).unwrap();
     let document = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"flow","spec":spec})).unwrap()["document"].clone();
     spec["nodes"][0]["label"] = json!("Origin");
     let mut request = json!({"op":"preview_slide_revision","document":document,"expected_revision":1,"expected_hash":document["hash"],"slide_id":"slide-1","edits":[{"op":"update_graph","id":"flow","spec":spec}]});

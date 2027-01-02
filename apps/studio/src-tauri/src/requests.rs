@@ -303,7 +303,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let gate = RequestGate::default();
             let guard = gate.begin("g38", "synthetic").unwrap();
-            let document = guard.execute(serde_json::json!({"op":"create_presentation","id":"native-capacity","title":"Synthetic"})).await.unwrap();
+            let document = guard.execute(serde_json::json!({"op":"create_presentation","id":"native-capacity","title":"Synthetic","setup":{"design_preset":"none"}})).await.unwrap();
             let mut deck = document["deck"].clone();
             let slide = deck["slides"][0].clone();
             deck["slides"] = serde_json::json!((0..256).map(|index| { let mut copy = slide.clone(); copy["id"] = serde_json::json!(format!("s{index}")); copy }).collect::<Vec<_>>());

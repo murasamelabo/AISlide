@@ -27,7 +27,7 @@ fn part(graph: Value) -> Value {
     json!({"version":1,"preset":"diagram/custom","title":"Topology","subtitle":"","data":{"kind":"diagram","graph":graph},"layout":{"x":64,"y":104,"width":1152,"height":512,"show_title":false}})
 }
 
-fn new_document() -> Value { execute_request(json!({"op":"create_presentation","id":"issue80","title":"Synthetic"})).unwrap() }
+fn new_document() -> Value { execute_request(json!({"op":"create_presentation","id":"issue80","title":"Synthetic","setup":{"design_preset":"none"}})).unwrap() }
 
 fn answer(document: &Value, operations: Value) -> Value {
     execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations})).unwrap()

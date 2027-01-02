@@ -440,7 +440,7 @@ fn composition_part_blocks_accept_briefing_presets() {
 }
 
 fn preflight_part(preset: &str, id: &str) -> Value {
-    let document = execute_request(json!({"op":"create_presentation","id":format!("small-{id}"),"title":"Small text"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":format!("small-{id}"),"title":"Small text","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":id,"spec":example(preset)})).unwrap();
     execute_request(json!({"op":"preflight_presentation","document":inserted["document"],"options":{"page_indices":[0]}})).unwrap()
 }
@@ -490,7 +490,7 @@ fn issue18_ordinary_small_text_is_still_a_warning() {
 
 #[test]
 fn pr21_manually_shrunken_stale_part_text_stays_a_warning() {
-    let document = execute_request(json!({"op":"create_presentation","id":"stale-small","title":"Stale text"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"stale-small","title":"Stale text","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,
         "slide_id":"slide-1","id":"part","spec":example("list-horizontal/icon-cards")})).unwrap();
     let children = inserted["document"]["deck"]["slides"][0]["elements"][0]["children"].as_array().unwrap();
@@ -518,7 +518,7 @@ fn issue18_part_text_the_author_can_resize_is_still_a_warning() {
     // Comparison panels have a body_size lever (16-28px), so their text is not fixed typography and must keep warning.
     let spec = json!({"version":1,"preset":"contrast/panels","title":"panels","data":{"kind":"comparison_panels","panels":[
         {"label":"Before","body_size":18,"items":[{"text":"Row"}]},{"label":"After","body_size":18,"items":[{"text":"Row"}]}]}});
-    let document = execute_request(json!({"op":"create_presentation","id":"controlled","title":"Controlled"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"controlled","title":"Controlled","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"part","spec":spec})).unwrap();
     let report = execute_request(json!({"op":"preflight_presentation","document":inserted["document"],"options":{"page_indices":[0],"min_font_size":20}})).unwrap();
     let findings = small_text(&report);
@@ -527,7 +527,7 @@ fn issue18_part_text_the_author_can_resize_is_still_a_warning() {
 }
 
 fn preflight_spec(spec: Value, id: &str, floor: f64) -> Value {
-    let document = execute_request(json!({"op":"create_presentation","id":format!("sized-{id}"),"title":"Body size"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":format!("sized-{id}"),"title":"Body size","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"part","spec":spec})).unwrap();
     execute_request(json!({"op":"preflight_presentation","document":inserted["document"],"options":{"page_indices":[0],"min_font_size":floor}})).unwrap()
 }
@@ -833,7 +833,7 @@ fn issue139_lines(element: &Value) -> (Vec<f64>, Vec<&Value>) {
 /// The findings of preflight for a slide that holds `spec` as a managed part, without the ones that are information and without the
 /// fonts that this machine lacks, which are not the part's.
 fn issue139_findings(spec: &Value) -> Vec<Value> {
-    let document = execute_request(json!({"op":"create_presentation","id":"issue139-preflight","title":"Sequence"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"issue139-preflight","title":"Sequence","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"sequence","spec":spec})).unwrap();
     let report = execute_request(json!({"op":"preflight_presentation","document":inserted["document"],"options":{"page_indices":[0]}})).unwrap();
     report["findings"].as_array().unwrap().iter().filter(|finding| finding["severity"] != "info" && finding["code"] != "FONT_FALLBACK").cloned().collect()

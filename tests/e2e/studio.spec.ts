@@ -1,11 +1,11 @@
 ﻿import { test, expect } from '@playwright/test';
-import { openSample } from './fixtures';
+import { openSample, openWithoutDesign } from './fixtures';
 import AxeBuilder from '@axe-core/playwright';
 
 test('edit, undo and export a real twelve-slide deck', async ({ page }) => {
   await openSample(page);
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(12);
-  await page.getByRole('button', { name: 'Select title', exact: true }).click();
+  await page.getByRole('button', { name: 'Select s1-title', exact: true }).click();
   await page.getByLabel('Text content', { exact: true }).fill('Edited quarterly report');
   await page.getByRole('button', { name: 'Apply changes' }).click();
   await expect(page.locator('.slide-stage').getByText('Edited quarterly report', { exact: true })).toBeVisible();
@@ -68,6 +68,34 @@ test('the report of an opened file can be changed', async ({ page }) => {
   await page.getByRole('button', { name: 'Compile report', exact: true }).click();
   await expect(page.locator('.slide-stage').getByText('Changed in the report', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(12);
+});
+
+test('a report from before the designs keeps its slides until a design is chosen', async ({ page }) => {
+  await openWithoutDesign(page);
+  const stage = page.locator('.slide-stage');
+  await expect(stage.getByText('Workshop plan', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Report data', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Report data', exact: true });
+  const [field, compile, design] = [dialog.getByLabel('Report JSON', { exact: true }), dialog.getByRole('button', { name: 'Compile report', exact: true }), dialog.getByLabel('Design', { exact: true })];
+  await expect(design).toHaveCount(0);
+  const report = JSON.parse(await field.inputValue());
+  report.sections[0].title = 'Changed in the report';
+  await field.fill(JSON.stringify(report));
+  await compile.click();
+  await expect(dialog.getByRole('alert')).toContainText('its slides keep their look. To change words, close this window and edit them on the slide.');
+  await expect(design).toHaveValue('');
+  await expect(design.getByRole('option')).toHaveCount(8);
+  await expect(stage.getByText('Workshop plan', { exact: true })).toHaveCount(1);
+  await design.selectOption('minimal');
+  await dialog.screenshot({ path: '.artifacts/report-without-design.png' });
+  await compile.click();
+  await expect(dialog.getByRole('status', { name: 'Report notes', exact: true })).toContainText('No words by hand were found there');
+  await expect(design).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  await expect(stage.getByText('Changed in the report', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(stage.getByText('Workshop plan', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(4);
 });
 
 test('what the slides do not show of a report is said beside it', async ({ page }) => {

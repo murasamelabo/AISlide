@@ -2,11 +2,12 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{json, Value};
 
+/// The deck of the sample report as versions made it in which a report could be without a design.
+fn without_design() -> Value { serde_json::from_str(include_str!("fixtures/deck-without-design.json")).unwrap() }
+
 fn authored() -> Value {
-    let report = execute_request(json!({"op":"sample"})).unwrap();
-    let compiled = execute_request(json!({"op":"compile","report":report})).unwrap();
     let design = execute_request(json!({"op":"design_defaults"})).unwrap();
-    let mut deck = compiled["deck"].clone();
+    let mut deck = without_design();
     deck["design"] = design;
     deck["design"]["theme"]["colors"]["accent1"] = json!("B53055");
     deck["design"]["theme"]["fonts"]["major"] = json!("Arial");
@@ -399,7 +400,7 @@ fn reopened_object_order_preserves_raw_shapes_and_undo() {
 
 #[test]
 fn slide_commands_create_blank_insert_duplicate_reorder_and_undo() {
-    let document = execute_request(json!({"op":"create_presentation","id":"blank","title":"Untitled presentation"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"blank","title":"Untitled presentation","setup":{"design_preset":"none"}})).unwrap();
     assert_eq!(document["deck"]["slides"].as_array().unwrap().len(), 1);
     assert!(document["deck"]["slides"][0]["elements"].as_array().unwrap().is_empty());
     let changed = execute_request(json!({"op":"edit_slides","document":document,"expected_revision":0,"operations":[
@@ -416,7 +417,7 @@ fn slide_commands_create_blank_insert_duplicate_reorder_and_undo() {
 
 #[test]
 fn slide_commands_on_reopened_pptx_preserve_native_parts_and_original_bytes() {
-    let document = execute_request(json!({"op":"create_presentation","id":"native-slides","title":"Native slide operations"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"native-slides","title":"Native slide operations","setup":{"design_preset":"none"}})).unwrap();
     let saved = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
     let mut parts = Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap().parts().clone();
     parts.insert("ppt/vendor/preserved.bin".into(), vec![2, 4, 6, 8]);
@@ -439,7 +440,7 @@ fn slide_commands_on_reopened_pptx_preserve_native_parts_and_original_bytes() {
 
 #[test]
 fn native_slide_duplicate_preserves_opaque_xml_graph_metadata_and_identity() {
-    let document = execute_request(json!({"op":"create_presentation","id":"copy-native","title":"Copy test"})).unwrap();
+    let document = execute_request(json!({"op":"create_presentation","id":"copy-native","title":"Copy test","setup":{"design_preset":"none"}})).unwrap();
     let catalog = execute_request(json!({"op":"graph_catalog"})).unwrap();
     let inserted = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"diagram","spec":catalog["examples"][0]["spec"]})).unwrap();
     let saved = execute_request(json!({"op":"export_presentation","document":inserted["document"]})).unwrap();
@@ -468,7 +469,7 @@ fn native_slide_duplicate_preserves_opaque_xml_graph_metadata_and_identity() {
 
 #[test]
 fn native_slide_chart_copies_have_independent_embedded_workbooks() {
-    let blank = execute_request(json!({"op":"create_presentation","id":"chart-copy","title":"Chart copy"})).unwrap();
+    let blank = execute_request(json!({"op":"create_presentation","id":"chart-copy","title":"Chart copy","setup":{"design_preset":"none"}})).unwrap();
     let mut deck = blank["deck"].clone();
     deck["slides"][0]["elements"] = json!([execute_request(json!({"op":"create_object","id":"chart","kind":"chart","preset":"column"})).unwrap()]);
     let document = execute_request(json!({"op":"new_document","id":"chart-copy-source","deck":deck})).unwrap();
@@ -490,7 +491,7 @@ fn native_slide_chart_copies_have_independent_embedded_workbooks() {
 
 #[test]
 fn removing_native_slides_removes_their_slide_and_notes_parts() {
-    let blank = execute_request(json!({"op":"create_presentation","id":"remove-native","title":"Remove slide"})).unwrap();
+    let blank = execute_request(json!({"op":"create_presentation","id":"remove-native","title":"Remove slide","setup":{"design_preset":"none"}})).unwrap();
     let inserted = execute_request(json!({"op":"edit_slides","document":blank,"expected_revision":0,"operations":[{"op":"insert","id":"remove-me","title":"Deleted slide sentinel"}]})).unwrap();
     let mut document = inserted["document"].clone();
     let updated = execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck/slides/1/notes","value":"Deleted notes sentinel"}]}})).unwrap();

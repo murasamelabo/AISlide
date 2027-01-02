@@ -20,14 +20,14 @@ use std::{collections::{BTreeMap, BTreeSet}, mem::discriminant};
 const ROLES: [&str; 14] = ["head", "label", "value", "card", "text", "detail", "number", "icon", "icon-disc", "surface", "separator", "area", "rule", "node"];
 
 /// The places on a slide that show its body, by how the section is set. The first one can also have all items as one text.
-pub(crate) const BODY: [&str; 9] = ["support", "message", "lead-message", "decision", "body", "statement", "quote", "context", "evidence"];
+pub(crate) const BODY: [&str; 11] = ["support", "message", "note", "lead-message", "decision", "body", "statement", "statement-attribution", "quote", "context", "evidence"];
 
 /// The texts of a slide that are no content. Whether one of them is read out does not depend on what it says.
 const FRAME: [&str; 5] = ["title", "footer", "page", "period", "number"];
 
 /// The words of which a design makes the names of its places, such as `primary-caption`. The number of a piece can stand behind them.
-const PLACES: [&str; 37] = [
-    "title", "subtitle", "meta", "number", "statement", "quote", "message", "attribution", "lead", "footer", "page", "period", "support", "decision", "body", "context", "evidence", "primary", "label",
+const PLACES: [&str; 38] = [
+    "note", "title", "subtitle", "meta", "number", "statement", "quote", "message", "attribution", "lead", "footer", "page", "period", "support", "decision", "body", "context", "evidence", "primary", "label",
     "surface", "separator", "caption", "mark", "head", "icon", "disc", "art", "band", "accent", "line", "divider", "connector", "date", "area", "rule", "picture", "veil",
 ];
 
@@ -221,11 +221,13 @@ impl<'a> Side<'a> {
     }
 
     /// Whether an element that somebody has on this slide, which is as its report makes it, was drawn or copied there. Unless the slide is `settled`, that is, most of it stands where the report puts
-    /// it, it can have an ornament of another design, which has a name that a report gives.
+    /// it, it can have an ornament of another design, which has a name that a report gives. Where nobody knows what the report has made (`slide` is empty), every name that one gives counts, and so does a text at a place of the layout.
     pub(crate) fn is_drawn(&self, element: &Element, settled: bool) -> bool {
         let counts = |word: &str| word.len() < 3 && word.bytes().all(|byte| byte.is_ascii_digit());
         let given = |own: &str| own.split('-').enumerate().all(|(at, word)| PLACES.contains(&word) || at > 0 && counts(word));
-        let known = element_list(std::slice::from_ref(element)).into_iter().any(|element| self.ids.contains_key(element.bounds().0));
+        let named = |id: &str| is_fixed(id) || designed_name(&self.slide.id, id).is_some() || given(id) || ["field", "process"].contains(&id);
+        let reported = |element: &Element| named(element.bounds().0) || matches!(element, Element::Text { format, .. } if format.placeholder.is_some());
+        let known = element_list(std::slice::from_ref(element)).into_iter().any(|element| self.ids.contains_key(element.bounds().0) || self.ids.is_empty() && reported(element));
         let id = element.bounds().0;
         !known && !is_fixed(id) && !designed_name(&self.slide.id, id).is_some_and(|own| !settled && given(own) || shown(own).is_some())
     }
@@ -284,7 +286,7 @@ fn class<'b>(side: &Side<'_>, own: &'b str, element: &Element) -> Option<(bool, 
 }
 
 /// The element of the slide `to` that this one of the slide `from` is, and whether it has the same name there. In another arrangement it can also be one of the same class, but none whose name
-/// the slide `from` has for something else.
+/// the slide `from` has for something else. Of several it is the one that says the same, or else small print for small print.
 fn find<'b>(from: &Side<'_>, to: &Side<'b>, id: &str) -> Option<(&'b Element, bool)> {
     let own = from.own(id);
     let element = *from.owns.get(own).filter(|element| element.bounds().0 == id)?;
@@ -293,7 +295,9 @@ fn find<'b>(from: &Side<'_>, to: &Side<'b>, id: &str) -> Option<(&'b Element, bo
     let fits = |next: &Element| joins || kindred(element, next);
     if let Some(next) = to.owns.get(own).copied().filter(|next| fits(next)) { return Some((next, true)); }
     let kind = class(from, own, element)?;
-    to.elements.iter().copied().find(|next| { let name = to.own(next.bounds().0); fits(next) && class(to, name, next) == Some(kind) && !from.owns.contains_key(name) }).map(|next| (next, false))
+    let small = |own: &str| ["note", "statement-attribution"].contains(&own);
+    to.elements.iter().copied().filter(|next| { let name = to.own(next.bounds().0); fits(next) && class(to, name, next) == Some(kind) && !from.owns.contains_key(name) })
+        .min_by_key(|next| (words(next) != words(element), small(to.own(next.bounds().0)) != small(own))).map(|next| (next, false))
 }
 
 /// A slide as it was before a change of the report, and after it.
@@ -457,6 +461,8 @@ mod tests {
             (json!([rect("s2-i3.to.i4"), rect("s2-i4.to.i5")]), json!([text("s2-i3.to.i4", ""), rect("s2-i4.to.i6")]), &[("s2-i3.to.i4", Some("s2-i3.to.i4")), ("s2-i4.to.i5", None)]),
             // The body stands at another place. A place that both slides have is the same one.
             (json!([text("s2-message", "Rent goes up")]), json!([text("s2-support", "Rent goes up")]), &[("s2-message", Some("s2-support"))]),
+            (json!([text("s2-statement", "Rent goes up"), text("s2-statement-attribution", "Note: 800")]), json!([text("s2-body", "Rent goes up in May"), text("s2-note", "Note: 800")]), &[("s2-statement", Some("s2-body")), ("s2-statement-attribution", Some("s2-note"))]),
+            (json!([text("s2-decision", "Note: 800")]), json!([text("s2-lead-message", "Rent goes up"), text("s2-note", "Note: 800")]), &[("s2-decision", Some("s2-note"))]),
             (json!([text("s2-support", "Rent 800"), text("s2-message", "Rent goes up")]), json!([text("s2-message", "Rent goes up")]), &[("s2-support", None), ("s2-message", Some("s2-message"))]),
             // Without a design the table has another name. A copy of it is nothing of the report.
             (json!([table("data-table"), table("my-table")]), json!([table("s2-primary")]), &[("data-table", Some("s2-primary")), ("my-table", None)]), (json!([table("s2-primary")]), json!([text("s2-primary", "Rent")]), &[("s2-primary", None)]),

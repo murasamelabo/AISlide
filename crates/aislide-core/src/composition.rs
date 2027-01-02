@@ -15,7 +15,7 @@ pub struct CompositionSpec {
     /// Layout pattern whose slots receive `slots`; frames, sizes and colors then come from design tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub pattern: Option<PatternChoice>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub slots: BTreeMap<String, CompositionBlock>,
-    /// Whether the slide shows its number. Unset, slides of the current preset templates and of the default design do; a cover or a section slide never does.
+    /// Whether the slide shows its number. Unset, slides of the current preset templates and of a deck without a design do; a cover or a section slide never does.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub page_number: Option<bool>,
 }
 
@@ -28,6 +28,8 @@ pub struct PatternChoice {
     #[serde(default)] pub message_band: bool,
     /// Adds a `lead-message` slot directly under the title for the claim or conclusion that should be read first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub lead: bool,
+    /// Adds a `note` slot below everything else, as the slides of a report have it.
+    #[serde(skip)] pub(crate) note: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

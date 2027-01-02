@@ -2143,7 +2143,7 @@ fn an_edit_of_the_frame_of_a_group_scales_what_is_in_it() {
     // The same in a deck that AISlide made, where a group that nobody resizes keeps the size that it has within itself.
     let words = json!({"type":"text","id":"Words","x":20,"y":20,"width":300,"height":60,"text":"Words","font_size":24,"color":"202020","bold":false});
     let made = |x: i64, view: [i64; 2]| json!({"type":"group","id":format!("Group {x}"),"x":x,"y":100,"width":400,"height":200,"view_width":view[0],"view_height":view[1],"children":[words.as_object().unwrap().iter().map(|(key, value)| (key.clone(), if key == "id" { json!(format!("Words {x}")) } else { value.clone() })).collect::<serde_json::Map<_, _>>()]});
-    let created = execute_request(json!({"op":"create_presentation","id":"made","title":"Made here"})).unwrap();
+    let created = execute_request(json!({"op":"create_presentation","id":"made","title":"Made here","setup":{"design_preset":"none"}})).unwrap();
     let document = transaction(&created, json!([{"op":"add","path":"/deck/slides/0/elements/-","value":made(40, [400, 200])},{"op":"add","path":"/deck/slides/0/elements/-","value":made(500, [800, 400])}]))["document"].clone();
     let index = document["deck"]["slides"][0]["elements"].as_array().unwrap().len() - 2;
     let result = drag(&document, &format!("/deck/slides/0/elements/{index}"), 200.0, 100.0);
@@ -2523,7 +2523,7 @@ fn a_slide_without_background_graphics_shows_those_of_its_layout_neither() {
 fn no_slide_of_aislide_hides_a_layout_with_shapes() {
     let presets: Vec<Value> = execute_request(json!({"op":"design_presets"})).unwrap().as_array().unwrap().iter().map(|preset| preset["id"].clone()).collect();
     let mut hiding = 0;
-    for setup in std::iter::once(json!({})).chain(presets.into_iter().map(|id| json!({"design_preset":id}))) {
+    for setup in std::iter::once(json!({"design_preset":"none"})).chain(presets.into_iter().map(|id| json!({"design_preset":id}))) {
         let document = execute_request(json!({"op":"create_presentation","id":"own","title":"Own","setup":setup})).unwrap();
         let document = slides(&document, json!([{"op":"insert","id":"blocks","title":"Blocks"},{"op":"insert","id":"pattern","title":"Pattern"},{"op":"insert","id":"source","title":"Source"}]));
         let document = edit(&document, json!([

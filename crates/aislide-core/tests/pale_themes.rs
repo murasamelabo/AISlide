@@ -35,7 +35,7 @@ fn theme(design: Option<&str>) -> Value {
 
 fn painted(design: Option<&str>, colors: &Value) -> Value { let mut theme = theme(design); theme["name"] = json!("Brand"); theme["colors"] = colors.clone(); theme }
 
-fn setup(design: Option<&str>, theme: Value) -> Value { let mut setup = json!({"theme":theme}); if let Some(design) = design { setup["design_preset"] = json!(design); } setup }
+fn setup(design: Option<&str>, theme: Value) -> Value { json!({"theme":theme,"design_preset":design.unwrap_or("none")}) }
 
 fn card(name: &str, detail: &str) -> Value { json!({"kind":"cards","items":[{"label":name,"detail":detail}]}) }
 fn label(text: &str) -> Value { json!({"kind":"label","text":text}) }

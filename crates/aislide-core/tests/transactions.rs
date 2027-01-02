@@ -3,9 +3,9 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{json, Value};
 
 fn document() -> Value {
-    let report = execute_request(json!({"op":"sample"})).unwrap();
-    let compiled = execute_request(json!({"op":"compile","report":report})).unwrap();
-    execute_request(json!({"op":"new_document","id":"test-document","deck":compiled["deck"]})).unwrap()
+    // The deck of the sample report as versions made it in which a report could be without a design.
+    let deck: Value = serde_json::from_str(include_str!("fixtures/deck-without-design.json")).unwrap();
+    execute_request(json!({"op":"new_document","id":"test-document","deck":deck})).unwrap()
 }
 
 fn title_path(document: &Value) -> String {

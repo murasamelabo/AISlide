@@ -12,11 +12,11 @@ const client = new AislideClient(core)
 
 type OutputLanguage = '' | 'ja' | 'en'
 
-export function GenerationPanel({ provider, designs, capacityProfile, onApply, onBusy }: { provider: ProviderStatus; designs: Pick<DesignPreset, 'id' | 'name'>[]; capacityProfile: CapacityProfile; onApply: (made: DocumentSession) => void; onBusy: (busy: boolean) => void }) {
+export function GenerationPanel({ provider, designs, capacityProfile, onApply, onBusy }: { provider: ProviderStatus; designs: Pick<DesignPreset, 'id' | 'name' | 'default'>[]; capacityProfile: CapacityProfile; onApply: (made: DocumentSession) => void; onBusy: (busy: boolean) => void }) {
   const [prompt, setPrompt] = useState('')
   const [source, setSource] = useState('')
   const [slideCount, setSlideCount] = useState(12)
-  const [designPreset, setDesignPreset] = useState<GenerationInput['design_preset'] | ''>('')
+  const [designPreset, setDesignPreset] = useState(() => designs.find((preset) => preset.default)?.id as GenerationInput['design_preset'])
   const [language, setLanguage] = useState<OutputLanguage>('')
   const [consent, setConsent] = useState(false)
   const [repair, setRepair] = useState(false)
@@ -38,7 +38,7 @@ export function GenerationPanel({ provider, designs, capacityProfile, onApply, o
     setError('')
     setMessage('Waiting for model response')
     try {
-      const input: GenerationInput = { prompt, source_text: source, slide_count: slideCount, allow_remote: consent, max_repairs: repair ? 1 : 0, outline: outline.trim() ? JSON.parse(outline) : [], ...(designPreset ? { design_preset: designPreset } : {}), ...(language ? { language } : {}) }
+      const input: GenerationInput = { prompt, source_text: source, slide_count: slideCount, allow_remote: consent, max_repairs: repair ? 1 : 0, outline: outline.trim() ? JSON.parse(outline) : [], design_preset: designPreset, ...(language ? { language } : {}) }
       const result = await client.generateReport(crypto.randomUUID(), input, { signal: controller.signal, capacityProfile })
       if (controller.signal.aborted) { setMessage('Generation cancelled'); return }
       setDraft({ ...result, deck: result.session.document.deck })
@@ -62,7 +62,6 @@ export function GenerationPanel({ provider, designs, capacityProfile, onApply, o
       <div className="generation-options">
         <label className="field generation-count">Slide count<input aria-label="Slide count" type="number" min={1} max={32} step={1} required value={slideCount} onChange={(event) => setSlideCount(event.currentTarget.valueAsNumber)} /></label>
         <label className="field generation-select">Design<select aria-label="Design" value={designPreset} onChange={(event) => setDesignPreset(event.target.value as typeof designPreset)}>
-          <option value="">Fixed report layout</option>
           {designs.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
         </select></label>
         <label className="field generation-select">Language<select aria-label="Output language" value={language} onChange={(event) => setLanguage(event.target.value as OutputLanguage)}>

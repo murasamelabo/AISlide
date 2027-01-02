@@ -4,7 +4,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 
 fn source() -> Document {
-    let mut deck = editing::create("topology".into(), "Topology".into()).unwrap().deck;
+    let mut deck = editing::create_plain("topology".into(), "Topology".into()).unwrap().deck;
     deck.design = Some(Design::default());
     document::create("topology".into(), deck, vec![], vec![], None).unwrap()
 }

@@ -389,7 +389,7 @@ pub struct ReportUpdate {
 }
 
 /// Changes the report of a document, also of an opened one, and makes the slides of the sections anew that say something else by now, in the design that the document has. Another
-/// preset, theme or font makes all of them anew. The other slides stay as they are, with everything that was edited on them, and so do those that somebody has added (`report_update`). What was
+/// preset, theme or font makes all of them anew. A report that was made without a design needs a preset for that, and keeps its slides without one (`report_update::as_it_is`). The other slides stay as they are, with everything that was edited on them, and so do those that somebody has added (`report_update`). What was
 /// edited on a slide that is made anew stays where the report says the same as before (`report_merge`), and the rest is replaced, in one step that can be undone. Each section, item, metric and entry
 /// of a part is known by its ID: the changed report has it, or it is surely the same without it (`ids::recognize`), or `remove` names it. The links to the cells of source files go with their values (`report_sources`), and comments and settings with what they are about (`report_reviews`).
 pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, remove: &[String], setup: &Setup) -> Result<ReportUpdate> {
@@ -400,6 +400,12 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     let Some(before) = linked(document) else {
         return Err(Error::Invalid("this presentation was not made from a report, or an earlier version of AISlide made it, or its slides are not those of the report, for example because one was replaced or moved, or its file does not have the report; compile the report as a new presentation, without the ids that it has got here".into()));
     };
+    if setup.design_preset.is_none() && crate::report_reviews::without_design(document) {
+        let (slides, adopted) = report_update::as_it_is(document, before, report, remove, setup)?;
+        let operations = serde_json::from_value(json!([{"op":"add","path":"/report","value":before}]))?;
+        let transaction = transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations })?;
+        return Ok(ReportUpdate { transaction, issues: Vec::new(), slides, overwritten: Vec::new(), kept_edits: Vec::new(), adopted });
+    }
     // The report does not have the marks on the slides that cite them, nor the pages that list them.
     if document.references.is_some() {
         return Err(Error::Conflict("the slides are made anew without the references of this presentation; clear them with set_references and entries: [], update the report, and set them again".into()));
@@ -409,12 +415,13 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     document.ids.without_report(Some(before)).fill(&mut report, Some(&document.deck), &document.parts)?;
     crate::report_pictures::restore(&mut report, document)?;
     let (shell, setup) = setup.shell_like(&document.deck)?;
-    let mut compiled = crate::report::compile_like(&report, &document.deck, shell, Arrangement::Own)?;
+    let mut compiled = crate::report::compile_like(&report, &document.deck, shell, Arrangement::Designed)?;
     compiled.issues.extend(crate::ids::moved_in_report(before, &report).map(|message| crate::model::Issue { severity: "warning".into(), code: "REPORT_ENTRY_IDS_MOVED".into(), message }));
-    let made = made(document, Arrangement::Designed);
-    let made = made.as_ref();
+    let mut made = made(document, Arrangement::Designed);
     let [before, after] = [crate::report_pictures::by_name(before)?, crate::report_pictures::by_name(&report)?];
-    let former = report_update::former(document, [&before, &after], &report, made, &compiled, &setup)?;
+    let former = report_update::former(document, [&before, &after], &report, made.as_ref(), &compiled, &setup)?;
+    crate::report_merge::as_set_before(document, [&before.sections, &after.sections], &report, &former, made.as_mut(), &mut compiled, setup.says_nothing());
+    let made = made.as_ref();
     let order = report_update::order(document, &former, after.sections.len());
     let slides = report_update::changes(document, &after, &former, &order);
     let places: Vec<usize> = order.iter().enumerate().filter(|(_, stand)| matches!(stand, report_update::Stand::Section(_))).map(|(place, _)| place).collect();
@@ -422,7 +429,9 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     let (dressed, crowded) = if setup.says_nothing() { (None, Vec::new()) } else { let (deck, warnings) = setup.redress(document)?; (Some(deck), warnings) };
     let mut merged = crate::report_merge::merge(document, [&before.sections, &after.sections], &former, made, &mut compiled, dressed.as_ref());
     let mut overwritten = report_update::overwritten(&former, made, &compiled, &merged, &document.sources);
-    report_update::warn(&before, &former, made, &overwritten, &merged, &mut compiled.issues);
+    let mut issues = std::mem::take(&mut compiled.issues);
+    report_update::warn(&before, &former, made, &compiled, &overwritten, &merged, &mut issues);
+    compiled.issues = issues;
     report_update::warn_dressed(document, &former, &merged, crowded, &mut compiled.issues);
     for edits in [&mut overwritten, &mut merged.kept] { edits.truncate(report_update::MOST); }
     report_update::keep_notes(document, &before, &former, made, &mut compiled);
@@ -434,8 +443,6 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     crate::parts::state::replace_native(document, &mut compiled)?;
     let (deck, parts) = report_update::assemble(document, &compiled, &former, &order, before.title != after.title, dressed)?;
     drop((before, after));
-    let fixed = deck.slides.iter().filter(|slide| slides.remade.iter().chain(&slides.added).any(|id| *id == slide.id) && !crate::report::designed(slide));
-    compiled.issues.extend(crate::report::misfits(&report, &deck, fixed));
     // What a slide shows is the slides as they are now: somebody can have taken a picture off one that stays.
     crate::report_pictures::name(&mut report, &deck)?;
     let change = |path: &str, value: Value| json!({"op":"add","path":path,"value":value});
@@ -445,6 +452,7 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     ]))?;
     let anew = || slides.remade.iter().chain(&slides.added).cloned().collect::<Vec<_>>().join(", ");
     let transaction = transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations }).map_err(|error| match error {
+        Error::Unsupported(message) if document.origin.is_some() && !setup.says_nothing() => Error::Unsupported(format!("REPORT_SLIDES_HELD: compile the report as a new presentation, without the ids that it has got here and without the links to the cells of source files. Nothing was changed: another design makes all slides of the report anew, and the file has something that cannot be kept then: {message}")),
         Error::Unsupported(message) if document.origin.is_some() => Error::Unsupported(format!("REPORT_SLIDES_HELD: nothing was changed, for the file has something that cannot be kept when a slide or its notes are made anew: {message}. Slides made anew: {}. Give the section of that slide back as it was, change the slide in PowerPoint, or send the section without its id and the ids that it had in remove, which makes a new slide", anew())),
         error => error,
     })?;
@@ -819,7 +827,7 @@ mod tests {
     /// Two slides, a managed part, a source with one binding, and the report it was compiled from.
     fn managed() -> Document {
         let source = execute_request(json!({"op":"ingest","input":{"name":"synthetic.csv","format":"csv","base64":STANDARD.encode("label,value\nAlpha,28\n")}})).unwrap();
-        let mut deck = serde_json::to_value(crate::editing::create("fixture".into(), "Synthetic fixture".into()).unwrap().deck).unwrap();
+        let mut deck = serde_json::to_value(crate::editing::create_plain("fixture".into(), "Synthetic fixture".into()).unwrap().deck).unwrap();
         let mut second = deck["slides"][0].clone();
         second["id"] = json!("slide-2");
         second["elements"] = json!([{"type":"text","id":"text","x":20,"y":20,"width":600,"height":100,"text":"Alpha","font_size":28,"color":"202525","bold":false,"format":{}}]);
@@ -850,7 +858,7 @@ mod tests {
 
     #[test]
     fn verify_answers_as_sealing_a_copy_did_for_sound_and_forged_documents() {
-        let plain = crate::editing::create("plain".into(), "Plain".into()).unwrap();
+        let plain = crate::editing::create_plain("plain".into(), "Plain".into()).unwrap();
         let managed = managed();
         let opened = opened();
         let mut stale_binding = managed.clone();
@@ -889,7 +897,7 @@ mod tests {
 
     #[test]
     fn the_sealed_form_that_verify_counts_is_the_document_byte_for_byte() {
-        for document in [crate::editing::create("plain".into(), "Plain".into()).unwrap(), managed(), opened()] {
+        for document in [crate::editing::create_plain("plain".into(), "Plain".into()).unwrap(), managed(), opened()] {
             let sealed = sealed_form(&document, &document.hash, &document.parts, &document.bindings);
             assert_eq!(serde_json::to_vec(&sealed).unwrap(), serde_json::to_vec(&document).unwrap());
             let content: Content = serde_json::from_value(serde_json::to_value(content_ref(&document)).unwrap()).unwrap();
@@ -915,7 +923,7 @@ mod tests {
         // put its sealed form, with a hash of 64 characters, over the limit while the document as sent still fits.
         let profile = crate::limits::CapacityProfile::Legacy;
         let limit = profile.limits().document_bytes;
-        let mut deck = crate::editing::create("large".into(), "Large".into()).unwrap().deck;
+        let mut deck = crate::editing::create_plain("large".into(), "Large".into()).unwrap().deck;
         deck.slides[0].elements.push(noise_picture("noise-1", 512, 500, 1));
         deck.slides[0].elements.push(noise_picture("noise-2", 512, 260, 2));
         let mut document = create_with_profile("large".into(), deck, Vec::new(), Vec::new(), None, profile).unwrap();
@@ -968,7 +976,7 @@ mod tests {
 
     /// The first slide has a title and a text of a presentation made in PowerPoint: their styles stand in the text styles of the master.
     fn styled_by_its_master() -> Vec<u8> {
-        let bytes = STANDARD.decode(export_presentation(&crate::editing::create("styles".into(), "Styles".into()).unwrap()).unwrap()["base64"].as_str().unwrap()).unwrap();
+        let bytes = STANDARD.decode(export_presentation(&crate::editing::create_plain("styles".into(), "Styles".into()).unwrap()).unwrap()["base64"].as_str().unwrap()).unwrap();
         let mut package = crate::package::Package::open(bytes).unwrap();
         let mut replace = |path: &str, from: &str, to: &str, value: &str| {
             let xml = package.text(path).unwrap().to_owned();
@@ -1112,7 +1120,7 @@ mod tests {
     fn a_document_of_an_earlier_version_keeps_its_edits_of_a_table_that_powerpoint_has_marked() {
         use crate::model::Element;
         let bytes = {
-            let mut document = crate::editing::create("table".into(), "Table".into()).unwrap();
+            let mut document = crate::editing::create_plain("table".into(), "Table".into()).unwrap();
             let rows = [["Item", "Price"], ["Pear", "2"], ["Plum", "3"]].map(|row| row.map(str::to_owned).to_vec()).to_vec();
             document.deck.slides[0].elements = vec![Element::Table { id: "table".into(), x: 40.0, y: 100.0, width: 600.0, height: 180.0, rows, font_size: 18.0, format: Default::default() }];
             seal(&mut document).unwrap();
@@ -1219,7 +1227,7 @@ mod tests {
     /// Files whose first slide has these shapes, each made of the same export with other parts replaced.
     fn drawn(shapes: &str, parts: &[(&str, &str, &str, &str)]) -> Vec<u8> {
         static EXPORT: std::sync::OnceLock<crate::package::Package> = std::sync::OnceLock::new();
-        let mut package = EXPORT.get_or_init(|| crate::package::Package::open(STANDARD.decode(export_presentation(&crate::editing::create("looks".into(), "Looks".into()).unwrap()).unwrap()["base64"].as_str().unwrap()).unwrap()).unwrap()).clone();
+        let mut package = EXPORT.get_or_init(|| crate::package::Package::open(STANDARD.decode(export_presentation(&crate::editing::create_plain("looks".into(), "Looks".into()).unwrap()).unwrap()["base64"].as_str().unwrap()).unwrap()).unwrap()).clone();
         for (path, from, to, value) in [("ppt/slides/slide1.xml", "</p:grpSpPr>", "</p:spTree>", shapes)].iter().chain(parts) {
             let xml = package.text(path).unwrap().to_owned();
             let start = xml.find(from).unwrap_or_else(|| panic!("{path}: {from}")) + from.len();
@@ -1340,7 +1348,7 @@ mod tests {
 
     /// A file of AISlide whose title follows its layout as a whole, with `value` in place of `from` in the XML of the slide.
     fn following(from: &str, value: &str) -> Vec<u8> {
-        let deck = crate::design::assign_layout(crate::editing::create("follows".into(), "Follows".into()).unwrap().deck, "slide-1", "title-content").unwrap();
+        let deck = crate::design::assign_layout(crate::editing::create_plain("follows".into(), "Follows".into()).unwrap().deck, "slide-1", "title-content").unwrap();
         let document = parsed(&execute_request(json!({"op":"new_document","id":"follows","deck":deck})).unwrap());
         let mut package = crate::package::Package::open(STANDARD.decode(export_presentation(&document).unwrap()["base64"].as_str().unwrap()).unwrap()).unwrap();
         let xml = package.text("ppt/slides/slide1.xml").unwrap().to_owned();

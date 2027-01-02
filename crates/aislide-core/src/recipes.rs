@@ -421,7 +421,7 @@ pub fn prepare(deck: &Deck, input: &RecipeInput, variant: &str) -> Result<Prepar
         };
         slots.insert(slot.into(), CompositionBlock::Emphasis { paragraphs: crate::composition_pattern::lines(&value), emphasis });
     }
-    let choice = PatternChoice { id: pattern_id.into(), count: None, mirror: false, message_band, lead: false };
+    let choice = PatternChoice { id: pattern_id.into(), count: None, mirror: false, message_band, lead: false, note: false };
     let composition = CompositionSpec { title: input.title.clone(), subtitle: String::new(), footer: input.source_caption.clone(), style: Default::default(), component_profile: input.component_profile, blocks: Vec::new(), pattern: Some(choice.clone()), slots, page_number: None };
     let tokens = crate::design_tokens::resolve_profile(deck, input.component_profile)?;
     let theme = deck.design.as_ref().map_or_else(crate::design::Theme::default, |design| crate::design::layout_theme(design, tokens.layout_id.as_deref()).clone());

@@ -520,7 +520,7 @@ fn a_thin_line_does_not_stop_its_group() {
         {"type":"text","id":"words","x":10,"y":10,"width":200,"height":60,"text":"Synthetic","font_size":24,"color":"@dk1","bold":false},
         {"type":"connector","id":"line","x":10,"y":100,"width":300,"height":20,"color":"@dk1","stroke_width":1,"arrow":false},
         {"type":"shape","id":"box","x":240,"y":10,"width":100,"height":60,"preset":"rect","fill":"@lt2","stroke":"@dk1","stroke_width":10,"text":"","font_size":24,"color":"@dk1","bold":false}]});
-    let created = aislide_core::execute_request(json!({"op":"create_presentation","id":"lines","title":"Lines"})).unwrap();
+    let created = aislide_core::execute_request(json!({"op":"create_presentation","id":"lines","title":"Lines","setup":{"design_preset":"none"}})).unwrap();
     let transact = |document: &Value, operations: Value| aislide_core::execute_request(json!({"op":"transaction","document":document,
         "transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations}})).unwrap()["document"].clone();
     let document = transact(&created, json!([{"op":"add","path":"/deck/slides/0/elements/-","value":group}]));

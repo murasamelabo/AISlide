@@ -710,7 +710,7 @@ fn appendix_uses_empty_layout_instead_of_first_decorated_layout() {
 
 #[test]
 fn issue115_designed_deck_references_survive_export_reopen_edits_and_detach_managed() {
-    let created = aislide_core::execute_request(json!({"op":"create_presentation","id":"issue115","title":"Synthetic refs"})).unwrap();
+    let created = aislide_core::execute_request(json!({"op":"create_presentation","id":"issue115","title":"Synthetic refs","setup":{"design_preset":"none"}})).unwrap();
     let with_slides = aislide_core::execute_request(json!({"op":"edit_slides","document":created,"expected_revision":0,"operations":[
         {"op":"insert","id":"s2","after":"slide-1","title":"Slide 2"},
         {"op":"insert","id":"s3","after":"s2","title":"Slide 3"}

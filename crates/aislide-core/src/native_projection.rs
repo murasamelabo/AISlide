@@ -362,7 +362,7 @@ mod tests {
     #[test]
     fn verified_origin_inventory_is_reused_without_entering_document_content() {
         CACHE.with(|cache| cache.borrow_mut().clear());
-        let generated = crate::editing::create("projection-cache".into(), "Synthetic cache".into()).unwrap();
+        let generated = crate::editing::create_plain("projection-cache".into(), "Synthetic cache".into()).unwrap();
         let bytes = crate::pptx::export_pptx(&generated.deck).unwrap();
         let opened = crate::document::open_presentation("projection-cache".into(), bytes).unwrap();
         let document: Document = serde_json::from_value(opened["document"].clone()).unwrap();

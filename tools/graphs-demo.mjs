@@ -271,9 +271,10 @@ try {
       spec.subtitle = 'Synthetic icon example / native pictures, labels and attached connections';
     }
   }
-  const created = await call('compile_report', { report: { title: withCloudIcons ? 'AISlide cloud architecture examples' : withIcons ? 'AISlide architecture graph icons' : 'AISlide architecture graphs', subtitle: '', period: '', source: 'Synthetic qualification examples, not a production topology', sections: specs.map((spec) => ({ title: spec.title, layout: 'statement', body: [], rows: [], metrics: [] })) } });
-  let document = await call('get_document', { deck_id: created.deck_id });
-  await call('apply_transaction', { deck_id: created.deck_id, expected_revision: document.revision, operations: document.deck.slides.map((_, index) => ({ op: 'replace', path: `/deck/slides/${index}/elements`, value: [] })) });
+  const slide_ids = specs.map((_, index) => `slide-${index + 1}`);
+  const created = { slide_ids, ...await call('create_presentation', { title: withCloudIcons ? 'AISlide cloud architecture examples' : withIcons ? 'AISlide architecture graph icons' : 'AISlide architecture graphs', setup: { design_preset: 'none' } }) };
+  await call('edit_slides', { deck_id: created.deck_id, expected_revision: 0, operations: specs.map((spec, index) => index ? { op: 'insert', id: slide_ids[index], title: spec.title } : { op: 'rename', slide_id: slide_ids[0], title: spec.title }) });
+  let document;
   for (const [index, spec] of specs.entries()) {
     document = await call('get_document', { deck_id: created.deck_id });
     await edit(call, 'add_graph', { deck_id: created.deck_id, expected_revision: document.revision, expected_hash: document.hash, slide_id: created.slide_ids[index], id: `graph-${index + 1}`, spec });

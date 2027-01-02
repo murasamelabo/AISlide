@@ -50,7 +50,7 @@ const theme = { name: 'JavaScript Expression Lab',
   colors: { dk1: '14263D', lt1: 'FFFFFF', dk2: '52647A', lt2: 'EAF0F8', accent1: '007F78', accent2: 'C85B47', accent3: '4266B1', accent4: 'A86B0C', accent5: '7856A8', accent6: '1D6C8A', hlink: '005FB8', folHlink: '7856A8' },
   fonts: { major: 'Yu Gothic', minor: 'Yu Gothic', east_asian: 'Yu Gothic', complex_script: 'Arial' } };
 const client = new AislideClient(requestCore);
-const session = await client.createPresentation('javascript-expression-lab', 'JavaScriptで広がる対話スライド / 架空例', { setup: { theme } });
+const session = await client.createPresentation('javascript-expression-lab', 'JavaScriptで広がる対話スライド / 架空例', { setup: { design_preset: 'none', theme } });
 await session.editSlides([{ op: 'rename', slide_id: 'slide-1', title: definitions[0][1] },
   ...definitions.slice(1).map((page, index) => ({ op: 'insert', id: `slide-${index + 2}`, after: `slide-${index + 1}`, title: page[1] }))]);
 const pages = [];

@@ -1,11 +1,12 @@
 ﻿//! What people have set on the slides of a report beside the elements, when some of these slides are made anew: comments, descriptions, the headers of a table and
 //! the reading order. A comment stays on its slide and a setting goes with the name of its element (`report_names`), and the caller is told what has no place any more.
-use crate::{document::Document, model::{element_list, Element, Issue, Slide}, parts::state::{headers_of, PartInstance}, report::{beyond_fixed, compile_like, designed, is_fixed, Arrangement, CompiledReport, ReportInput, Section}, report_names::{Names, Side}, report_pictures::stated, report_titles::other_words, report_update::Former, review::{ElementAccessibility, SlideReview}};
+use crate::{document::Document, model::{element_list, Element, Issue, Slide}, parts::state::{headers_of, PartInstance}, report::{compile_like, designed, Arrangement, CompiledReport, ReportInput, Section}, report_names::{Names, Side}, report_pictures::stated, report_titles::other_words, report_update::Former, review::{ElementAccessibility, SlideReview}};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The slides of a document as its report makes them, which tells what somebody has changed or drawn there. All designs name the same things alike, but a deck that was made without a design has
-/// other names in the frame, also when it has got one since. There is no slide for a section with a picture that is nowhere any more, and nothing at all where the report cannot be compiled.
+/// The slides of a document as its report makes them, which tells what somebody has changed or drawn there. There is no slide for a section with a picture that is nowhere any more, and nothing
+/// at all where the report cannot be compiled or was made without a design: such slides have other names and places than any design gives.
 pub(crate) fn made(document: &Document, arrangement: Arrangement) -> Option<CompiledReport> {
+    if without_design(document) { return None; }
     let mut report = document.report.clone()?;
     let gone = crate::report_pictures::missing(&report, &document.deck).ok()?;
     report.sections.retain(|section| gone.iter().all(|other| other.id != section.id));
@@ -23,31 +24,15 @@ pub(crate) fn made_at_first(document: &Document) -> Option<CompiledReport> {
     made(&document, Arrangement::Designed)
 }
 
-/// What a report, which has its pictures itself, makes of the slides that a document has for its sections: each in the arrangement that the slide there has, whatever the other slides
-/// have. A section that has no room at the fixed places has no slide where it would stand at them.
+/// What a report, which has its pictures itself, makes of the slides that a document has for its sections.
 pub(crate) fn drawn(document: &Document, report: &ReportInput, arrangement: Arrangement) -> Option<CompiledReport> {
-    let ours: Vec<&Slide> = document.deck.slides.iter().filter(|slide| report.sections.iter().any(|section| section.id == slide.id)).collect();
-    let some_designed = ours.iter().any(|slide| designed(slide));
-    // A slide without anything of a frame is as the others are.
-    let framed = |slide: &Slide| slide.elements.iter().map(|element| element.bounds().0).any(|id| is_fixed(id) || ["accent", "field", "period", "title", "footer", "page"].contains(&id));
-    let fixed: BTreeSet<&str> = ours.iter().filter(|slide| !designed(slide) && (!some_designed || framed(slide))).map(|slide| slide.id.as_str()).collect();
-    let at_fixed_places = || {
-        let mut report = report.clone();
-        report.sections.retain(|section| fixed.contains(section.id.as_str()) && beyond_fixed(0, section).is_none());
-        let mut compiled = crate::report::at_fixed_places(&report, crate::report::shell(&document.deck)).ok()?;
-        // Its slides can have a date, a footer or a number that was switched on for the deck since.
-        let slides = 0..compiled.deck.slides.len();
-        let shown = crate::fields::shown(&document.deck);
-        crate::fields::complete(&mut compiled.deck, slides, &[], |_, template| crate::fields::special(template).is_some_and(|placeholder| shown.contains(&placeholder.kind)), true).ok()?;
-        Some(compiled)
-    };
-    let others = if fixed.is_empty() { None } else { at_fixed_places() };
-    if !some_designed { return others; }
-    let Ok(mut compiled) = compile_like(report, &document.deck, crate::report::shell(&document.deck), arrangement) else { return others; };
-    compiled.deck.slides.retain(|slide| !fixed.contains(slide.id.as_str()));
-    compiled.parts.retain(|part| !fixed.contains(part.slide_id.as_str()));
-    if let Some(others) = others { compiled.deck.slides.extend(others.deck.slides); }
-    Some(compiled)
+    compile_like(report, &document.deck, crate::report::shell(&document.deck), arrangement).ok()
+}
+
+/// Whether the report of a document was made in a version in which it could be without a design. Its slides have the frame of that time, also where the deck has got a design since.
+pub(crate) fn without_design(document: &Document) -> bool {
+    let framed = |slide: &Slide| !designed(slide) && slide.elements.iter().any(|element| ["field", "accent", "period", "footer-rule", "coral-rule"].contains(&element.bounds().0));
+    document.deck.design.is_none() || document.report.iter().flat_map(|report| &report.sections).any(|section| document.deck.slides.iter().any(|slide| slide.id == section.id && framed(slide)))
 }
 
 /// The pictures of a slide by their ID, each with its description and its bytes. A description stands in the element itself, and not among the settings.

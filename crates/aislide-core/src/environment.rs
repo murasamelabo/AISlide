@@ -468,7 +468,7 @@ mod tests {
     /// read the file with that layout before an edit and reads it again after the edit.
     #[test]
     fn a_reading_that_is_kept_belongs_to_the_layout_to_which_a_slide_has_moved() {
-        let deck = crate::design::assign_layout(crate::editing::create("moved".into(), "Moved".into()).unwrap().deck, "slide-1", "title-content").unwrap();
+        let deck = crate::design::assign_layout(crate::editing::create_plain("moved".into(), "Moved".into()).unwrap().deck, "slide-1", "title-content").unwrap();
         let document: crate::document::Document = serde_json::from_value(crate::execute_request(json!({"op":"new_document","id":"moved","deck":deck})).unwrap()).unwrap();
         let origin = Origin::new(crate::document::structural_bytes(&document).unwrap().0);
         let (_, native) = origin.native().unwrap();

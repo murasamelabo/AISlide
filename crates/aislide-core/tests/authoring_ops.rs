@@ -2,7 +2,7 @@
 use serde_json::json;
 
 fn fixture() -> serde_json::Value {
-    let mut deck = serde_json::to_value(editing::create("seed".into(), "Synthetic API test".into()).unwrap().deck).unwrap();
+    let mut deck = serde_json::to_value(editing::create_plain("seed".into(), "Synthetic API test".into()).unwrap().deck).unwrap();
     let mut text = execute_request(json!({"op":"create_object","id":"text","kind":"text"})).unwrap();
     text["text"] = json!("Alpha Beta");
     let table = execute_request(json!({"op":"create_object","id":"table","kind":"table","rows":2,"columns":2})).unwrap();
@@ -53,7 +53,7 @@ fn selection_copy_and_resize_have_honest_effects_and_one_receipt() {
 
 #[test]
 fn templates_are_new_documents_with_explicit_types() {
-    let document = serde_json::to_value(editing::create("template".into(),"Template test".into()).unwrap()).unwrap();
+    let document = serde_json::to_value(editing::create_plain("template".into(),"Template test".into()).unwrap()).unwrap();
     for kind in ["potx","thmx"] {
         let exported = execute_request(json!({"op":"export_template","document":document,"kind":kind})).unwrap();
         assert_eq!(exported["filename"],format!("template.{kind}"));
@@ -70,7 +70,7 @@ fn master_import_appends_selected_potx_design_without_replacing_slides() {
     let capabilities = execute_request(json!({"op":"authoring_capabilities"})).unwrap();
     assert_eq!(capabilities["master_import"]["formats"], json!(["pptx", "potx"]));
     assert_eq!(capabilities["master_import"]["append_only"], true);
-    let source = editing::create("source".into(), "Synthetic source master".into()).unwrap();
+    let source = editing::create_plain("source".into(), "Synthetic source master".into()).unwrap();
     let exported = execute_request(json!({"op":"export_template","document":source,"kind":"potx"})).unwrap();
     let catalog = execute_request(json!({"op":"inspect_master_source","kind":"potx","base64":exported["base64"]})).unwrap();
     assert_eq!(catalog["width"], 1280);
@@ -130,7 +130,7 @@ fn master_import_sample_slides_keep_fixed_content_theme_and_existing_native_part
 #[test]
 fn master_import_rejects_unrepresented_backgrounds_extensions_and_theme_effects() {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    let original = execute_request(json!({"op":"export_presentation","document":editing::create("source".into(), "Source".into()).unwrap()})).unwrap();
+    let original = execute_request(json!({"op":"export_presentation","document":editing::create_plain("source".into(), "Source".into()).unwrap()})).unwrap();
     let bytes = STANDARD.decode(original["base64"].as_str().unwrap()).unwrap();
     for (path, before, after) in [
         ("ppt/slideMasters/slideMaster1.xml", "<a:effectLst/>", "<a:effectLst><a:blur rad=\"50000\"/></a:effectLst>"),
@@ -150,7 +150,7 @@ fn master_import_rejects_unrepresented_backgrounds_extensions_and_theme_effects(
 #[test]
 fn a_master_of_an_earlier_version_can_be_imported_and_one_with_other_text_styles_cannot() {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    let exported = execute_request(json!({"op":"export_presentation","document":editing::create("source".into(), "Source".into()).unwrap()})).unwrap();
+    let exported = execute_request(json!({"op":"export_presentation","document":editing::create_plain("source".into(), "Source".into()).unwrap()})).unwrap();
     let package = aislide_core::package::Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
     let path = "ppt/slideMasters/slideMaster1.xml";
     let xml = package.text(path).unwrap().to_owned();
@@ -203,7 +203,7 @@ fn a_master_whose_bodies_have_another_size_than_its_layouts_say_cannot_be_import
     use base64::{Engine, engine::general_purpose::STANDARD};
     let part = "ppt/slideMasters/slideMaster1.xml";
     let exported = |size: f64| {
-        let mut deck = serde_json::to_value(editing::create("source".into(), "Source".into()).unwrap().deck).unwrap();
+        let mut deck = serde_json::to_value(editing::create_plain("source".into(), "Source".into()).unwrap().deck).unwrap();
         for element in deck["design"]["layouts"].as_array_mut().unwrap().iter_mut().flat_map(|layout| layout["elements"].as_array_mut().unwrap()) {
             if element["format"]["placeholder"]["kind"] == "body" { element["font_size"] = json!(size); }
         }
@@ -274,7 +274,7 @@ fn the_preview_of_an_imported_layout_shows_its_prompts_and_a_slide_on_it_does_no
 
 #[test]
 fn master_import_rejects_stale_candidates_collisions_and_wrong_dimensions() {
-    let source = execute_request(json!({"op":"export_presentation","document":editing::create("source".into(), "Source".into()).unwrap()})).unwrap();
+    let source = execute_request(json!({"op":"export_presentation","document":editing::create_plain("source".into(), "Source".into()).unwrap()})).unwrap();
     let catalog = execute_request(json!({"op":"inspect_master_source","kind":"pptx","base64":source["base64"]})).unwrap();
     let original = fixture();
     let input = json!({"kind":"pptx","base64":source["base64"],"source_sha256":catalog["source_sha256"],"mode":"masters","ids":[catalog["masters"][0]["id"]],"prefix":"brand","name":"Brand"});
@@ -298,7 +298,7 @@ fn master_import_rejects_stale_candidates_collisions_and_wrong_dimensions() {
     assert_eq!(applied["document"]["deck"]["slides"], target["deck"]["slides"]);
     let restored = execute_request(json!({"op":"undo_transaction","document":applied["document"],"expected_revision":1,"receipt":applied["receipt"]})).unwrap();
     assert_eq!(restored["document"]["hash"], target["hash"]);
-    let compact = change(&serde_json::to_value(editing::create("compact".into(), "Compact".into()).unwrap()).unwrap(), "resize_canvas", json!({"width":960,"height":540,"mode":"scale"}));
+    let compact = change(&serde_json::to_value(editing::create_plain("compact".into(), "Compact".into()).unwrap()).unwrap(), "resize_canvas", json!({"width":960,"height":540,"mode":"scale"}));
     let compact_source = execute_request(json!({"op":"export_presentation","document":compact["document"]})).unwrap();
     let compact_catalog = execute_request(json!({"op":"inspect_master_source","kind":"pptx","base64":compact_source["base64"]})).unwrap();
     let mut compact_deck = compact["document"]["deck"].clone(); compact_deck["design"] = serde_json::Value::Null; compact_deck["slides"][0]["layout_id"] = serde_json::Value::Null;
@@ -311,7 +311,7 @@ fn master_import_rejects_stale_candidates_collisions_and_wrong_dimensions() {
 fn master_import_sample_takes_the_graphics_that_its_slide_shows() {
     // A layout without the graphics of its master keeps its own, and a slide without them has neither those of its layout.
     for (hidden_by_layout, hidden_by_slide, of_master, of_layout) in [(false, false, true, true), (true, false, false, true), (false, true, false, false)] {
-        let mut source = editing::create("source".into(), "Source".into()).unwrap().deck;
+        let mut source = editing::create_plain("source".into(), "Source".into()).unwrap().deck;
         let design = source.design.as_mut().unwrap();
         design.masters[0].elements.push(serde_json::from_value(json!({"type":"rect","id":"graphic-of-master","x":0,"y":0,"width":80,"height":80,"fill":"AA0000"})).unwrap());
         design.layouts[0].elements.push(serde_json::from_value(json!({"type":"rect","id":"graphic-of-layout","x":100,"y":0,"width":80,"height":80,"fill":"00AA00"})).unwrap());
@@ -331,7 +331,7 @@ fn master_import_sample_takes_the_graphics_that_its_slide_shows() {
 #[test]
 fn master_import_rejects_distinct_unrepresented_hyperlink_destinations() {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    let mut deck = editing::create("links".into(), "Links".into()).unwrap().deck;
+    let mut deck = editing::create_plain("links".into(), "Links".into()).unwrap().deck;
     deck.slides[0].elements.push(serde_json::from_value(json!({"type":"text","id":"links","x":64,"y":80,"width":600,"height":160,"text":"One\nTwo","font_size":24,"color":"@dk1","bold":false,"format":{"hyperlink":"https://example.test/first"}})).unwrap());
     let exported = execute_request(json!({"op":"export","deck":deck})).unwrap();
     let mut package = aislide_core::package::Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
@@ -352,7 +352,7 @@ fn master_import_rejects_distinct_unrepresented_hyperlink_destinations() {
 #[test]
 fn master_import_refuses_protected_sources_and_reports_unique_preview_slides() {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    let exported = execute_request(json!({"op":"export_presentation","document":editing::create("source".into(), "Source".into()).unwrap()})).unwrap();
+    let exported = execute_request(json!({"op":"export_presentation","document":editing::create_plain("source".into(), "Source".into()).unwrap()})).unwrap();
     let catalog = execute_request(json!({"op":"inspect_master_source","kind":"pptx","base64":exported["base64"]})).unwrap();
     let target = fixture();
     let input = json!({"kind":"pptx","base64":exported["base64"],"source_sha256":catalog["source_sha256"],"mode":"masters","ids":[catalog["masters"][0]["id"]],"prefix":"preview","name":"Preview"});
@@ -377,7 +377,7 @@ fn master_import_refuses_protected_sources_and_reports_unique_preview_slides() {
 
 #[test]
 fn master_import_sample_rejects_placeholder_stacking_changes() {
-    let source = editing::create("stacking".into(), "Stacking".into()).unwrap().deck;
+    let source = editing::create_plain("stacking".into(), "Stacking".into()).unwrap().deck;
     let mut source = aislide_core::design::assign_layout(source, "slide-1", "title-content").unwrap();
     source.slides[0].elements.push(serde_json::from_value(json!({"type":"rect","id":"cover-title","x":64,"y":80,"width":1152,"height":120,"fill":"FFFFFF"})).unwrap());
     let exported = execute_request(json!({"op":"export","deck":source})).unwrap();
@@ -388,7 +388,7 @@ fn master_import_sample_rejects_placeholder_stacking_changes() {
 
 #[test]
 fn master_import_sample_rejects_connectors_to_excluded_placeholders() {
-    let mut source = editing::create("connections".into(), "Connections".into()).unwrap().deck;
+    let mut source = editing::create_plain("connections".into(), "Connections".into()).unwrap().deck;
     source.design.as_mut().unwrap().masters[0].elements = serde_json::from_value(json!([
         {"type":"text","id":"sample-0","x":64,"y":80,"width":160,"height":80,"text":"Excluded placeholder","font_size":24,"color":"@dk1","bold":false,"format":{"placeholder":{"kind":"body","index":0}}},
         {"type":"connector","id":"route","x":80,"y":80,"width":200,"height":1,"color":"@dk1","stroke_width":2,"arrow":true,"start":{"element_id":"sample-0","site":0}}
@@ -404,7 +404,7 @@ fn master_import_sample_rejects_connectors_to_excluded_placeholders() {
 fn image_preparation_is_explicit_and_apply_preserves_frame() {
     use base64::{Engine,engine::general_purpose::STANDARD};
     let picture = execute_request(json!({"op":"create_asset","id":"picture","base64":STANDARD.encode("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"2\"><rect width=\"2\" height=\"2\" fill=\"red\"/></svg>"),"mime_type":"image/svg+xml","alt":"Synthetic red square","size":40})).unwrap();
-    let mut deck = editing::create("image".into(),"Image".into()).unwrap().deck;
+    let mut deck = editing::create_plain("image".into(),"Image".into()).unwrap().deck;
     deck.slides[0].elements.push(serde_json::from_value(picture.clone()).unwrap());
     let document = serde_json::to_value(document::create("image".into(),deck,vec![],vec![],None).unwrap()).unwrap();
     let image = execute_request(json!({"op":"edit_image","base64":picture["base64"],"mime_type":"image/png","params":{"grayscale":true,"resize_longest_side":8}})).unwrap();
@@ -477,7 +477,7 @@ fn native_clipboard_checks_each_source_and_rejects_unrepresented_raw_formatting(
 
 #[test]
 fn public_text_operations_are_revision_checked_candidates() {
-    let mut deck = editing::create("seed".into(), "Synthetic API test".into()).unwrap().deck;
+    let mut deck = editing::create_plain("seed".into(), "Synthetic API test".into()).unwrap().deck;
     deck.slides[0].notes = "Alpha Alpha".into();
     let original = document::create("authoring".into(), deck, vec![], vec![], None).unwrap();
     let before = serde_json::to_value(&original).unwrap();

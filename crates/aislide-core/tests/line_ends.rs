@@ -392,7 +392,7 @@ fn the_rows_that_somebody_sets_in_a_table_stay() {
 #[test]
 fn the_titles_of_a_report_without_a_design_end_their_lines_so_as_well() {
     let report = json!({"title":"Lines","subtitle":"Synthetic","period":"2026","source":"Synthetic","sections":[{"title":JAPANESE.concat(),"layout":"columns","body":["一つにまとめる","答えを集める"]}]});
-    let deck = request(json!({"op":"compile","report":report}))["deck"].clone();
+    let deck = serde_json::to_value(aislide_core::report::compile_new_fixed(serde_json::from_value(report.clone()).unwrap(), &Default::default()).unwrap().compiled.deck).unwrap();
     let page = deck["slides"].as_array().unwrap().iter().find(|slide| slide["title"] == JAPANESE.concat()).unwrap()["id"].as_str().unwrap().to_owned();
     let document = request(json!({"op":"new_document","id":"report","deck":deck,"report":report}));
     assert_eq!(lines(&document, &page, "title"), JAPANESE.join("/"));

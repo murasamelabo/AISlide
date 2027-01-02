@@ -452,7 +452,6 @@ fn what_a_picture_on_these_slides_cannot_be_is_refused() {
     for (preset, sections, expected) in [
         (Some("trust"), cover(json!({"caption":"Harbor"})), "shows no caption"),
         (Some("trust"), cover(json!({"focus":[1.2, 0.5]})), "each from 0 to 1"),
-        (None, cover(json!({})), "a picture needs a design"),
         (Some("trust"), json!([{"title":"Plan","layout":"columns","body":["A","B"],"image":picture(&photo, json!({}))}]), "shows no picture"),
         (Some("trust"), json!([{"title":"Plan","layout":"image","image":picture(&photo, json!({"arrangement":"full"}))}]), "arrangement and focus are for"),
         (Some("trust"), json!([{"title":"Plan","layout":"image","image":picture(&photo, json!({"alt":""}))}]), "say what the picture shows"),
@@ -473,7 +472,7 @@ fn a_deck_without_a_preset_and_another_page_have_the_pictures_too() {
     // One of them has the shape of the page, so that nothing of it is cut off before the page gets another one.
     for (place, tall) in PLACES.into_iter().flat_map(|place| [(place, 800), (place, 720)]) {
         let photo = png(1280, tall, |_, _| [90, 120, 150]);
-        let new = run(json!({"op":"create_presentation","id":"plain","title":"Plain","setup":{}}));
+        let new = run(json!({"op":"create_presentation","id":"plain","title":"Plain","setup":{"design_preset":"none"}}));
         let block = json!({"kind":"picture","base64":photo,"mime_type":"image/png","alt":"A harbor","arrangement":place});
         let plain = applied(&new, json!([{"op":"compose_slide","slide_id":"slide-1","id":"c","spec":{"title":"見直す理由","pattern":{"id":"structure/section"},"slots":{"number":label("01"),"picture":block}}}]));
         assert_eq!(findings(&plain), Vec::<String>::new(), "{place}");
@@ -528,7 +527,7 @@ fn a_picture_with_the_shape_of_its_frame_makes_room_for_one_of_another_shape() {
 /// An ordinary picture gives its frame and its look to another one as those of these slides do, also where somebody has stretched it.
 #[test]
 fn an_ordinary_picture_is_exchanged_within_its_frame() {
-    let start = run(json!({"op":"create_presentation","id":"exchange","title":"見本の計画"}));
+    let start = run(json!({"op":"create_presentation","id":"exchange","title":"見本の計画","setup":{"design_preset":"none"}}));
     let page = slides(&start)[0]["id"].clone();
     let look = json!({"picture_mask":"round_rect","adjustments":[{"name":"adj","value":12000}]});
     let had = |width: f64, crop: Value| {

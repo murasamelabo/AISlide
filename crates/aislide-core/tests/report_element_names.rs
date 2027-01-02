@@ -12,11 +12,12 @@ fn with(mut value: Value, more: Value) -> Value { value.as_object_mut().unwrap()
 
 fn report(section: &Value) -> Value { json!({"title": "Search at work", "subtitle": "Synthetic example", "period": "2026", "source": "Synthetic data", "sections": [section]}) }
 
-/// A presentation of one slide, in this design or in none.
+/// A presentation of one slide, in this design, or as versions made it in which a report could be without one.
 fn made(section: &Value, design: Option<&str>) -> Value {
-    let mut request = json!({"op": "compile", "report": report(section)});
-    if let Some(design) = design { request["options"] = json!({"design_preset": design}); }
-    let output = run(request);
+    let output = match design {
+        Some(design) => run(json!({"op": "compile", "report": report(section), "options": {"design_preset": design}})),
+        None => serde_json::to_value(aislide_core::report::compile_new_fixed(serde_json::from_value(report(section)).unwrap(), &Default::default()).unwrap()).unwrap(),
+    };
     run(json!({"op": "new_document", "id": "report", "deck": output["deck"], "report": report(section), "parts": output.get("parts").cloned().unwrap_or(json!([]))}))
 }
 

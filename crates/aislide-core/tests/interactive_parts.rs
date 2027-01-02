@@ -40,7 +40,7 @@ fn interactive_catalog_and_projection_are_readonly_and_bounded() {
 #[test]
 fn interactive_parts_persist_defaults_not_transient_state_and_undo_in_one_step() {
     let input=spec("dashboard");
-    let original=execute_request(json!({"op":"create_presentation","id":"test","title":"Interactive test"})).unwrap();
+    let original=execute_request(json!({"op":"create_presentation","id":"test","title":"Interactive test","setup":{"design_preset":"none"}})).unwrap();
     let inserted=execute_request(json!({"op":"insert_part","document":original,"expected_revision":0,
         "slide_id":"slide-1","id":"part","spec":input})).unwrap();
     let exported=execute_request(json!({"op":"export_presentation","document":inserted["document"]})).unwrap();
@@ -65,7 +65,7 @@ fn interactive_parts_persist_defaults_not_transient_state_and_undo_in_one_step()
 #[test]
 fn issue155_interactive_parts_are_updated_after_saving_and_opening() {
     for template in ["summary","dashboard","timeline","comparison","map"] {
-        let document=execute_request(json!({"op":"create_presentation","id":"issue155","title":"Interactive test"})).unwrap();
+        let document=execute_request(json!({"op":"create_presentation","id":"issue155","title":"Interactive test","setup":{"design_preset":"none"}})).unwrap();
         let inserted=execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"part","spec":spec(template)})).unwrap();
         let open=|document:&Value| {
             let exported=execute_request(json!({"op":"export_presentation","document":document})).unwrap();

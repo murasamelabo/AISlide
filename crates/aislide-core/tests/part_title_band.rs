@@ -34,7 +34,7 @@ fn graph(title: &str, show_title: Option<bool>) -> Value {
     spec
 }
 
-fn document() -> Value { execute_request(json!({"op":"create_presentation","id":"title-band","title":"Synthetic title band"})).unwrap() }
+fn document() -> Value { execute_request(json!({"op":"create_presentation","id":"title-band","title":"Synthetic title band","setup":{"design_preset":"none"}})).unwrap() }
 
 fn insert(document: &Value, id: &str, spec: &Value) -> Result<Value, String> {
     call(json!({"op":"insert_part","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":id,"spec":spec}))

@@ -583,7 +583,7 @@ mod tests {
     use serde_json::{json, Value};
 
     fn deck(ids: &[&str]) -> Deck {
-        let mut deck = crate::editing::create("ids".into(), "IDs".into()).unwrap().deck;
+        let mut deck = crate::editing::create_plain("ids".into(), "IDs".into()).unwrap().deck;
         deck.slides = ids.iter().map(|id| { let mut slide = deck.slides[0].clone(); slide.id = (*id).into(); slide }).collect();
         deck
     }

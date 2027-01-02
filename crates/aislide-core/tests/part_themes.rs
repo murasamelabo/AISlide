@@ -220,8 +220,8 @@ fn a_part_follows_one_design_after_another() {
         }).collect();
         let mut spec = json!({"version":1,"preset":"gantt-chart/schedule","title":"Plan of the move","data":{"kind":"schedule","tasks":tasks,"milestones":[{"label":"Decision","date":day(long * 3)}],"today":day(long * 2 + 3)}});
         if placed { spec["layout"] = json!({"x":60,"y":150,"width":760,"height":480,"show_title":false}); }
-        // The deck has no design at first.
-        let document = request(json!({"op":"create_presentation","id":"plan","title":"Plan","setup":{}}));
+        // The deck has the plain design at first.
+        let document = request(json!({"op":"create_presentation","id":"plan","title":"Plan","setup":{"design_preset":"none"}}));
         let document = request(json!({"op":"insert_part","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":"plan","spec":spec}))["document"].clone();
         let colors = |document: &Value| -> Vec<String> { fixed(document["deck"]["slides"][0]["elements"].as_array().unwrap().iter().find(|element| element["id"] == "plan").unwrap()) };
         let first = redesigned(&document, json!({"op":"apply_design_preset","preset_id":"trust"}))["document"].clone();

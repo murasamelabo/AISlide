@@ -24,7 +24,7 @@ fn request(body: &[u8]) -> std::process::Output {
 #[test]
 fn a_large_answer_is_written_whole_and_ends_with_one_line_end() {
     // A deck of 60 slides answers with about half a megabyte: many times the output buffer, so the answer crosses it.
-    let mut deck = serde_json::to_value(aislide_core::editing::create("large".into(), "Large answer".into()).unwrap().deck).unwrap();
+    let mut deck = serde_json::to_value(aislide_core::editing::create_plain("large".into(), "Large answer".into()).unwrap().deck).unwrap();
     let seed = deck["slides"][0].clone();
     deck["slides"] = (0..60).map(|index| {
         let mut slide = seed.clone();
@@ -92,6 +92,8 @@ fn a_generated_file_has_its_report() {
     let opened = aislide_core::document::open_presentation("report".into(), std::fs::read(&output).unwrap()).unwrap();
     let section = &opened["document"]["report"]["sections"][0];
     assert_eq!((&section["id"], &section["title"]), (&serde_json::json!("s1"), &serde_json::json!("One portal replaces three ways to ask")));
+    let tokens = aislide_core::execute_request(serde_json::json!({"op":"design_tokens","deck":opened["document"]["deck"]})).unwrap();
+    assert_eq!(tokens["source"], format!("preset:{}", aislide_core::setup::DEFAULT), "no design is named");
 }
 
 /// `generate` asks for the structure alone. A diagram in the report does not change that: a character without a glyph is no reason to refuse the file, with one or without.

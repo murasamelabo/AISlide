@@ -1882,6 +1882,11 @@ fn patch_selection_topology(xml: &str, tree: Node<'_, '_>, before: &[Element], a
 }
 
 fn patch_elements(xml: &str, tree: Node<'_, '_>, before: &[Element], after: &[Element], ids: &BTreeMap<&str, usize>, theme: &crate::design::Theme, binding: &NativePart, resources: &PartResources, scale: (f64, f64), edits: &mut Edits) -> Result<()> {
+    // An animation can name a part of what it moves, such as a series or a paragraph. An object of another kind has other parts, except for text boxes and shapes among themselves.
+    let is_shape_like = |element: &Element| matches!(element, Element::Text { .. } | Element::Shape { .. } | Element::Rect { .. } | Element::Polygon { .. });
+    let next: BTreeMap<_, _> = crate::model::element_list(after).into_iter().map(|element| (element.bounds().0, element)).collect();
+    let turned = |old: &Element| next.get(old.bounds().0).is_some_and(|new| std::mem::discriminant(old) != std::mem::discriminant(*new) && !(is_shape_like(old) && is_shape_like(new)));
+    let turned: BTreeSet<_> = crate::model::element_list(before).into_iter().filter(|old| turned(old)).filter_map(|old| ids.get(old.bounds().0).copied()).collect();
     if tree.has_tag_name((P, "spTree")) {
         let mut reserved = BTreeSet::new();
         for node in tree.descendants().filter(|node| node.has_tag_name((P, "cNvPr"))) {
@@ -1897,11 +1902,6 @@ fn patch_elements(xml: &str, tree: Node<'_, '_>, before: &[Element], after: &[El
             }
         }
         let mut removed: BTreeSet<_> = old.iter().filter_map(|id| ids.get(*id)).filter(|numeric| !allocated.contains(numeric)).copied().collect();
-        // An animation can name a part of what it moves, such as a series or a paragraph. An object of another kind has other parts, except for text boxes and shapes among themselves.
-        let is_shape_like = |element: &Element| matches!(element, Element::Text { .. } | Element::Shape { .. } | Element::Rect { .. } | Element::Polygon { .. });
-        let next: BTreeMap<_, _> = crate::model::element_list(after).into_iter().map(|element| (element.bounds().0, element)).collect();
-        let turned = |old: &Element| next.get(old.bounds().0).is_some_and(|new| std::mem::discriminant(old) != std::mem::discriminant(*new) && !(is_shape_like(old) && is_shape_like(new)));
-        let turned: BTreeSet<_> = crate::model::element_list(before).into_iter().filter(|old| turned(old)).filter_map(|old| ids.get(old.bounds().0).copied()).collect();
         // What a group holds unseen goes with it. An earlier version did not look whether anything still names that, and its documents have to be saved.
         if resources.reading() == crate::reading::Reading::Second {
             let number = |node: Node<'_, '_>| node.attribute("id").and_then(|id| id.parse::<usize>().ok());
@@ -1929,7 +1929,8 @@ fn patch_elements(xml: &str, tree: Node<'_, '_>, before: &[Element], after: &[El
     }
     let mut old_parents = BTreeMap::new(); let mut new_parents = BTreeMap::new();
     selection_parents(before, None, &mut old_parents); selection_parents(after, None, &mut new_parents);
-    if old_parents.iter().any(|(id, parent)| new_parents.get(id).is_some_and(|next| next != parent)) {
+    // One of another kind takes the place of the former one and was not moved into a group or out of it.
+    if old_parents.iter().any(|(id, parent)| new_parents.get(id).is_some_and(|next| next != parent) && !ids.get(id).is_some_and(|numeric| turned.contains(numeric))) {
         return patch_selection_topology(xml, tree, before, after, ids, theme, binding, resources, scale, edits);
     }
     let new_element = |element: &Element| in_group(new_element(element, ids, theme, resources, scale)?, element, tree, scale);

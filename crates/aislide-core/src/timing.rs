@@ -179,7 +179,7 @@ mod tests {
     use super::*;
     use crate::protocol::execute_request;
 
-    fn created() -> Value { serde_json::to_value(crate::editing::create("timing".into(), "Synthetic timing".into()).unwrap()).unwrap() }
+    fn created() -> Value { serde_json::to_value(crate::editing::create_plain("timing".into(), "Synthetic timing".into()).unwrap()).unwrap() }
 
     fn notes(document: &Value) -> Value {
         json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"update_notes","slide_id":document["deck"]["slides"][0]["id"],"notes":"A note"}]})
@@ -242,6 +242,7 @@ mod tests {
         let mut deck = serde_json::to_value(crate::report::compile_report(&crate::report::sample_report()).unwrap().deck).unwrap();
         let text = deck["slides"][0]["elements"].as_array_mut().unwrap().iter_mut().find(|element| element["type"] == "text").unwrap();
         text["text"] = json!("Words that nobody has measured yet");
+        text["format"]["paragraphs"] = json!([]);
         let layout = counts(json!({"op":"measure_layout","deck":deck}));
         assert!(layout["layout"].as_u64() == Some(1) && layout["measure"].as_u64() >= Some(1) && layout["weight"].as_u64() >= Some(1), "{layout}");
     }
