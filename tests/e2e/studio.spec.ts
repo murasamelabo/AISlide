@@ -153,4 +153,4 @@ test('a standard PPTX restores its own title', async ({ page }) => {
   const { base64 } = await exported.json();
   await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles({ name: 'saved.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: Buffer.from(base64, 'base64') });
   await expect(page.locator('.document-name strong')).toHaveText('Restored native presentation');
-});
+});
